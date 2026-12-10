@@ -49,12 +49,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version-file: package.json
-
-      # The lockfile pins the whole graph; with install scripts off, none of it
-      # runs code before semantic-release holds the write-scoped token.
-      - name: Install semantic-release
-        run: npm ci --ignore-scripts --no-audit --no-fund
+          node-version: 22
 
       # semantic-release starts at 1.0.0 and has no setting for a lower first
       # version. Until pitmaster has a release, a v0.0.0 tag on the root commit
@@ -67,10 +62,26 @@ jobs:
             git tag v0.0.0 "$(git rev-list --max-parents=0 HEAD)"
           fi
 
+      # conventional-changelog-conventionalcommits stays on 9.x. Preset 10
+      # renamed the writer's mainTemplate key and compiled its partials into
+      # functions; conventional-changelog-writer@8, which
+      # release-notes-generator@14 loads, renders neither and emits notes
+      # holding nothing but the compare link — with no error. Dependabot
+      # cannot see a pin inside a run block, so bump this by hand, and only
+      # once release-notes-generator handles preset 10.
       - name: Run semantic-release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: node_modules/.bin/semantic-release
+          # The npx graph below is not lockfile-pinned; keep install scripts
+          # off so transitive packages cannot run code with the write-scoped
+          # token in the environment. rook-claude omits this; it is kept here
+          # because this job holds contents: write.
+          npm_config_ignore_scripts: "true"
+        run: |
+          npx --yes \
+            --package semantic-release@25.0.8 \
+            --package conventional-changelog-conventionalcommits@9.3.1 \
+            semantic-release
 
       # The tag at HEAD goes on to goreleaser unless it already has a published
       # release, whose archives consumers pin by hash and so are never rebuilt.
