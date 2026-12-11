@@ -1,0 +1,4 @@
+# Criteria are numbered by position: a result names the position it covers.
+- text: "make check is green"
+  command: ["make", "check"]
+- text: "the owner has read the diff"

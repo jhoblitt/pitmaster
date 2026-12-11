@@ -1,0 +1,149 @@
+# definitions
+
+S0 unit=S hash=18483daf4fcf7e18ff1ba333b00f3efdc8616d6166bf932d43bafb084ca666d5
+  title:   the base
+  heading: Task S0: the base
+
+S1 unit=S hash=e22b75806bdf710e0c088ba8b30d15255f06ccf494a136416f88dc8dfa87cb7e
+  title:   one prerequisite
+  heading: Task S1: one prerequisite
+  blocker: S0 on=claim rel=done
+
+S10 unit=S hash=eace3f2fae36955eb5e7c3e68eea342ced2c65067e8e4373540b3b86060695fe
+  title:   a sample in a fenced block
+  heading: Task S10: a sample in a fenced block
+  blocker: S0 on=claim rel=done
+  blocker: S1 on=claim rel=done
+
+S2 unit=S hash=7fb1c879b9a50d4e7c70c4e10cd536e1cb141db1f73ca4e5ed4fd7a949ada1f6
+  title:   two prerequisites, and the only task with criteria
+  heading: Task S2: two prerequisites, and the only task with criteria
+  criterion 0: make check is green [make check]
+  criterion 1: the owner has read the diff
+  blocker: S0 on=claim rel=done
+  blocker: S1 on=claim rel=done
+
+S3 unit=S hash=90ce8b8c928a97152900c9a3f0aedce226470df83688c083c9b5eea4e1a2bb8d
+  title:   a merged release
+  heading: Task S3: a merged release
+  blocker: S0 on=claim rel=merged
+
+S4 unit=S hash=6e39dfc3c87a1895b06777a871c523202d26ceee3b543aff402327e3f34690a1
+  title:   `and` as the separator
+  heading: Task S4: `and` as the separator
+  blocker: S0 on=claim rel=done
+  blocker: S1 on=claim rel=done
+
+S5 unit=S hash=0cb907f65d741c745c7231f90dbc785acf8d53b3039e11cc6de5067f4f508589
+  title:   both separators, one release each
+  heading: Task S5: both separators, one release each
+  blocker: S0 on=claim rel=done
+  blocker: S1 on=claim rel=merged
+  blocker: S3 on=claim rel=done
+
+S6 unit=S hash=84211d57ba9859db7a3a2d6fd54298695450093e20265441a17f5a53f65e8c97
+  title:   every task
+  heading: Task S6: every task
+  blocker: * on=claim rel=done
+
+S7 unit=S hash=17a39b421f7d6d7544b76e2d1d0ae1e0654a628c46805466e1bec65033e212aa
+  title:   the field is not the first on its list item
+  heading: Task S7: the field is not the first on its list item
+  blocker: S1 on=claim rel=done
+
+T-1 unit=T hash=d0c1a08baa4b184d56cc7047cd974bdd569bce58b584ea3a4ffb1343b9d5ccf5
+  title:   the per-pull-request split
+  heading: Task T-1: the per-pull-request split
+  blocker: WP-22 on=claim rel=done
+  blocker: V0 on=claim rel=merged
+
+V0 unit=V hash=7166c298373c10a1c24a797e2095c3b3370caaa986e5e2be644bff5d779a586c
+  title:   the base
+  heading: Task V0: the base
+
+V1 unit=V hash=8d9fcbbdac3c9421d987b8eb3b74546c20945801b498701a3585c1052f8db1f3
+  title:   a semicolon rationale
+  heading: Task V1: a semicolon rationale
+  blocker: V0 on=claim rel=done
+
+V10 unit=V hash=d72d9f4969dfcfb2c350dcf9ff552584ba140ba9bdc6eddd3eb5d530de1155c0
+  title:   a range
+  heading: Task V10: a range
+  blocker: V0 on=claim rel=done
+  blocker: V1 on=claim rel=done
+  blocker: V2 on=claim rel=done
+  blocker: V3 on=claim rel=done
+
+V11 unit=V hash=394111bbb191b915ab16a0a722e73a560263b7130332be9b704cd6a19e581857
+  title:   a range that reads backwards
+  heading: Task V11: a range that reads backwards
+
+V12 unit=V hash=a5acffb08bc585876d049cf4d02245e383e6ba57e5b8b7dff5863e690eb46b85
+  title:   no declaration at all
+  heading: Task V12: no declaration at all
+
+V13 unit=V hash=4a4b1b7f8b199cd6d6eac74b81b755092bb891d61ea4f336a9779a1f87157976
+  title:   a merged range
+  heading: Task V13: a merged range
+  blocker: V1 on=claim rel=merged
+  blocker: V2 on=claim rel=merged
+
+V2 unit=V hash=4067e7c383253999c1312a88133fd5713852c7ac4d9318abd39c673c2437a176
+  title:   a colon rationale
+  heading: Task V2: a colon rationale
+  blocker: V0 on=claim rel=done
+
+V3 unit=V hash=c3bd5af8a96acfdb5922f022c0543aa568780041cc349e2dbb4207fcd292f53c
+  title:   a parenthesised rationale
+  heading: Task V3: a parenthesised rationale
+  blocker: V0 on=claim rel=done
+  blocker: V1 on=claim rel=done
+
+V4 unit=V hash=3c49dcac18949dc073461db24f30ed13213c9450eea6926c97df5ff32ea96387
+  title:   a sentence break
+  heading: Task V4: a sentence break
+  blocker: V0 on=claim rel=done
+  blocker: V1 on=claim rel=done
+
+V5 unit=V hash=b112d2f018602520390b66e33315bbde66ec18ac47b0ac548783dd9c7df0c3b6
+  title:   a connective
+  heading: Task V5: a connective
+  blocker: V0 on=claim rel=done
+  blocker: V1 on=claim rel=done
+  blocker: V2 on=claim rel=done
+
+V6 unit=V hash=f93da44a0f895018a4d870f0213836906c8879767595564d69eac9752390571b
+  title:   the safety rule
+  heading: Task V6: the safety rule
+
+V7 unit=V hash=bd64464d9af513b0365a6b50255af54d3cb1c45fe9da8fc149f1de8d75e14767
+  title:   a declaration that wraps
+  heading: Task V7: a declaration that wraps
+  blocker: V0 on=claim rel=done
+  blocker: V1 on=claim rel=done
+  blocker: V2 on=claim rel=done
+  blocker: V3 on=claim rel=done
+  blocker: V4 on=claim rel=done
+
+V8 unit=V hash=4b85b69c0ff63279b0937e0a4ce984c7b8afeb6c715b24fc3b9db6181ea98901
+  title:   an unknown prerequisite
+  heading: Task V8: an unknown prerequisite
+  blocker: V99 on=claim rel=done
+
+V9 unit=V hash=927bbd5146997f1200000ea1a61e495f310f21e3b5dd549753c8c241ea997a0f
+  title:   a quantifier no expansion can be relied on
+  heading: Task V9: a quantifier no expansion can be relied on
+
+WP-22 unit=T hash=f144c7a3fc0661236c38f8c6438c7f48a1875aa51cf244bb9b1d24f54f3127df
+  title:   the selection in Go
+  heading: Task WP-22: the selection in Go
+
+# findings
+
+duplicate S1 plans/Z-duplicates.md:3: a second definition claims this id; the one at plans/S-storage.md:19 is the one loaded
+unknown ZZ-1 criteria/ZZ-1.yml: a criteria file names a task no definition declares
+flagged V6 plans/V-versioning.md:29: the rationale of "V0, which lands with V4 and before V1." names V4, V1, which the list before it does not; confirm whether they are prerequisites
+unknown V8 plans/V-versioning.md:38: the prerequisite V99 names a task no definition declares
+unparsed V9 plans/V-versioning.md:42: the declaration "every task above." does not read as a list of task ids
+unparsed V11 plans/V-versioning.md:50: the range V3 to V0 does not read as one numbering
+flagged V12 plans/V-versioning.md:52: the definition carries no **Depends on:** field, so its prerequisites are unknown
