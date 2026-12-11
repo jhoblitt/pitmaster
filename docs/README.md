@@ -1,4 +1,11 @@
-# pitmaster's design documents
+# pitmaster's documents
+
+`config.md` is the one document here that describes the tool as it is rather
+than how it came to be: the format of `.pitmaster.yml`, the file a tracked
+repository states its own conventions in. Start there to use pitmaster; the
+two below are why it is built the way it is.
+
+## The design documents
 
 These two moved here from `jhoblitt/rgw-go`, where pitmaster was first
 designed as a command inside that repository. The tool is its own project now,

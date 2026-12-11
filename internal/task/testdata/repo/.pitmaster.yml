@@ -1,0 +1,11 @@
+# The fixture repository's conventions. docs/config.md owns this format.
+#
+# The globs, the field label and the id pattern are this repository's answers,
+# not pitmaster's: the tool reads whatever a repository declares here.
+plans:
+  - plans/*.md
+criteria: criteria
+grammar:
+  name: markdown-bold-field
+  field: "Depends on:"
+  id: '[A-Za-z]+-?[0-9]+[a-z]?'
