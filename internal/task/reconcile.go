@@ -1,0 +1,963 @@
+package task
+
+// Reconciliation is the half of this tool that reads the records against the
+// world, and the reason it exists is the half of that which reads the world
+// against the records.
+//
+// Every other check in this package fires on something somebody wrote: a
+// definition contradicting a plan, a judgment pinned to criteria that have
+// since moved, an override that should have lapsed. MergedWithoutTask fires
+// on NOTHING being written, which is the failure that produced this tool --
+// nine days of hand-kept records drifting to 32% compliance because work
+// merged and nobody recorded that it had. A check that only validates what
+// exists cannot see that, and the first draft of this design, whose every
+// finding fired on a record, produced zero findings for it.
+//
+// The two exit rules come from the same history. A reconciliation that loaded
+// no definitions, or no headings, exits non-zero rather than reporting a clean
+// board, because finding nothing to check is not finding nothing wrong. And a
+// finding at error severity exits non-zero, because this repository spent nine
+// days unable to merge anything behind a required check that never reported at
+// all: it failed to start, produced no check run, and so could never fail.
+//
+// Sync is the writing half: it derives Shipped from merged pull requests and
+// is the only writer of that kind. Nothing here un-ships anything.
+
+import (
+	"cmp"
+	"fmt"
+	"maps"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Severity is how much a finding matters, and the only thing an exit code is
+// decided from.
+//
+// The line between a warning and an error is not how alarming a finding reads.
+// An error is a finding where the records and the world disagree about whether
+// work exists, or about whether a task exists at all -- the omission class,
+// where believing the board is believing something false. A warning is one
+// where the records and the world agree and a human has to decide what to do:
+// an acceptance nobody has got to, an override still standing, a withdrawn
+// judgment somebody built on. That line is what keeps the check red only for
+// the thing nobody can see by reading the board.
+type Severity int
+
+// The severities. The order is the comparison: a caller asks whether a finding
+// is at or above SeverityError and nothing else.
+const (
+	// SeverityUnset is the zero value, and means the producer did not say.
+	// Read a finding's severity through Finding.Level, which answers for one
+	// from its kind, never from this field directly: every finding written
+	// before severities existed carries this.
+	SeverityUnset Severity = iota
+
+	// SeverityNote is context a reader may want and nobody has to act on.
+	SeverityNote
+
+	// SeverityWarn is a question for a human.
+	SeverityWarn
+
+	// SeverityError is the records and the world disagreeing about what
+	// exists. It is what makes a reconciliation exit non-zero.
+	SeverityError
+)
+
+// String renders a severity as the word a report prints, so that no reader
+// ever meets a bare number.
+func (s Severity) String() string {
+	switch s {
+	case SeverityUnset:
+		return "unset"
+	case SeverityNote:
+		return "note"
+	case SeverityWarn:
+		return "warn"
+	case SeverityError:
+		return "error"
+	default:
+		return "severity(" + strconv.Itoa(int(s)) + ")"
+	}
+}
+
+// Level is a finding's severity, answered from its kind where its producer set
+// none. It is how every reader asks, including ExitCode.
+func (f Finding) Level() Severity {
+	if f.Severity != SeverityUnset {
+		return f.Severity
+	}
+	return severityOf(f.Kind)
+}
+
+// The kinds of finding a reconciliation produces. They sit beside the load's
+// own kinds (see FindingKind), which a reconciliation does not repeat: a
+// caller reports both lists and ExitCode reads either.
+const (
+	// FindingUnattributed reports a merged pull request this board cannot
+	// attribute to a task. It is the finding the first draft of this design
+	// lacked and the whole reason the tool exists: every other check fires on
+	// a record, and this one fires on the absence of one.
+	FindingUnattributed FindingKind = "unattributed"
+
+	// FindingUnaccepted reports a task whose work merged and whom nobody has
+	// accepted. It is a warning and not an error on purpose: eighteen of them
+	// are true on the day the migration lands, and a check that is red for
+	// the ordinary state of the board is a check people learn to ignore.
+	FindingUnaccepted FindingKind = "unaccepted"
+
+	// FindingUnmerged reports a task accepted against criteria whose lookup
+	// reports no merged pull request at all. The records say the work landed
+	// and the forge does not.
+	FindingUnmerged FindingKind = "unmerged"
+
+	// FindingAdopted reports a task accepted by the migration rather than by
+	// a close, and so exempt from FindingUnmerged. It predates the trailer:
+	// no pull request body of this repository has ever carried one, so asking
+	// the forge about such a task could only ever report every one of them as
+	// unmerged and make the check red on the day it lands. It is reported
+	// rather than passed over in silence, so that what the check is NOT
+	// checking is visible.
+	FindingAdopted FindingKind = "adopted"
+
+	// FindingStale reports a definition claiming a heading the plans no
+	// longer hold, naming both. A definition with no heading at all yields
+	// nothing: a task may exist with no plan heading, because review findings
+	// become tasks continually and requiring a plan pull request to register
+	// one would reinstate the ceremony this design removes (design, "What is
+	// left to the builder").
+	FindingStale FindingKind = "stale"
+
+	// FindingUntracked reports a task-shaped heading in the plans that no
+	// definition declares. It is the one finding that answers for a
+	// definition the loader skipped in silence -- a heading whose id the
+	// configured pattern cannot spell is indistinguishable from prose to the
+	// dialect (markdown.go, Read) -- so it is an error: a task nobody is
+	// tracking is work the board cannot account for.
+	FindingUntracked FindingKind = "untracked"
+
+	// FindingDrift reports a closed task whose acceptance criteria have moved
+	// since the close pinned them. It is a warning because the design
+	// sanctions criteria landing in the work's own pull request, which moves
+	// them by design; what it does not sanction is nobody noticing.
+	FindingDrift FindingKind = "drift"
+
+	// FindingForced reports an override that has not lapsed, carrying the
+	// reason the force recorded. Lapsing is what keeps the escape hatch from
+	// becoming the route (gate.go, Unlapsed), and this finding is what makes
+	// a hatch that has not closed visible while it is open.
+	FindingForced FindingKind = "forced"
+
+	// FindingDependent reports one task whose own work had started against a
+	// judgment that was then withdrawn and not reached again. There is one
+	// per dependent, because the decision to be made is about the dependent.
+	FindingDependent FindingKind = "dependent"
+
+	// FindingVacuous reports a reconciliation that had nothing to check.
+	FindingVacuous FindingKind = "vacuous"
+)
+
+// severityOf is the severity a finding of each kind carries where its producer
+// set none.
+//
+// A kind this does not list is a warning. A finding nobody has classified must
+// neither fail a check on its own nor pass as a note nobody reads, and that
+// includes every kind a load produces: those are a worklist (def.go,
+// FindingKind), and a flagged dependency line or the cycle this project's main
+// branch already holds would otherwise make every reconciliation red.
+func severityOf(kind FindingKind) Severity {
+	switch kind {
+	case FindingUnattributed, FindingUnmerged, FindingUntracked, FindingVacuous:
+		return SeverityError
+	case FindingAdopted:
+		return SeverityNote
+	default:
+		return SeverityWarn
+	}
+}
+
+// The exit statuses of the reconcile verb, which are the design's contract:
+// 0 success, 1 refused. A usage error is 2 and is the CLI's to raise.
+const (
+	exitClean    = 0
+	exitFindings = 1
+)
+
+// ExitCode is the status a reconciliation exits with: 1 where any finding is
+// at or above SeverityError, 0 otherwise.
+//
+// It is a function rather than a line in the CLI because the rule is the
+// point. A check that cannot fail is this project's recurring defect, and the
+// number is pinned by a spec for that reason.
+func ExitCode(findings []Finding) int {
+	for _, f := range findings {
+		if f.Level() >= SeverityError {
+			return exitFindings
+		}
+	}
+	return exitClean
+}
+
+// report builds a finding at the severity its kind carries, so that no
+// producer in this file has to repeat the table.
+func report(kind FindingKind, task, loc, msg string) Finding {
+	return Finding{Kind: kind, Task: task, Loc: loc, Msg: msg, Severity: severityOf(kind)}
+}
+
+// PR identifies one pull request and carries what a reconciliation reads from
+// it.
+//
+// A pull request is owner/repo#number and never a bare integer. Work lands in
+// three repositories -- this one, jhoblitt/ceph (54 pull requests) and a
+// go-ceph fork (17) -- and the numbers collide across all three, so a bare
+// number would attribute one repository's merge to another's.
+type PR struct {
+	Owner  string
+	Repo   string
+	Number int
+
+	// MergedAt is when the pull request merged, and the zero time where the
+	// lookup does not say. It is what the adoption boundary is compared
+	// against: a merge from before adoption was never expected to name a
+	// task.
+	MergedAt time.Time
+
+	// MergeCommit is provenance a reviewer can check independently, recorded
+	// in the event Sync writes and verified by nothing.
+	MergeCommit string
+
+	// Body is the body as it stood AT MERGE, and empty where the lookup does
+	// not carry it. Reading the body as it stands now would let an edit to a
+	// merged pull request mint a shipment retroactively, which is why this
+	// field says which body it is and why Sync checks a lookup's answer
+	// against it wherever it is carried.
+	Body string
+}
+
+// String renders a pull request as owner/repo#number, which is the only
+// spelling this package writes.
+func (p PR) String() string {
+	return p.Owner + "/" + p.Repo + "#" + strconv.Itoa(p.Number)
+}
+
+// prExactRe matches a whole pull-request reference, and prFindRe one inside a
+// sentence: an event's Reason is prose, and the reference in it is what makes
+// a shipment idempotent.
+var (
+	prExactRe = regexp.MustCompile(`\A([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)#(\d+)\z`)
+	prFindRe  = regexp.MustCompile(`\b([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)#(\d+)\b`)
+)
+
+// ParsePR reads owner/repo#number.
+func ParsePR(s string) (PR, error) {
+	parts := prExactRe.FindStringSubmatch(strings.TrimSpace(s))
+	if parts == nil {
+		return PR{}, fmt.Errorf("a pull request is owner/repo#number, and %q is not: work lands in three repositories and a bare number collides across them", s)
+	}
+	number, err := strconv.Atoi(parts[3])
+	if err != nil {
+		return PR{}, fmt.Errorf("the number of %q: %w", s, err)
+	}
+	return PR{Owner: parts[1], Repo: parts[2], Number: number}, nil
+}
+
+// prsNamedIn is every pull request a sentence names.
+//
+// It is lenient on purpose. The Reason of a Shipped event is where the pull
+// request that produced it is recorded -- an Event has no field for one, and
+// adding one would rewrite every id in the log (event.go, ID) -- and the
+// migration's backfill writes the same kind of event from its reviewed table
+// in its own words. Matching a fixed sentence would make a differently worded
+// reason a second shipment of the same pull request, which an append-only log
+// cannot take back.
+func prsNamedIn(sentence string) []PR {
+	var out []PR
+	for _, parts := range prFindRe.FindAllStringSubmatch(sentence, -1) {
+		number, err := strconv.Atoi(parts[3])
+		if err != nil {
+			continue
+		}
+		out = append(out, PR{Owner: parts[1], Repo: parts[2], Number: number})
+	}
+	return out
+}
+
+// comparePR orders pull requests, so that two runs of one reconciliation
+// report them the same way round.
+func comparePR(a, b PR) int {
+	return cmp.Or(
+		cmp.Compare(a.Owner, b.Owner),
+		cmp.Compare(a.Repo, b.Repo),
+		cmp.Compare(a.Number, b.Number),
+	)
+}
+
+// prList names pull requests for a message, once each.
+func prList(prs []PR) string {
+	names := make([]string, 0, len(prs))
+	for _, pr := range prs {
+		if !slices.Contains(names, pr.String()) {
+			names = append(names, pr.String())
+		}
+	}
+	if len(names) == 0 {
+		return "a pull request the log does not name"
+	}
+	return strings.Join(names, ", ")
+}
+
+// PRLookup answers what the forge says about merged pull requests.
+//
+// It is an interface because the two callers cannot share an implementation: a
+// spec answers from a seeded table, and CI answers from gh. Nothing in this
+// package shells out to gh, and nothing in it requires a network to read
+// state or decide a gate.
+//
+// Both methods answer for the body as it stood AT MERGE. A lookup that
+// searched bodies as they stand now would let an edit to a merged pull request
+// mint a shipment, and Sync checks that claim wherever a PR carries its body.
+type PRLookup interface {
+	// MergedFor is every merged pull request whose body at merge named the
+	// task.
+	MergedFor(task string) ([]PR, error)
+
+	// MergedWithoutTask is every merged pull request in the lookup's window
+	// that this board cannot attribute to a task: one naming no task at all,
+	// and one naming an id nothing on the board declares. The window is the
+	// lookup's own, and the adoption boundary is where it starts -- nothing
+	// that merged before adoption was expected to name a task.
+	MergedWithoutTask() ([]PR, error)
+}
+
+// The trailer's vocabulary. A pull request binds itself to a task with a
+// trailer in its body, because a branch name only hints and this repository's
+// own rule keeps task ids out of the code (design, "The task-to-pull-request
+// binding is a trailer in the pull request body").
+const (
+	// trailerLabel opens a trailer line, colon included. It is matched
+	// case-insensitively; the forge's editors and six months of habit will
+	// produce both spellings.
+	trailerLabel = "task:"
+
+	// noneWord is the honest answer for the plan, registry, process and
+	// dependency work that is not task work -- measured, 248 of the 460 pull
+	// requests merged since phase 2 began -- and so a scheme with no answer
+	// for it would be bypassed on its first day.
+	noneWord = "none"
+)
+
+// ParseTrailer reads a pull-request body for the tasks it names and the
+// categories its none answers carry.
+//
+// A body naming nothing is not an error. What a body says is this function's
+// answer; whether naming nothing is allowed is the merge gate's judgment, and
+// a reconciliation's.
+//
+// A bare none IS an error. As a single word it is also the one-call fix for
+// any red check, which makes it the predicted bypass, so it carries a category
+// that a reconciliation can compare with what the pull request touched
+// (design, "Task: none must carry a category"). Which categories a repository
+// uses is that repository's business and not this parser's: nothing here
+// validates the word.
+//
+// An id is returned as written. This package does not know how a repository
+// spells an id -- that is its config's answer (config.go, GrammarConfig) -- so
+// a caller checks the names against the definitions it loaded.
+func ParseTrailer(body string) (tasks, noneCategories []string, err error) {
+	var named, categories []string
+	for line := range strings.SplitSeq(body, "\n") {
+		// The forge serves bodies with carriage returns, and a trailer whose
+		// value ends in one would name a task nothing declares.
+		value, isTrailer := cutTrailer(strings.TrimSpace(line))
+		if !isTrailer {
+			continue
+		}
+		if value == "" {
+			return nil, nil, fmt.Errorf("a %s trailer names nothing; it names a task, or none with the category of the work", trailerLabel)
+		}
+		for _, field := range trailerFields(value) {
+			field = strings.TrimSpace(field)
+			if field == "" {
+				continue
+			}
+			category, isNone := cutNone(field)
+			switch {
+			case !isNone:
+				if !slices.Contains(named, field) {
+					named = append(named, field)
+				}
+			case category == "":
+				return nil, nil, fmt.Errorf("a %s %s trailer carries the category of the work it did instead, such as a plan or a registry change", trailerLabel, noneWord)
+			default:
+				categories = append(categories, category)
+			}
+		}
+	}
+	if len(named) > 0 && len(categories) > 0 {
+		return nil, nil, fmt.Errorf("a trailer names a task or says %s, and this one does both: %s", noneWord, strings.Join(named, ", "))
+	}
+	return named, categories, nil
+}
+
+// cutTrailer reads a trailer's value off a line, whatever the case of its
+// label. A word that merely begins with the label -- "Tasks: ..." -- is not
+// one.
+func cutTrailer(line string) (value string, ok bool) {
+	if len(line) < len(trailerLabel) || !strings.EqualFold(line[:len(trailerLabel)], trailerLabel) {
+		return "", false
+	}
+	return strings.TrimSpace(line[len(trailerLabel):]), true
+}
+
+// trailerFields splits a value on the commas between its answers, keeping a
+// parenthesised category whole: `none (plan, registry)` is one answer rather
+// than two unreadable ones.
+func trailerFields(value string) []string {
+	var fields []string
+	depth, start := 0, 0
+	for i, r := range value {
+		switch r {
+		case '(':
+			depth++
+		case ')':
+			if depth > 0 {
+				depth--
+			}
+		case ',':
+			if depth == 0 {
+				fields = append(fields, value[start:i])
+				start = i + 1
+			}
+		}
+	}
+	return append(fields, value[start:])
+}
+
+// cutNone reads a none answer and the category it carries. A bare none is a
+// none answer with no category, which the caller refuses; a word that merely
+// starts with the four letters is not one at all.
+func cutNone(field string) (category string, ok bool) {
+	if len(field) < len(noneWord) || !strings.EqualFold(field[:len(noneWord)], noneWord) {
+		return "", false
+	}
+	rest := strings.TrimSpace(field[len(noneWord):])
+	switch {
+	case rest == "":
+		return "", true
+	case strings.HasPrefix(rest, "(") && strings.HasSuffix(rest, ")"):
+		return strings.TrimSpace(rest[1 : len(rest)-1]), true
+	default:
+		return "", false
+	}
+}
+
+// SyncActor is the Actor of every event Sync writes.
+//
+// A shipment is derived from the forge rather than asserted by a person, and
+// this verb is who derived it. It is deliberately not a login: Actor is
+// provenance and not identity (event.go, Event.Actor), and recording a human
+// as the actor of a merge nobody typed anything for would be the one false
+// thing in the log.
+const SyncActor = "pitmaster sync"
+
+// Sync records what has merged, and is the ONLY writer of Shipped.
+//
+// It is idempotent, and it is idempotent against the log rather than against a
+// high-water mark: for every task the log holds, the pull requests its Shipped
+// events already name are the ones not written again. That is what makes it
+// safe to run on a timer and on a merge notification.
+//
+// Nothing un-ships. A Shipped whose pull request was later reverted stays, and
+// the revert's own pull request is the next event: the log is append-only, and
+// a shipment that could be withdrawn by the tool would be a record of the
+// present state rather than of what happened.
+//
+// since is the adoption boundary, an RFC 3339 time, and empty where there is
+// none. A pull request that merged at or before it is left alone, because
+// nothing that merged before adoption was expected to name a task; the
+// eighteen that did are the migration's reviewed table, not this verb's
+// guess. A lookup that cannot date a merge while a boundary holds is an error
+// rather than a shipment minted from before adoption.
+//
+// Only the tasks the log holds events for are looked up. A merged pull request
+// naming a task nobody registered is not a registration this verb may invent
+// -- the fold reports no status for such a task (fold.go, Status) -- and it is
+// not lost either: it is what MergedWithoutTask answers for.
+//
+// The events returned are the ones appended, which on an error is what was
+// appended before it. There is no rollback: every one of them is in the log.
+func Sync(l *Log, prs PRLookup, since string) ([]Event, error) {
+	boundary, err := parseBoundary(since)
+	if err != nil {
+		return nil, err
+	}
+	events, err := l.Read()
+	if err != nil {
+		return nil, err
+	}
+
+	recorded := make(map[string]map[string]bool, len(events))
+	for i := range events {
+		e := &events[i]
+		if e.Task == "" {
+			continue
+		}
+		if _, held := recorded[e.Task]; !held {
+			recorded[e.Task] = make(map[string]bool)
+		}
+		if e.Kind != Shipped {
+			continue
+		}
+		for _, pr := range prsNamedIn(e.Reason) {
+			recorded[e.Task][pr.String()] = true
+		}
+	}
+
+	var appended []Event
+	for _, id := range slices.Sorted(maps.Keys(recorded)) {
+		merged, lookupErr := prs.MergedFor(id)
+		if lookupErr != nil {
+			return appended, fmt.Errorf("reading the merged pull requests of %s: %w", id, lookupErr)
+		}
+		slices.SortFunc(merged, comparePR)
+		for _, pr := range merged {
+			if recorded[id][pr.String()] {
+				continue
+			}
+			ship, scopeErr := shippable(pr, id, boundary)
+			if scopeErr != nil {
+				return appended, scopeErr
+			}
+			if !ship {
+				continue
+			}
+			tip := l.Tip()
+			e := Event{Task: id, Kind: Shipped, Actor: SyncActor, Reason: shipReason(pr), Parent: tip}
+			if appendErr := l.AppendAt(tip, e); appendErr != nil {
+				return appended, fmt.Errorf("recording %s as shipped in %s: %w", id, pr, appendErr)
+			}
+			appended = append(appended, e)
+			recorded[id][pr.String()] = true
+		}
+	}
+	return appended, nil
+}
+
+// parseBoundary reads the adoption boundary. Empty is no boundary: every pull
+// request the lookup reports is in scope.
+func parseBoundary(since string) (time.Time, error) {
+	since = strings.TrimSpace(since)
+	if since == "" {
+		return time.Time{}, nil
+	}
+	at, err := time.Parse(time.RFC3339, since)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("the adoption boundary %q is not an RFC 3339 time: %w", since, err)
+	}
+	return at, nil
+}
+
+// shippable answers whether one merged pull request is a shipment of the task
+// the lookup returned it for: inside the boundary, and naming the task in the
+// body it carried at merge.
+func shippable(pr PR, id string, boundary time.Time) (bool, error) {
+	if !boundary.IsZero() {
+		if pr.MergedAt.IsZero() {
+			return false, fmt.Errorf("the lookup does not say when %s merged, and the adoption boundary %s is what decides whether it is in scope",
+				pr, boundary.Format(time.RFC3339))
+		}
+		if !pr.MergedAt.After(boundary) {
+			return false, nil
+		}
+	}
+	// A lookup that carries no body is taken at its word: reading the body as
+	// it stands now is exactly what the contract forbids, and this package
+	// cannot read the forge at all.
+	if pr.Body == "" {
+		return true, nil
+	}
+	named, _, err := ParseTrailer(pr.Body)
+	if err != nil {
+		return false, fmt.Errorf("the body %s carried at merge: %w", pr, err)
+	}
+	if !slices.Contains(named, id) {
+		return false, fmt.Errorf("the lookup reports %s as merged for %s, and the body it carried at merge names %s: a body edited after a merge does not mint a shipment",
+			pr, id, trailerNames(named))
+	}
+	return true, nil
+}
+
+// trailerNames says what a body named, for the message above.
+func trailerNames(named []string) string {
+	if len(named) == 0 {
+		return "no task"
+	}
+	return strings.Join(named, ", ")
+}
+
+// shipReason is the Reason of a Shipped event: the pull request it was derived
+// from and the commit it merged as, which is what a reviewer checks and what a
+// later sync reads to know the shipment is already recorded.
+func shipReason(pr PR) string {
+	reason := pr.String() + " merged"
+	if pr.MergeCommit != "" {
+		reason += " at " + pr.MergeCommit
+	}
+	return reason
+}
+
+// Heading is one task-shaped heading in the tracked repository's plans, found
+// by a scan that does not go through the dialect.
+type Heading struct {
+	// ID is the id the heading names.
+	ID string
+
+	// Text is the heading as written, which is what a definition's Heading
+	// field claims and so what a stale claim is compared against.
+	Text string
+
+	// Loc is the path and line somebody has to open.
+	Loc string
+}
+
+// PlanHeadings is every task-shaped heading the plans hold at ref.
+//
+// It exists because the definitions cannot answer for themselves. A heading
+// whose id the configured pattern cannot spell is indistinguishable from prose
+// to the dialect and is skipped in silence (markdown.go, Read), so counting
+// the definitions could never reveal a task nobody is tracking. This scan
+// therefore differs from the dialect in exactly one rule -- what an id looks
+// like -- and reconciliation compares the two sets.
+//
+// The shape it accepts is a heading whose text begins with at most one word
+// of label before the id, as the dialect's own reading does, where the id
+// starts with a capital and carries a digit or a hyphen. Measured against the
+// first consumer's phase-2 plan set: 194 candidates, every one of them a task
+// heading, and no task heading missed, including T-gate, whose id has no
+// digit at all. The cost is a prose heading written in that shape, which is
+// reported as untracked until somebody rewords it or widens the pattern; the
+// alternative is a task the board never mentions, which is the failure this
+// tool exists for.
+func PlanHeadings(repo, ref string, cfg Config) ([]Heading, error) {
+	exact, _, err := idPattern(cfg.Grammar.ID)
+	if err != nil {
+		return nil, err
+	}
+	paths, err := treePaths(repo, ref)
+	if err != nil {
+		return nil, fmt.Errorf("listing %s: %w", ref, err)
+	}
+	slices.Sort(paths)
+
+	var out []Heading
+	for _, p := range paths {
+		if !matchesAny(cfg.PlanGlobs, p) {
+			continue
+		}
+		data, readErr := catBlob(repo, ref, p)
+		if readErr != nil {
+			return nil, fmt.Errorf("reading headings: %w", readErr)
+		}
+		out = append(out, headingsIn(p, data, exact)...)
+	}
+	return out, nil
+}
+
+// headingsIn reads one file's task-shaped headings. Fenced content is skipped
+// for the dialect's reason: a plan's samples hold headings nobody wrote as
+// definitions.
+func headingsIn(path string, data []byte, exact *regexp.Regexp) []Heading {
+	var out []Heading
+	fence := ""
+	for i, line := range strings.Split(string(data), "\n") {
+		if marker := fenceMarker(line); marker != "" {
+			if fence == "" {
+				fence = marker
+			} else if strings.HasPrefix(marker, fence) {
+				fence = ""
+			}
+			continue
+		}
+		if fence != "" {
+			continue
+		}
+		head := headingRe.FindStringSubmatch(line)
+		if head == nil {
+			continue
+		}
+		text := strings.TrimSpace(head[2])
+		id, ok := headingID(text, exact)
+		if !ok {
+			continue
+		}
+		out = append(out, Heading{ID: id, Text: text, Loc: at(path, i+1)})
+	}
+	return out
+}
+
+// headingID reads the id a heading names. The structure is the dialect's --
+// at most one word of label before the id, which is what keeps a section
+// heading from reading as a definition -- and only the id test differs: the
+// configured pattern OR the shape below, so that the scan is a superset of
+// what the dialect reads.
+func headingID(text string, exact *regexp.Regexp) (string, bool) {
+	before, _, found := strings.Cut(text, ":")
+	if !found {
+		return "", false
+	}
+	words := strings.Fields(before)
+	if len(words) == 0 || len(words) > 2 {
+		return "", false
+	}
+	word := words[len(words)-1]
+	if exact.MatchString(word) || idShaped(word) {
+		return word, true
+	}
+	return "", false
+}
+
+// idShapeMax is the longest an id-shaped word may be. A longer one is a
+// sentence, not an id.
+const idShapeMax = 16
+
+// idShaped reports whether a word looks like a task id to a reader: it starts
+// with a capital, it carries a digit or a hyphen, and it holds nothing else a
+// word would not. The capital is what keeps "## Round 8: ..." and "## v1.2:
+// ..." out; the digit-or-hyphen is what keeps "## Scope: ..." out while
+// letting T-gate in.
+func idShaped(word string) bool {
+	if len(word) < 2 || len(word) > idShapeMax {
+		return false
+	}
+	if word[0] < 'A' || word[0] > 'Z' {
+		return false
+	}
+	marked := false
+	for i := range len(word) {
+		c := word[i]
+		switch {
+		case isDigit(c), c == '-':
+			marked = true
+		case isLetter(c), c == '.':
+		default:
+			return false
+		}
+	}
+	return marked
+}
+
+// Records is everything a reconciliation reads, other than the forge.
+type Records struct {
+	// Defs are the definitions a load read, and Headings the scan of the same
+	// ref's plans. Either being empty is FindingVacuous.
+	Defs     map[string]Def
+	Headings []Heading
+
+	// Events are the log, in the log's order. The states are folded here
+	// rather than taken as an argument, so that a reconciliation cannot be
+	// handed states that disagree with the events it reads.
+	Events []Event
+
+	// Graph is the graph built from Defs AND the load's findings. It must be
+	// that graph: an override is reported as standing because a gate would
+	// raise its refusal again, and a graph built without the findings reports
+	// a task whose dependency line nobody could read as complete (graph.go,
+	// BuildGraph).
+	Graph Graph
+}
+
+// Reconcile is every contradiction and every omission the records and the
+// forge hold between them.
+//
+// The load's own findings are not repeated here. A caller reports them beside
+// these, and ExitCode reads either list.
+//
+// A lookup that cannot answer is an error and no findings at all. A partial
+// list read as complete is the silent pass this check exists to prevent.
+func Reconcile(r Records, prs PRLookup) ([]Finding, error) {
+	// Nothing to check is the first answer, and the only one. A
+	// reconciliation over an empty definition set would otherwise report one
+	// untracked heading per task in the plans and bury the one thing it has
+	// to say.
+	if len(r.Defs) == 0 || len(r.Headings) == 0 {
+		return []Finding{vacuity(r)}, nil
+	}
+
+	unattributed, err := prs.MergedWithoutTask()
+	if err != nil {
+		return nil, fmt.Errorf("reading the merged pull requests that name no task: %w", err)
+	}
+	slices.SortFunc(unattributed, comparePR)
+	findings := make([]Finding, 0, len(unattributed))
+	for _, pr := range unattributed {
+		findings = append(findings, report(FindingUnattributed, "", pr.String(), fmt.Sprintf(
+			"%s merged naming no task this board holds, so whatever it shipped is work the records do not account for", pr)))
+	}
+
+	states := Fold(r.Events)
+	history := historyOf(r.Events)
+	for _, id := range slices.Sorted(maps.Keys(states)) {
+		taskFindings, taskErr := reconcileTask(r, states, history[id], prs, id)
+		if taskErr != nil {
+			return nil, taskErr
+		}
+		findings = append(findings, taskFindings...)
+	}
+	return append(findings, reconcileHeadings(r)...), nil
+}
+
+// vacuity is the one finding a reconciliation with nothing to check reports.
+func vacuity(r Records) Finding {
+	var msg string
+	switch {
+	case len(r.Defs) == 0 && len(r.Headings) == 0:
+		msg = "this reconciliation read no definition and found no heading, so it checked nothing at all"
+	case len(r.Defs) == 0:
+		msg = "this reconciliation read no definitions at all, so every check below it passed over an empty board"
+	default:
+		msg = "this reconciliation found no headings at all, so it cannot tell a task nobody tracks from a plan with no tasks in it"
+	}
+	return report(FindingVacuous, "", "", msg+"; finding nothing to check is not finding nothing wrong")
+}
+
+// reconcileTask is everything the records and the forge say about one task.
+func reconcileTask(r Records, states map[string]State, h judgment, prs PRLookup, id string) ([]Finding, error) {
+	var findings []Finding
+	st := states[id]
+
+	switch {
+	case st.Status == StatusShipped:
+		findings = append(findings, report(FindingUnaccepted, id, "", fmt.Sprintf(
+			"%s merged in %s and nobody has accepted it", id, prList(h.shipped))))
+	case st.Status == StatusDone && h.closed == ClosedAtAdoption:
+		findings = append(findings, report(FindingAdopted, id, "", id+
+			" was closed by hand before the log existed, so no pull request of it was ever expected to name it and the merged-pull-request check exempts it"))
+	case st.Status == StatusDone:
+		merged, err := prs.MergedFor(id)
+		if err != nil {
+			return nil, fmt.Errorf("reading the merged pull requests of %s: %w", id, err)
+		}
+		if len(merged) == 0 {
+			findings = append(findings, report(FindingUnmerged, id, "", id+
+				" is accepted and no merged pull request names it, so the records say work landed that the forge does not"))
+		}
+	}
+
+	// A judgment that pinned nothing has nothing to compare: an adoption
+	// close carries no criteria, because none existed when the work merged.
+	if def, declared := r.Defs[id]; declared && st.Status == StatusDone && st.DefHash != "" {
+		if CriteriaPin(id, def.Criteria) != st.DefHash {
+			findings = append(findings, report(FindingDrift, id, "", fmt.Sprintf(
+				"the acceptance criteria of %s are not the ones its acceptance pinned, so what was accepted and what the definition now asks for are two different lists", id)))
+		}
+	}
+
+	for _, name := range Unlapsed(r.Graph, r.Defs, states, id) {
+		findings = append(findings, report(FindingForced, id, "", fmt.Sprintf(
+			"the override of %s on %s still stands: %s", name, id, forcedReason(h.forced[name]))))
+	}
+
+	if h.withdrawn {
+		for _, d := range ClaimedDependents(r.Graph, states, id) {
+			findings = append(findings, report(FindingDependent, d.Task, "", fmt.Sprintf(
+				"%s is %s and waits on %s, whose judgment was withdrawn and not reached again", d.Task, statusName(d.Status), id)))
+		}
+	}
+	return findings, nil
+}
+
+// forcedReason is the reason a force recorded, for a message. A force this
+// package writes carries one; one written by hand may not.
+func forcedReason(reason string) string {
+	if strings.TrimSpace(reason) == "" {
+		return "no reason was recorded"
+	}
+	return reason
+}
+
+// reconcileHeadings compares the definitions with the plans' headings, in both
+// directions.
+func reconcileHeadings(r Records) []Finding {
+	held := make(map[string]bool, len(r.Headings))
+	for _, h := range r.Headings {
+		held[h.Text] = true
+	}
+	claimed := make(map[string]bool, len(r.Defs))
+	for _, def := range r.Defs {
+		if def.Heading != "" {
+			claimed[def.Heading] = true
+		}
+	}
+
+	var findings []Finding
+	for _, id := range slices.Sorted(maps.Keys(r.Defs)) {
+		// A definition with no heading is not a finding: a task may exist
+		// with no plan heading at all.
+		if heading := r.Defs[id].Heading; heading != "" && !held[heading] {
+			findings = append(findings, report(FindingStale, id, "", fmt.Sprintf(
+				"the definition of %s claims the heading %q, which the plans no longer hold", id, heading)))
+		}
+	}
+	for _, h := range r.Headings {
+		// A heading whose id a definition declares is that definition's
+		// heading, reworded: the stale claim above is the one finding for it,
+		// and reporting this end of it as well would double every rewrite.
+		if _, declared := r.Defs[h.ID]; declared || claimed[h.Text] {
+			continue
+		}
+		findings = append(findings, report(FindingUntracked, h.ID, h.Loc, fmt.Sprintf(
+			"the plans hold the heading %q and no definition declares %s, so pitmaster is tracking no such task", h.Text, h.ID)))
+	}
+	return findings
+}
+
+// judgment is what the log's ORDER says about one task, which the fold does
+// not keep: which kind of close it last had, whether a withdrawal came after
+// it, the pull requests its shipments name, and the reason of the latest force
+// over each refusal.
+type judgment struct {
+	closed    EventKind
+	withdrawn bool
+	shipped   []PR
+	forced    map[string]string
+}
+
+// historyOf reads the log once for every task's judgment.
+func historyOf(events []Event) map[string]judgment {
+	out := make(map[string]judgment, len(events))
+	for i := range events {
+		e := &events[i]
+		if e.Task == "" {
+			continue
+		}
+		h, held := out[e.Task]
+		if !held {
+			h.forced = make(map[string]string)
+		}
+		switch e.Kind {
+		case Done, ClosedAtAdoption:
+			h.closed = e.Kind
+			h.withdrawn = false
+		case Retracted:
+			// A retraction withdraws the task's last advancing judgment,
+			// which on a task with no close is the claim. A withdrawn claim
+			// released no dependent, so it is not what this reports.
+			if h.closed != "" {
+				h.withdrawn = true
+			}
+		case Shipped:
+			h.shipped = append(h.shipped, prsNamedIn(e.Reason)...)
+		case Forced:
+			if e.Overrides != "" {
+				h.forced[e.Overrides] = e.Reason
+			}
+		case Registered, Claimed, Released, Adoption:
+			// These say nothing about a judgment.
+		}
+		out[e.Task] = h
+	}
+	return out
+}
