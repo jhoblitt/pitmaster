@@ -37,10 +37,18 @@ const (
 	// Registered records a task entering the log.
 	Registered EventKind = "registered"
 
-	Claimed   EventKind = "claimed"
-	Shipped   EventKind = "shipped"
-	Done      EventKind = "done"
-	Released  EventKind = "released"
+	Claimed EventKind = "claimed"
+	Shipped EventKind = "shipped"
+	Done    EventKind = "done"
+
+	// Released records a blocker opening: a prerequisite's release condition,
+	// merged or done, being met. It says nothing about the claim on the task
+	// it names (owner, 2026-12-10).
+	Released EventKind = "released"
+
+	// Retracted records a Done withdrawn, which returns the task to the
+	// status it held before that judgment. Released, above, sounds like this
+	// kind and is unrelated to it (owner, 2026-12-10).
 	Retracted EventKind = "retracted"
 
 	// Forced records a refusal overridden; Overrides names the refusal.
