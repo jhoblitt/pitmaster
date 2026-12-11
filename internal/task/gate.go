@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -52,7 +53,15 @@ const (
 	// RefusalCriteria reports a task whose definition says nothing about
 	// what finishing it means, a task no definition declares included:
 	// obligations come from the definition, and a task nobody has said "done
-	// means this" about cannot be started.
+	// means this" about can neither be started nor be accepted.
+	//
+	// Both gates raise it, and each has to be forced separately. A task
+	// claimed over a forced claim:criteria was closable with no results at
+	// all, because with no criteria there is nothing for the evidence rules to
+	// check: one force at claim time reached past the whole close gate. The
+	// honest claim this design settled on is that every bypass is named and
+	// recorded, and a bypass an unrelated force opens in silence is the shape
+	// those rounds rejected (owner, 2026-12-11).
 	RefusalCriteria RefusalKind = "criteria"
 
 	// RefusalBlocked reports one unresolved prerequisite, and there is one
@@ -76,6 +85,11 @@ const (
 	// It is the close gate's first question and the design's third review
 	// focus: without it a draft with no criteria is closable by no results,
 	// which routes around the criteria gate and every blocker at once.
+	//
+	// It is not the whole of that answer. A task claimed over a forced
+	// claim:criteria does hold a live claim, so this refusal passes it and the
+	// evidence rules have no criteria to judge it by; what answers that one is
+	// the close gate's own RefusalCriteria.
 	RefusalUnclaimed RefusalKind = "unclaimed"
 
 	// RefusalCloser reports a close by neither the claimant nor the
@@ -257,13 +271,21 @@ func Claim(l *Log, d Folded, g Graph, defs map[string]Def, id, actor string) err
 		return refused(OpClaim, id, standing)
 	}
 	e := Event{Task: id, Kind: Claimed, Actor: actor}
-	// The hash pins the definition the claim was made against, which is what
-	// a close is later checked against (def.go, Def.Hash). A task no
-	// definition declares is claimable only over a force, and hashing the
-	// zero Def would record that judgment as though a definition had been
-	// read.
+	// The pin is the obligations the claim was made against, in the shape a
+	// close pins, so that the two are comparable and "the list that binds is
+	// the one the claim saw" has a mechanism behind it rather than only a
+	// sentence (owner, 2026-12-11).
+	//
+	// It is not Def.Hash, which also covers the blockers. Comparing two
+	// judgments through that one would report a difference whenever a
+	// dependency line was rewritten, which says nothing about what the task
+	// had to satisfy: the noisy report this design rejects (see CriteriaPin).
+	//
+	// A task no definition declares pins nothing, as in Close: the pin of an
+	// empty list would record the judgment as though a definition had been
+	// read and found to ask for nothing. Claiming one takes a force.
 	if def, declared := defs[id]; declared {
-		e.DefHash = def.Hash()
+		e.DefHash = CriteriaPin(id, def.Criteria)
 	}
 	return l.AppendAt(d.tip, e)
 }
@@ -299,22 +321,29 @@ func Unclaim(l *Log, d Folded, id, actor, reason string) error {
 }
 
 // CloseRefusals is every reason the close gate refuses to accept a task that
-// the board alone decides: whether there is a claim to close against, and
-// what the acceptance waits for. An empty list is not a close the gate
-// allows, because the evidence is the other half of the question and Close
-// judges that against the criteria.
+// the board alone decides: whether there is a claim to close against, whether
+// anybody wrote down what accepting it would mean, and what the acceptance
+// waits for. An empty list is not a close the gate allows, because the
+// evidence is the other half of the question and Close judges that against
+// the criteria.
 //
 // It is kept apart from the evidence for one reason: these are the refusals a
 // force can name. A force is written before the close it clears the way for,
 // so it carries no results, and a refusal about the evidence in hand is one
 // no gate could have raised in that call -- which is the check Force makes.
 //
-// It takes no definitions, where ClaimRefusals does. The claim gate is where
-// a task's obligations are required to exist; by the close they are what the
-// evidence is judged against rather than a question about the board, and the
-// edges come from the graph. A definitions map here would be an input nothing
-// reads.
-func CloseRefusals(g Graph, st map[string]State, id string) []Refusal {
+// The criteria refusal is here rather than with the evidence because it is a
+// fact about the board: whether there are obligations at all. That also makes
+// it forceable, which it has to be, since a task whose plan heading was
+// renamed mid-way would otherwise be unclosable for ever -- and a gate with no
+// hatch is routed around outside the tool, where nothing records it. What the
+// hatch costs is a second override, named and recorded, which goes on being
+// reported for as long as the criteria are missing (see Unlapsed).
+//
+// The order is the claim gate's: what pitmaster could not read, then what the
+// board does not hold, then what nobody wrote down, then what the task waits
+// for.
+func CloseRefusals(g Graph, defs map[string]Def, st map[string]State, id string) []Refusal {
 	var out []Refusal
 	// A flagged or unparsed declaration yields no blockers at all, so an
 	// unread declaration reads as "nothing holds the close". The claim gate
@@ -333,6 +362,18 @@ func CloseRefusals(g Graph, st map[string]State, id string) []Refusal {
 	if st[id].Status != StatusInProgress {
 		out = append(out, Refusal{Op: OpClose, Kind: RefusalUnclaimed, Msg: fmt.Sprintf(
 			"%s is %s and holds no claim to close against", id, statusName(st[id].Status))})
+	}
+	// The list that binds is the definition's, so an empty one is an
+	// acceptance against no obligations at all. Both emptinesses answer to one
+	// refusal, as in ClaimRefusals, so that one force covers whichever shape
+	// the task is in.
+	switch def, declared := defs[id]; {
+	case !declared:
+		out = append(out, Refusal{Op: OpClose, Kind: RefusalCriteria, Msg: fmt.Sprintf(
+			"no definition pitmaster read declares %s, so nothing says what accepting it would mean", id)})
+	case len(def.Criteria) == 0:
+		out = append(out, Refusal{Op: OpClose, Kind: RefusalCriteria, Msg: fmt.Sprintf(
+			"the definition of %s carries no acceptance criteria, so there is nothing for the evidence to answer", id)})
 	}
 	for _, on := range g.Unresolved(id, OpClose, st) {
 		out = append(out, Refusal{Op: OpClose, Kind: RefusalBlocked, Subject: on, Msg: fmt.Sprintf(
@@ -401,7 +442,7 @@ func Close(l *Log, d Folded, g Graph, defs map[string]Def, id string, c Closing)
 	def, declared := defs[id]
 	st := d.states[id]
 	standing := notOverridden(slices.Concat(
-		CloseRefusals(g, d.states, id),
+		CloseRefusals(g, defs, d.states, id),
 		closingRefusals(id, def.Criteria, st.Claimant, c),
 	), st.ForcedOver)
 	if len(standing) > 0 {
@@ -630,6 +671,142 @@ func sideOrNothing(text string) string {
 // reflowing a line is not a change to the obligation it states.
 func normalized(text string) string { return strings.Join(strings.Fields(text), " ") }
 
+// Retraction is what one retraction reports.
+//
+// It is data a caller walks and not a sentence it parses: the reconciliation
+// check reports a finding per dependent, so this is a seam between the two
+// rather than output for a terminal.
+//
+// What the withdrawal did to the task's status is deliberately not in it. The
+// fold owns the one level of undo a judgment can be withdrawn through and does
+// not expose the status it restores, so the new status is read by folding the
+// log again -- as it is after every other verb -- and this type cannot
+// disagree with the fold about it.
+type Retraction struct {
+	// Task is the task whose judgment was withdrawn.
+	Task string
+
+	// Dependents is every task waiting on this one whose own work had already
+	// started, as the read the retraction was decided against saw them. It is
+	// empty in the ordinary case, where nothing had.
+	Dependents []Dependent
+}
+
+// Dependent is one task that waits on a retraction's subject and had already
+// started.
+//
+// The edge is not carried. Whether a particular edge closes again depends on
+// the status the withdrawal folded the prerequisite back to, which this
+// package does not predict for Retraction's reason; what holds a dependent now
+// is Graph.Unresolved's answer, asked of the board as it stands.
+type Dependent struct {
+	Task string
+
+	// Status and Claimant are the dependent's own, so that a reader can tell
+	// work still under way from work that has already merged without asking
+	// the board a second question.
+	Status   Status
+	Claimant string
+}
+
+// ClaimedDependents lists the tasks that declare a blocker on id and whose own
+// work has started: claimed, merged, or accepted.
+//
+// Merged and accepted count as started, and that is the point of the list
+// rather than a widening of it. A dependent that shipped on the strength of
+// the judgment being withdrawn is the one somebody most needs to be told
+// about, and a test for a live claim would pass over it: the fold reports such
+// a task as shipped or accepted while keeping the claimant that started it. A
+// task nobody has started is left out, there being no work done against the
+// judgment and so nothing for anybody to decide.
+//
+// A dependent is named once however many edges it declares, because what a
+// reader does with the list is decide about the task. The order is the ids',
+// not a map's, so two readers of one log agree about what it said.
+//
+// It is exported because the finding outlives the call. Reconciliation reports
+// one per dependent long after the retraction landed and from the log alone,
+// so this has to be a question about a board rather than something only the
+// writer of the event could answer.
+func ClaimedDependents(g Graph, st map[string]State, id string) []Dependent {
+	var out []Dependent
+	for _, dependent := range slices.Sorted(maps.Keys(g.nodes)) {
+		waits := slices.ContainsFunc(g.nodes[dependent].blockers, func(b Blocker) bool { return b.Task == id })
+		if !waits || !started(st[dependent].Status) {
+			continue
+		}
+		out = append(out, Dependent{
+			Task:     dependent,
+			Status:   st[dependent].Status,
+			Claimant: st[dependent].Claimant,
+		})
+	}
+	return out
+}
+
+// started reports whether anybody has begun work on a task, which is what
+// makes it a dependent worth reporting.
+func started(s Status) bool {
+	switch s {
+	case StatusInProgress, StatusShipped, StatusDone:
+		return true
+	default:
+		return false
+	}
+}
+
+// Retract withdraws a task's acceptance, which is the `retract` verb.
+//
+// The fold returns the task to the status it held before the judgment -- in
+// the ordinary case the claim it was accepted from, which stands, so the
+// claimant can put the work right and close again. A task whose acceptance was
+// backfilled goes back to being a draft, there having been no claim before it.
+//
+// Only an accepted task has an acceptance to withdraw. A claimed task's last
+// advancing judgment is the claim, and giving that up is Unclaim's act, with
+// its own reason and its own message: the fold's {StatusInProgress, Retracted}
+// row withdraws the claim rather than restoring a prior status, so a retraction
+// that took a claimed task would quietly release it instead. Under every other
+// status a Retracted event folds to no change at all, which would put a
+// withdrawal in the log that withdrew nothing.
+//
+// That refusal carries no name and no force can reach it, unlike the claim and
+// close gates'. A force lets somebody past a gate that is holding up work
+// which ought to proceed; here there is no work to let past, because a task
+// with no judgment has nothing to withdraw and the event would change nothing.
+//
+// Dependents are reported and never cascaded: unwinding work other agents
+// started is worse than surfacing it, so the retraction succeeds, the
+// dependents are left exactly as they are, and the judgment about them stays
+// with a person (design, "Retraction is an explicit event").
+//
+// As in Claim and Close, the gate is evaluated against the state d folded and
+// the append is made at the tip d was read at, so of two retractions decided
+// from one read exactly one lands and the other is ErrLostRace with nothing
+// written. A retraction that does not land reports nothing, so that no caller
+// can print dependents for an event the log does not hold.
+func Retract(l *Log, d Folded, g Graph, id, actor, reason string) (Retraction, error) {
+	if err := named(id, actor); err != nil {
+		return Retraction{}, err
+	}
+	if strings.TrimSpace(reason) == "" {
+		return Retraction{}, errors.New("withdrawing a judgment records why it no longer stands, and no reason was given")
+	}
+	switch status := d.states[id].Status; status {
+	case StatusDone:
+	case StatusInProgress:
+		return Retraction{}, fmt.Errorf("%w: %s is claimed and holds no acceptance to withdraw: giving up a claim is the release verb",
+			ErrRefused, id)
+	default:
+		return Retraction{}, fmt.Errorf("%w: %s is %s and holds no acceptance to withdraw",
+			ErrRefused, id, statusName(status))
+	}
+	if err := l.AppendAt(d.tip, Event{Task: id, Kind: Retracted, Actor: actor, Reason: reason}); err != nil {
+		return Retraction{}, err
+	}
+	return Retraction{Task: id, Dependents: ClaimedDependents(g, d.states, id)}, nil
+}
+
 // Force records an override of one refusal a gate raised. It is the design's
 // escape hatch, and the point of it is not to make the gate unbreakable but
 // to make breaking it leave a mark: a gate with no hatch gets routed around
@@ -685,7 +862,7 @@ func gateRefusals(op GateOp, g Graph, defs map[string]Def, st map[string]State, 
 	case OpClaim:
 		return ClaimRefusals(g, defs, st, id), nil
 	case OpClose:
-		return CloseRefusals(g, st, id), nil
+		return CloseRefusals(g, defs, st, id), nil
 	default:
 		return nil, fmt.Errorf("a force names the gate it overrides, and %q is not a gate this binary has", op)
 	}
@@ -715,7 +892,7 @@ func Unlapsed(g Graph, defs map[string]Def, st map[string]State, id string) []st
 	if len(over) == 0 {
 		return nil
 	}
-	raised := slices.Concat(ClaimRefusals(g, defs, st, id), CloseRefusals(g, st, id))
+	raised := slices.Concat(ClaimRefusals(g, defs, st, id), CloseRefusals(g, defs, st, id))
 	var standing []string
 	for _, name := range over {
 		if raises(raised, name) {

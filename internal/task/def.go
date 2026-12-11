@@ -358,14 +358,20 @@ func parseCriteria(data []byte) ([]Criterion, error) {
 // defDomain separates this hash from the event id's: see Event.ID.
 const defDomain = "pitmaster.def"
 
-// Hash pins the part of a definition a judgment is made against: the task's
-// id, its acceptance criteria and its blockers.
+// Hash fingerprints the part of a definition a gate reads: the task's id, its
+// acceptance criteria and its blockers.
 //
-// The title, the unit and the heading are deliberately out. A claim records
-// the hash it saw and a close is checked against it, so a hash covering prose
-// would invalidate a judgment the first time somebody rewrapped a plan
-// paragraph. The id is in, so that two tasks with identical criteria and
-// blockers cannot share a hash and let a mix-up between them pass unseen.
+// No event pins it. Both judgments -- the claim and the close -- pin the
+// criteria alone, because a hash that moves when a dependency line is
+// rewritten says nothing about what the task had to satisfy, and comparing the
+// two judgments through this one would report a difference on every plan edit
+// (owner, 2026-12-11; gate.go, CriteriaPin). What this hash answers is whether
+// two readings of the tracked repository read the same definition.
+//
+// The title, the unit and the heading are deliberately out, so that rewrapping
+// a plan paragraph is not a change to the definition a gate read. The id is
+// in, so that two tasks with identical criteria and blockers cannot share a
+// hash and let a mix-up between them pass unseen.
 //
 // Whitespace inside a criterion's text is normalized away for the same
 // reason: reflowing a line is not a change to what the task must satisfy.
