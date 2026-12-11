@@ -4,6 +4,16 @@
 // state that silently disappears. Each event is addressed by the hash of its
 // own content, and Event.ID owns the framing that keeps two distinct events
 // from sharing an id.
+//
+// The log is published. It lives on a branch of the tracked repository, which
+// is public, and every append is pushed, so a Reason -- and every other field
+// an event carries -- holds nothing that would not go in a commit message.
+//
+// Every git operation in this package, read and write, runs git itself rather
+// than linking a git library. The repository may be a linked worktree, a bare
+// clone or an alternate; git is the only implementation that agrees with the
+// git the rest of the tool runs; and the compare-and-swap an append rests on
+// is git's own update-ref.
 package task
 
 import (
