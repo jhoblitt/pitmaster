@@ -68,6 +68,16 @@ var _ = Describe("the claim gate", func() {
 			Expect(task.ClaimRefusals(g, defs, folded(l).States(), "V1")).To(BeEmpty())
 		})
 
+		It("refuses a claim on a task the log never registered, naming it", func() {
+			// The fold keeps the status of a {never registered, claimed}
+			// pair, so without this the event would land and the task would
+			// still read untouched: state that exists and is never reported,
+			// which is the silent loss this design refuses everywhere else.
+			refusals := task.ClaimRefusals(g, defs, folded(l).States(), "V1")
+			Expect(refusalNames(refusals)).To(ConsistOf("claim:unregistered"))
+			Expect(refusals[0].Msg).To(ContainSubstring("V1"))
+		})
+
 		It("refuses an unresolved claim blocker, naming it", func() {
 			defs = defsWith(map[string][]task.Blocker{"V1": {claim("V2", task.ReleaseDone)}, "V2": nil})
 			g, _ = graphOf(defs)
@@ -203,6 +213,18 @@ var _ = Describe("the claim gate", func() {
 			Expect(events[len(events)-1].DefHash).To(Equal(defs["V1"].Hash()))
 		})
 
+		It("refuses a task the log never registered, and writes nothing", func() {
+			defs = defsWith(map[string][]task.Blocker{"V1": nil, "V2": nil, "V3": nil})
+			g, _ = graphOf(defs)
+			tip := l.Tip()
+
+			err := task.Claim(l, folded(l), g, defs, "V3", "alice")
+			Expect(err).To(MatchError(task.ErrRefused))
+			Expect(err).To(MatchError(ContainSubstring("claim:unregistered")))
+			Expect(l.Tip()).To(Equal(tip), "the branch moved")
+			Expect(folded(l).States()).NotTo(HaveKey("V3"))
+		})
+
 		It("refuses the claim the gate refuses, and writes nothing", func() {
 			defs = defsWith(map[string][]task.Blocker{"V1": {claim("V2", task.ReleaseDone)}, "V2": nil})
 			g, _ = graphOf(defs)
@@ -242,7 +264,7 @@ var _ = Describe("the claim gate", func() {
 		It("passes a refusal an unlapsed force already covers", func() {
 			defs = defsWith(map[string][]task.Blocker{"V1": {claim("V2", task.ReleaseDone)}, "V2": nil})
 			g, _ = graphOf(defs)
-			Expect(task.Force(l, folded(l), g, defs, "V1", "the owner",
+			Expect(task.Force(l, folded(l), g, defs, task.OpClaim, "V1", "the owner",
 				"V2 is a documentation task nobody is doing this week", "claim:blocked:V2")).To(Succeed())
 
 			Expect(task.Claim(l, folded(l), g, defs, "V1", "alice")).To(Succeed())
@@ -257,7 +279,7 @@ var _ = Describe("the claim gate", func() {
 			})
 			g, _ = graphOf(defs)
 			register(l, "V3")
-			Expect(task.Force(l, folded(l), g, defs, "V1", "the owner",
+			Expect(task.Force(l, folded(l), g, defs, task.OpClaim, "V1", "the owner",
 				"V2 is a documentation task nobody is doing this week", "claim:blocked:V2")).To(Succeed())
 
 			err := task.Claim(l, folded(l), g, defs, "V1", "alice")
@@ -336,7 +358,7 @@ var _ = Describe("the claim gate", func() {
 		})
 
 		It("records the override, its reason and the refusal it overrides", func() {
-			Expect(task.Force(l, folded(l), g, defs, "V1", "the owner",
+			Expect(task.Force(l, folded(l), g, defs, task.OpClaim, "V1", "the owner",
 				"V2 is a documentation task nobody is doing this week", "claim:blocked:V2")).To(Succeed())
 
 			events, err := l.Read()
@@ -357,7 +379,7 @@ var _ = Describe("the claim gate", func() {
 			// holding either, so it would be an override that never lapses.
 			tip := l.Tip()
 
-			err := task.Force(l, folded(l), g, defs, "V1", "the owner",
+			err := task.Force(l, folded(l), g, defs, task.OpClaim, "V1", "the owner",
 				"the criteria are in the plan", "claim:criteria")
 			Expect(err).To(MatchError(task.ErrRefused))
 			Expect(err).To(MatchError(ContainSubstring("claim:criteria")))
@@ -367,7 +389,7 @@ var _ = Describe("the claim gate", func() {
 		})
 
 		It("refuses a force on a task the gate does not refuse at all", func() {
-			err := task.Force(l, folded(l), g, defs, "V2", "the owner",
+			err := task.Force(l, folded(l), g, defs, task.OpClaim, "V2", "the owner",
 				"it felt faster", "claim:blocked:V1")
 			Expect(err).To(MatchError(task.ErrRefused))
 			Expect(stateOf(l, "V2").Forced).To(BeFalse())
@@ -376,10 +398,34 @@ var _ = Describe("the claim gate", func() {
 		It("refuses a force that records no reason and one that names no refusal", func() {
 			d := folded(l)
 
-			Expect(task.Force(l, d, g, defs, "V1", "the owner", " ", "claim:blocked:V2")).
+			Expect(task.Force(l, d, g, defs, task.OpClaim, "V1", "the owner", " ", "claim:blocked:V2")).
 				To(MatchError(ContainSubstring("reason")))
-			Expect(task.Force(l, d, g, defs, "V1", "the owner", "V2 is not moving", " ")).
+			Expect(task.Force(l, d, g, defs, task.OpClaim, "V1", "the owner", "V2 is not moving", " ")).
 				To(MatchError(ContainSubstring("refusal")))
+			Expect(stateOf(l, "V1").Forced).To(BeFalse())
+		})
+
+		It("names the gate, so one gate's refusal cannot be forced through the other", func() {
+			// Here the claim gate raises claim:blocked:V2 and the close gate
+			// raises close:unclaimed, and neither name satisfies the other.
+			err := task.Force(l, folded(l), g, defs, task.OpClose, "V1", "the owner",
+				"V2 is a documentation task nobody is doing this week", "claim:blocked:V2")
+			Expect(err).To(MatchError(task.ErrRefused))
+			Expect(err).To(MatchError(ContainSubstring("the close gate did not raise")))
+			Expect(err).To(MatchError(ContainSubstring("close:unclaimed")))
+
+			err = task.Force(l, folded(l), g, defs, task.OpClaim, "V1", "the owner",
+				"nobody is going to accept it either", "close:unclaimed")
+			Expect(err).To(MatchError(task.ErrRefused))
+			Expect(err).To(MatchError(ContainSubstring("the claim gate did not raise")))
+			Expect(stateOf(l, "V1").Forced).To(BeFalse())
+		})
+
+		It("refuses a gate this binary does not have, as a usage error rather than a refusal", func() {
+			err := task.Force(l, folded(l), g, defs, task.GateOp("accept"), "V1", "the owner",
+				"it felt faster", "accept:blocked:V2")
+			Expect(err).To(MatchError(ContainSubstring("accept")))
+			Expect(err).NotTo(MatchError(task.ErrRefused))
 			Expect(stateOf(l, "V1").Forced).To(BeFalse())
 		})
 
@@ -387,9 +433,9 @@ var _ = Describe("the claim gate", func() {
 			defs = bareDefs(map[string][]task.Blocker{"V1": {claim("V2", task.ReleaseDone)}, "V2": nil})
 			g, _ = graphOf(defs)
 
-			Expect(task.Force(l, folded(l), g, defs, "V1", "the owner",
+			Expect(task.Force(l, folded(l), g, defs, task.OpClaim, "V1", "the owner",
 				"V2 is a documentation task nobody is doing this week", "claim:blocked:V2")).To(Succeed())
-			Expect(task.Force(l, folded(l), g, defs, "V1", "the owner",
+			Expect(task.Force(l, folded(l), g, defs, task.OpClaim, "V1", "the owner",
 				"the obligations are the plan's and the plan is merged", "claim:criteria")).To(Succeed())
 
 			Expect(stateOf(l, "V1").ForcedOver).To(Equal([]string{"claim:blocked:V2", "claim:criteria"}))
@@ -401,7 +447,7 @@ var _ = Describe("the claim gate", func() {
 			defs = defsWith(map[string][]task.Blocker{"V1": {claim("V2", task.ReleaseDone)}, "V2": nil})
 			g, _ = graphOf(defs)
 			register(l, "V1", "V2")
-			Expect(task.Force(l, folded(l), g, defs, "V1", "the owner",
+			Expect(task.Force(l, folded(l), g, defs, task.OpClaim, "V1", "the owner",
 				"V2 is a documentation task nobody is doing this week", "claim:blocked:V2")).To(Succeed())
 		})
 
@@ -425,6 +471,19 @@ var _ = Describe("the claim gate", func() {
 			Expect(stateOf(l, "V1").ForcedOver).To(ConsistOf("claim:blocked:V2"))
 		})
 
+		It("reports a close override while the close gate raises it, and stops once it lapses", func() {
+			// Asking the claim gate alone would report every close override
+			// as lapsed from the moment it was written, which is an override
+			// disappearing without its refusal having stopped holding.
+			Expect(task.Force(l, folded(l), g, defs, task.OpClose, "V2", "the owner",
+				"nobody has started V2 and the release is cut tomorrow", "close:unclaimed")).To(Succeed())
+			Expect(task.Unlapsed(g, defs, folded(l).States(), "V2")).To(ConsistOf("close:unclaimed"))
+
+			Expect(task.Claim(l, folded(l), g, defs, "V2", "alice")).To(Succeed())
+
+			Expect(task.Unlapsed(g, defs, folded(l).States(), "V2")).To(BeEmpty())
+		})
+
 		It("reports nothing for a task no force names", func() {
 			Expect(task.Unlapsed(g, defs, folded(l).States(), "V2")).To(BeEmpty())
 		})
@@ -433,7 +492,7 @@ var _ = Describe("the claim gate", func() {
 			// The claimant is part of the refusal's name, so an override of
 			// one agent's claim is not an override of the next one's.
 			Expect(task.Claim(l, folded(l), g, defs, "V2", "alice")).To(Succeed())
-			Expect(task.Force(l, folded(l), g, defs, "V2", "the owner",
+			Expect(task.Force(l, folded(l), g, defs, task.OpClaim, "V2", "the owner",
 				"alice's session died and the claim is stale", "claim:claimed:alice")).To(Succeed())
 			Expect(task.Unlapsed(g, defs, folded(l).States(), "V2")).To(ConsistOf("claim:claimed:alice"))
 
@@ -460,6 +519,436 @@ var _ = Describe("the claim gate", func() {
 
 			_, err := task.FoldLog(l)
 			Expect(err).To(MatchError(ContainSubstring("notes.txt")))
+		})
+	})
+})
+
+// closeTree stands in for the output of git rev-parse HEAD^{tree}, which is
+// what a result's tree is read from. Nothing verifies it: it is provenance
+// for a reader, and it is not the tree the pull request eventually lands,
+// which is unknowable before merge and changes under a rebase.
+const closeTree = "9b4d4c1f0e1c4a5b8d0f2a3c4e5f607182939495"
+
+// closeDefs indexes definitions carrying the two kinds of criterion the close
+// gate tells apart: one a command settles and one an attestation does. Every
+// close spec needs both, because the rules that differ between them -- a tree
+// for a command, a non-empty attestation for prose -- are half the gate.
+func closeDefs(blockers map[string][]task.Blocker) map[string]task.Def {
+	defs := make(map[string]task.Def, len(blockers))
+	for id, bs := range blockers {
+		defs[id] = task.Def{ID: id, Blockers: bs, Criteria: closeCriteria()}
+	}
+	return defs
+}
+
+// closeCriteria is that pair of criteria, built per call so that a spec which
+// rewords one cannot reach another spec through a shared slice.
+func closeCriteria() []task.Criterion {
+	return []task.Criterion{
+		{Text: "make check is green", Command: []string{"make", "check"}},
+		{Text: "the record reads honestly to somebody who was not here"},
+	}
+}
+
+// passing is evidence that answers both of those criteria: a recorded run for
+// the first and an attestation for the second. The tool did not produce it --
+// it records a result it is given -- so a spec builds it the way a closer
+// hands it over.
+func passing() []task.Result {
+	return []task.Result{
+		{Criterion: 0, Command: []string{"make", "check"}, Tail: "ok\n", Tree: closeTree},
+		{Criterion: 1, Attested: "I read the log back and it says what happened"},
+	}
+}
+
+var _ = Describe("the close gate", func() {
+	var (
+		repo string
+		ref  string
+		l    *task.Log
+		defs map[string]task.Def
+		g    task.Graph
+	)
+
+	BeforeEach(func() {
+		repo = logRepo()
+		ref = task.BranchRef(task.DefaultBranch)
+		l = openLog(repo, ref)
+		defs = closeDefs(map[string][]task.Blocker{"V1": nil, "V2": nil})
+		g, _ = graphOf(defs)
+		register(l, "V1", "V2")
+	})
+
+	Describe("CloseRefusals", func() {
+		It("raises nothing for a claimed task whose acceptance nothing holds", func() {
+			Expect(task.Claim(l, folded(l), g, defs, "V1", "alice")).To(Succeed())
+
+			Expect(task.CloseRefusals(g, folded(l).States(), "V1")).To(BeEmpty())
+		})
+
+		DescribeTable("refuses a task that holds no claim to close against",
+			func(prepare func(l *task.Log)) {
+				prepare(l)
+
+				Expect(refusalNames(task.CloseRefusals(g, folded(l).States(), "V1"))).
+					To(ConsistOf("close:unclaimed"))
+			},
+			Entry("a draft nobody has claimed", func(_ *task.Log) {}),
+			Entry("a merged task awaiting acceptance", func(l *task.Log) {
+				Expect(l.AppendAt(l.Tip(), task.Event{Task: "V1", Kind: task.Shipped, Actor: "ci"})).To(Succeed())
+			}),
+			Entry("a task whose claim was given up mid-way", func(l *task.Log) {
+				Expect(task.Claim(l, folded(l), g, defs, "V1", "alice")).To(Succeed())
+				Expect(task.Unclaim(l, folded(l), "V1", "the owner", "the implementer died mid-task")).To(Succeed())
+			}),
+			Entry("a task already accepted, which has no second acceptance to make", func(l *task.Log) {
+				Expect(l.AppendAt(l.Tip(), task.Event{Task: "V1", Kind: task.Done, Actor: "the owner"})).To(Succeed())
+			}),
+		)
+
+		It("refuses a task the log never registered, which holds no claim either", func() {
+			refusals := task.CloseRefusals(g, folded(l).States(), "GONE")
+			Expect(refusalNames(refusals)).To(ConsistOf("close:unclaimed"))
+			Expect(refusals[0].Msg).To(ContainSubstring("never registered"))
+		})
+
+		It("refuses an unresolved acceptance blocker, naming it", func() {
+			defs = closeDefs(map[string][]task.Blocker{"V1": {onClose("V2", task.ReleaseDone)}, "V2": nil})
+			g, _ = graphOf(defs)
+			Expect(task.Claim(l, folded(l), g, defs, "V1", "alice")).To(Succeed())
+
+			refusals := task.CloseRefusals(g, folded(l).States(), "V1")
+			Expect(refusalNames(refusals)).To(ConsistOf("close:blocked:V2"))
+			Expect(refusals[0].Subject).To(Equal("V2"))
+		})
+
+		It("ignores a claim blocker, which holds the start and not the acceptance", func() {
+			defs = closeDefs(map[string][]task.Blocker{"V1": {claim("V2", task.ReleaseDone)}, "V2": nil})
+			g, _ = graphOf(defs)
+			Expect(task.Force(l, folded(l), g, defs, task.OpClaim, "V1", "the owner",
+				"V2 is a documentation task nobody is doing this week", "claim:blocked:V2")).To(Succeed())
+			Expect(task.Claim(l, folded(l), g, defs, "V1", "alice")).To(Succeed())
+
+			Expect(task.CloseRefusals(g, folded(l).States(), "V1")).To(BeEmpty())
+		})
+
+		It("refuses a task whose declaration was not read in full", func() {
+			// A flagged declaration yields no blockers at all, so the task
+			// reads as held by nothing. The close gate fails safe for the
+			// claim gate's reason: the alternative is accepting a task an
+			// edge nobody read was holding.
+			Expect(task.Claim(l, folded(l), g, defs, "V1", "alice")).To(Succeed())
+			g, _ = graphOf(defs, task.Finding{Kind: task.FindingFlagged, Task: "V1", Loc: "plans/V.md:7"})
+
+			refusals := task.CloseRefusals(g, folded(l).States(), "V1")
+			Expect(refusalNames(refusals)).To(ConsistOf("close:incomplete"))
+			Expect(refusals[0].Msg).To(ContainSubstring("V1"))
+		})
+	})
+
+	Describe("Close", func() {
+		BeforeEach(func() {
+			Expect(task.Claim(l, folded(l), g, defs, "V1", "alice")).To(Succeed())
+		})
+
+		It("records the acceptance, its evidence and the criteria it pins, at the tip it decided against", func() {
+			d := folded(l)
+
+			Expect(task.Close(l, d, g, defs, "V1", task.Closing{Closer: "alice", Results: passing()})).To(Succeed())
+
+			events, err := l.Read()
+			Expect(err).NotTo(HaveOccurred())
+			last := events[len(events)-1]
+			Expect(last.Kind).To(Equal(task.Done))
+			Expect(last.Task).To(Equal("V1"))
+			Expect(last.Actor).To(Equal("alice"))
+			Expect(last.Parent).To(Equal(d.Tip()))
+			Expect(last.Evidence).To(Equal(passing()))
+			Expect(last.Reason).To(BeEmpty(), "nothing differed, so nothing is reported")
+			Expect(last.DefHash).To(Equal(task.CriteriaPin("V1", closeCriteria())))
+			Expect(stateOf(l, "V1")).To(Equal(task.State{
+				Status:   task.StatusDone,
+				Claimant: "alice",
+				DefHash:  task.CriteriaPin("V1", closeCriteria()),
+			}))
+		})
+
+		It("accepts the controller, which is the only sanctioned handoff", func() {
+			// The implementer may not push, so the implementer claims and the
+			// controller ships and closes. A gate refusing every closer but
+			// the claimant would make that handoff illegal.
+			Expect(task.Close(l, folded(l), g, defs, "V1", task.Closing{
+				Closer: "the controller", Controller: "the controller", Results: passing(),
+			})).To(Succeed())
+
+			Expect(stateOf(l, "V1").Status).To(Equal(task.StatusDone))
+			Expect(stateOf(l, "V1").Claimant).To(Equal("alice"), "the claim is who did the work")
+		})
+
+		It("refuses a close by neither the claimant nor the controller, naming the closer", func() {
+			tip := l.Tip()
+
+			err := task.Close(l, folded(l), g, defs, "V1", task.Closing{
+				Closer: "carol", Controller: "the controller", Results: passing(),
+			})
+			Expect(err).To(MatchError(task.ErrRefused))
+			Expect(err).To(MatchError(ContainSubstring("close:closer:carol")))
+			Expect(l.Tip()).To(Equal(tip), "the branch moved")
+			Expect(stateOf(l, "V1").Status).To(Equal(task.StatusInProgress))
+		})
+
+		It("refuses a close where no controller is named and the closer is not the claimant", func() {
+			err := task.Close(l, folded(l), g, defs, "V1", task.Closing{Closer: "bob", Results: passing()})
+			Expect(err).To(MatchError(task.ErrRefused))
+			Expect(err).To(MatchError(ContainSubstring("close:closer:bob")))
+		})
+
+		It("refuses a draft with no criteria, which no results would otherwise satisfy", func() {
+			// This is the whole reason the close is anchored to a claim: with
+			// no claim required, a task nobody wrote obligations for is
+			// closable by nobody having checked anything.
+			bare := bareDefs(map[string][]task.Blocker{"V3": nil})
+			bareGraph, _ := graphOf(bare)
+			register(l, "V3")
+
+			err := task.Close(l, folded(l), bareGraph, bare, "V3", task.Closing{Closer: "alice"})
+			Expect(err).To(MatchError(task.ErrRefused))
+			Expect(err).To(MatchError(ContainSubstring("close:unclaimed")))
+			Expect(stateOf(l, "V3").Status).To(Equal(task.StatusDraft))
+		})
+
+		It("refuses fewer results than criteria, naming the uncovered ones", func() {
+			err := task.Close(l, folded(l), g, defs, "V1",
+				task.Closing{Closer: "alice", Results: passing()[:1]})
+			Expect(err).To(MatchError(task.ErrRefused))
+			Expect(err).To(MatchError(ContainSubstring("close:uncovered:1")))
+			Expect(err).To(MatchError(ContainSubstring("the record reads honestly to somebody who was not here")))
+			Expect(stateOf(l, "V1").Status).To(Equal(task.StatusInProgress))
+		})
+
+		It("refuses two results for one criterion and none for the other, which a count check admits", func() {
+			twice := []task.Result{passing()[0], passing()[0]}
+
+			err := task.Close(l, folded(l), g, defs, "V1", task.Closing{Closer: "alice", Results: twice})
+			Expect(err).To(MatchError(task.ErrRefused))
+			Expect(err).To(MatchError(ContainSubstring("close:repeated:0")))
+			Expect(err).To(MatchError(ContainSubstring("close:uncovered:1")))
+		})
+
+		It("refuses a result covering a criterion the list does not have", func() {
+			stray := append(passing(), task.Result{Criterion: 7, Attested: "something nobody asked for"})
+
+			err := task.Close(l, folded(l), g, defs, "V1", task.Closing{Closer: "alice", Results: stray})
+			Expect(err).To(MatchError(task.ErrRefused))
+			Expect(err).To(MatchError(ContainSubstring("close:stray:7")))
+		})
+
+		It("refuses a non-zero exit code, naming the criterion", func() {
+			failed := passing()
+			failed[0].ExitCode = 2
+
+			err := task.Close(l, folded(l), g, defs, "V1", task.Closing{Closer: "alice", Results: failed})
+			Expect(err).To(MatchError(task.ErrRefused))
+			Expect(err).To(MatchError(ContainSubstring("close:failed:0")))
+			Expect(err).To(MatchError(ContainSubstring("exit code 2")))
+		})
+
+		It("refuses a criterion no command settles whose result attests nothing", func() {
+			silent := passing()
+			silent[1].Attested = " "
+
+			err := task.Close(l, folded(l), g, defs, "V1", task.Closing{Closer: "alice", Results: silent})
+			Expect(err).To(MatchError(task.ErrRefused))
+			Expect(err).To(MatchError(ContainSubstring("close:unattested:1")))
+		})
+
+		It("refuses a result naming a command and no tree", func() {
+			untreed := passing()
+			untreed[0].Tree = ""
+
+			err := task.Close(l, folded(l), g, defs, "V1", task.Closing{Closer: "alice", Results: untreed})
+			Expect(err).To(MatchError(task.ErrRefused))
+			Expect(err).To(MatchError(ContainSubstring("close:notree:0")))
+		})
+
+		It("refuses an unresolved acceptance blocker and writes nothing", func() {
+			defs = closeDefs(map[string][]task.Blocker{"V1": {onClose("V2", task.ReleaseDone)}, "V2": nil})
+			g, _ = graphOf(defs)
+			tip := l.Tip()
+
+			err := task.Close(l, folded(l), g, defs, "V1", task.Closing{Closer: "alice", Results: passing()})
+			Expect(err).To(MatchError(task.ErrRefused))
+			Expect(err).To(MatchError(ContainSubstring("close:blocked:V2")))
+			Expect(l.Tip()).To(Equal(tip), "the branch moved")
+			Expect(stateOf(l, "V1").Status).To(Equal(task.StatusInProgress))
+		})
+
+		It("lets exactly one of two closes decided from one read land", func() {
+			d := folded(l)
+			Expect(task.Close(l, d, g, defs, "V1", task.Closing{Closer: "alice", Results: passing()})).To(Succeed())
+			landed := plumb(repo, "", "rev-parse", ref)
+			objects := plumb(repo, "", "count-objects")
+
+			err := task.Close(l, d, g, defs, "V1", task.Closing{Closer: "alice", Results: passing()})
+			Expect(err).To(MatchError(task.ErrLostRace))
+			Expect(plumb(repo, "", "rev-parse", ref)).To(Equal(landed), "the branch moved")
+			Expect(plumb(repo, "", "count-objects")).To(Equal(objects), "an object was written")
+		})
+
+		It("refuses a call that names no task and one that names no actor", func() {
+			d := folded(l)
+
+			Expect(task.Close(l, d, g, defs, "", task.Closing{Closer: "alice", Results: passing()})).
+				To(MatchError(ContainSubstring("task")))
+			Expect(task.Close(l, d, g, defs, "V1", task.Closing{Closer: " ", Results: passing()})).
+				To(MatchError(ContainSubstring("actor")))
+			Expect(stateOf(l, "V1").Status).To(Equal(task.StatusInProgress))
+		})
+
+		It("passes a refusal an unlapsed close force already covers", func() {
+			defs = closeDefs(map[string][]task.Blocker{"V1": {onClose("V2", task.ReleaseDone)}, "V2": nil})
+			g, _ = graphOf(defs)
+			Expect(task.Force(l, folded(l), g, defs, task.OpClose, "V1", "the owner",
+				"V2 is a documentation task nobody is doing this week", "close:blocked:V2")).To(Succeed())
+
+			Expect(task.Close(l, folded(l), g, defs, "V1", task.Closing{Closer: "alice", Results: passing()})).
+				To(Succeed())
+			Expect(stateOf(l, "V1").Status).To(Equal(task.StatusDone))
+		})
+
+		It("records both texts where the criteria the close read differ, and does not refuse", func() {
+			// No program can tell a reworded criterion from a weakened one,
+			// so the difference goes on the record for a person to judge and
+			// the gate neither refuses nor decides it. The log keeps it
+			// because the other list lives on a branch that may be gone by
+			// the time anybody asks.
+			read := []task.Criterion{
+				{Text: "make check is green", Command: []string{"make", "check"}},
+				{Text: "the record reads honestly to a reviewer"},
+			}
+
+			Expect(task.Close(l, folded(l), g, defs, "V1",
+				task.Closing{Closer: "alice", Criteria: read, Results: passing()})).To(Succeed())
+
+			events, err := l.Read()
+			Expect(err).NotTo(HaveOccurred())
+			last := events[len(events)-1]
+			Expect(last.Reason).To(ContainSubstring("criterion 1"))
+			Expect(last.Reason).To(ContainSubstring("the record reads honestly to somebody who was not here"))
+			Expect(last.Reason).To(ContainSubstring("the record reads honestly to a reviewer"))
+			Expect(last.DefHash).To(Equal(task.CriteriaPin("V1", closeCriteria())),
+				"the list that binds is the definition's, not the one the close read")
+			Expect(stateOf(l, "V1").Status).To(Equal(task.StatusDone))
+		})
+
+		It("pins nothing for a task no definition declares", func() {
+			// Claiming one takes a force. Pinning the hash of an empty list
+			// would record the judgment as though a definition had been read
+			// and found to ask for nothing.
+			register(l, "GONE")
+			Expect(task.Force(l, folded(l), g, defs, task.OpClaim, "GONE", "the owner",
+				"the plan heading was renamed while the task was in progress", "claim:criteria")).To(Succeed())
+			Expect(task.Claim(l, folded(l), g, defs, "GONE", "alice")).To(Succeed())
+
+			Expect(task.Close(l, folded(l), g, defs, "GONE", task.Closing{Closer: "alice"})).To(Succeed())
+
+			events, err := l.Read()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(events[len(events)-1].DefHash).To(BeEmpty())
+			Expect(stateOf(l, "GONE").DefHash).To(BeEmpty())
+		})
+	})
+
+	Describe("CriteriaDrift", func() {
+		It("reports nothing for two lists that say the same thing", func() {
+			Expect(task.CriteriaDrift(closeCriteria(), closeCriteria())).To(BeEmpty())
+		})
+
+		It("reports nothing for a criterion that was only reflowed", func() {
+			// Rewrapping a plan paragraph is not a change to an obligation,
+			// and reporting it would train every reader to skip the report.
+			reflowed := closeCriteria()
+			reflowed[1].Text = "the record reads honestly\n   to somebody who was not here"
+
+			Expect(task.CriteriaDrift(closeCriteria(), reflowed)).To(BeEmpty())
+		})
+
+		It("reports both texts for a reworded criterion, side by side", func() {
+			reworded := closeCriteria()
+			reworded[1].Text = "the record reads honestly to a reviewer"
+
+			Expect(task.CriteriaDrift(closeCriteria(), reworded)).To(Equal([]task.CriteriaChange{{
+				Criterion: 1,
+				Binding:   "the record reads honestly to somebody who was not here",
+				Closing:   "the record reads honestly to a reviewer",
+			}}))
+		})
+
+		It("reports a changed command, which is a changed obligation the text hides", func() {
+			retargeted := closeCriteria()
+			retargeted[0].Command = []string{"make", "test"}
+
+			Expect(task.CriteriaDrift(closeCriteria(), retargeted)).To(Equal([]task.CriteriaChange{{
+				Criterion: 0,
+				Binding:   "make check is green [make check]",
+				Closing:   "make check is green [make test]",
+			}}))
+		})
+
+		It("reports a criterion one list does not have at all", func() {
+			Expect(task.CriteriaDrift(closeCriteria(), closeCriteria()[:1])).To(Equal([]task.CriteriaChange{{
+				Criterion: 1,
+				Binding:   "the record reads honestly to somebody who was not here",
+				Closing:   "",
+			}}))
+
+			added := append(closeCriteria(), task.Criterion{Text: "and one more thing"})
+			Expect(task.CriteriaDrift(closeCriteria(), added)).To(Equal([]task.CriteriaChange{{
+				Criterion: 2,
+				Binding:   "",
+				Closing:   "and one more thing",
+			}}))
+		})
+
+		It("reports nothing where the close recorded no list, which is no comparison rather than agreement", func() {
+			Expect(task.CriteriaDrift(closeCriteria(), nil)).To(BeEmpty())
+		})
+	})
+
+	Describe("CriteriaPin", func() {
+		It("is not the definition's hash, and does not move when a dependency line does", func() {
+			// Pinning the definition would refuse a close for exactly what
+			// the design asks: criteria reviewed in the task's own pull
+			// request change that hash between claim and close.
+			def := defs["V1"]
+			rewritten := def
+			rewritten.Blockers = []task.Blocker{onClose("V2", task.ReleaseMerged)}
+
+			Expect(task.CriteriaPin(def.ID, def.Criteria)).NotTo(Equal(def.Hash()))
+			Expect(rewritten.Hash()).NotTo(Equal(def.Hash()))
+			Expect(task.CriteriaPin(rewritten.ID, rewritten.Criteria)).
+				To(Equal(task.CriteriaPin(def.ID, def.Criteria)))
+		})
+
+		It("ignores a reflowed criterion and not a reworded one", func() {
+			reflowed := closeCriteria()
+			reflowed[1].Text = "  the record reads honestly   to somebody who was not here  "
+			reworded := closeCriteria()
+			reworded[1].Text = "the record reads honestly to a reviewer"
+
+			Expect(task.CriteriaPin("V1", reflowed)).To(Equal(task.CriteriaPin("V1", closeCriteria())))
+			Expect(task.CriteriaPin("V1", reworded)).NotTo(Equal(task.CriteriaPin("V1", closeCriteria())))
+		})
+
+		It("pins a command's arguments exactly, since whitespace in an argument is part of it", func() {
+			spaced := closeCriteria()
+			spaced[0].Command = []string{"make", " check"}
+
+			Expect(task.CriteriaPin("V1", spaced)).NotTo(Equal(task.CriteriaPin("V1", closeCriteria())))
+		})
+
+		It("tells two tasks with identical criteria apart, so a mix-up cannot pass unseen", func() {
+			Expect(task.CriteriaPin("V1", closeCriteria())).NotTo(Equal(task.CriteriaPin("V2", closeCriteria())))
 		})
 	})
 })
