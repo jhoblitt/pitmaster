@@ -56,9 +56,12 @@ const (
 	// it names (owner, 2026-12-10).
 	Released EventKind = "released"
 
-	// Retracted records a Done withdrawn, which returns the task to the
-	// status it held before that judgment. Released, above, sounds like this
-	// kind and is unrelated to it (owner, 2026-12-10).
+	// Retracted records the task's last advancing judgment withdrawn,
+	// whichever it was: a Done returns the task to the status it held before
+	// that judgment, and a claim leaves the task unclaimed and startable
+	// again (controller, 2026-12-11, extending the owner's ruling above).
+	// Released, above, sounds like this kind and is unrelated to it (owner,
+	// 2026-12-10).
 	Retracted EventKind = "retracted"
 
 	// Forced records a refusal overridden; Overrides names the refusal.

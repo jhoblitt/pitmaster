@@ -1,6 +1,9 @@
 package task
 
-import "fmt"
+import (
+	"fmt"
+	"slices"
+)
 
 // Status is a task's derived state. It is folded from the log and never
 // stored: a stored status is a field that drifts from the events it claims to
@@ -22,11 +25,18 @@ const (
 
 	// StatusBlocked is a task an unresolved blocker holds, and StatusReady a
 	// task whose blockers are resolved and that nobody has claimed. Neither is
-	// reachable by folding the log alone: both are claims about a task's
+	// a judgment the log can reach on its own: both are claims about a task's
 	// criteria and its blockers, which live in the definitions and the graph,
 	// so the fold leaves a registered task a draft and the layer holding the
 	// definitions refines it from there. The table below still answers for
-	// them, because a status that can reach it needs an answer.
+	// Blocked, which nothing folds a task into, because a status that can
+	// reach it needs an answer.
+	//
+	// The fold does write Ready, for the one event that says it directly: a
+	// withdrawn claim leaves a task nobody holds. It is still only half an
+	// answer -- a blocker may have closed behind the claim, or the criteria
+	// may have been deleted -- so Graph.Refine re-asks the definitions' half
+	// for a task it finds at Ready, exactly as it does for a draft.
 	StatusBlocked Status = "blocked"
 	StatusReady   Status = "ready"
 
@@ -54,13 +64,22 @@ type State struct {
 	// Status is the task's derived state.
 	Status Status
 
-	// Claimant is the actor of the latest claim. Nothing clears it: no kind
-	// records a claim being given up, since Released names a blocker opening
-	// rather than a freed claim (owner, 2026-12-10).
+	// Claimant is the actor of the latest claim, and empty where no claim
+	// stands. A Retracted event met by a claimed task withdraws the claim and
+	// clears it (controller, 2026-12-11), which is how a task whose
+	// implementer died mid-way becomes claimable again without a force.
+	// Released does not: it names a blocker opening and says nothing about
+	// the claim on the task it names (owner, 2026-12-10).
 	Claimant string
 
-	// ForcedOver names the refusal the latest Forced event overrode.
-	ForcedOver string
+	// ForcedOver names every refusal a Forced event on this task overrode, in
+	// the log's order and once each. It is every override and not the latest
+	// one, so a second force cannot erase the record of the first.
+	//
+	// Whether an override still stands is not a question the log can answer:
+	// a force lapses when the refusal it names stops holding, and deciding
+	// that takes the definitions and the blocker graph. Unlapsed asks it.
+	ForcedOver []string
 
 	// DefHash pins the definition the task's current judgment was made
 	// against. A close sets it and a withdrawal clears it; no other kind
@@ -149,6 +168,9 @@ func (f *folding) apply(e *Event) {
 	case next == statusUnregistered:
 		next = f.state.Status
 	}
+	if out.unclaim {
+		f.state.Claimant = ""
+	}
 	if next != f.state.Status {
 		f.prior = f.state.Status
 		f.state.Status = next
@@ -157,9 +179,10 @@ func (f *folding) apply(e *Event) {
 
 // record copies out of e the facts its kind carries. What an event says
 // happened does not depend on the status it met, so none of this varies by
-// pair -- only the status does, and the table owns that. Nothing here clears a
-// field, and the latest event of a kind supersedes the earlier ones, which is
-// what folding in log order means.
+// pair -- only the status does, and the table owns that, clearing a field
+// included. The latest event of a kind supersedes the earlier ones, which is
+// what folding in log order means; an override is the exception, because
+// every one of them is kept.
 func (f *folding) record(e *Event) {
 	switch e.Kind {
 	case Claimed:
@@ -168,7 +191,12 @@ func (f *folding) record(e *Event) {
 		f.state.DefHash = e.DefHash
 	case Forced:
 		f.state.Forced = true
-		f.state.ForcedOver = e.Overrides
+		// A force naming no refusal cannot lapse and matches nothing, so it
+		// is not added to a list every reader takes as refusal names;
+		// Forced, above, is what keeps it visible.
+		if e.Overrides != "" && !slices.Contains(f.state.ForcedOver, e.Overrides) {
+			f.state.ForcedOver = append(f.state.ForcedOver, e.Overrides)
+		}
 	case Registered, Shipped, Released, Retracted, Adoption:
 		// These carry nothing the state keeps beyond the status the table
 		// decides.
@@ -190,16 +218,31 @@ type outcome struct {
 	// restore returns the task to the status it held before its current one.
 	// Withdrawing a judgment is the only thing that does it.
 	restore bool
+
+	// unclaim clears the claimant, for the one pair whose event withdraws the
+	// claim itself rather than a judgment reached after it. It is a property
+	// of the pair and not of the kind: the same Retracted event met by an
+	// accepted task withdraws the acceptance, and the claim that reached it
+	// stands.
+	unclaim bool
 }
 
 // to folds a task to status s, keep leaves the status where it is -- the
-// event is recorded and the task does not move -- and backToPrior withdraws a
-// judgment.
+// event is recorded and the task does not move -- backToPrior withdraws a
+// judgment, and unclaimed withdraws a claim.
 func to(s Status) outcome { return outcome{next: s} }
 
 var (
 	keep        = outcome{}
 	backToPrior = outcome{restore: true}
+
+	// unclaimed withdraws a claim: nobody holds the task and it is startable
+	// again. It names Ready outright rather than restoring the status the
+	// claim was taken from, because the fold carries one level of undo and a
+	// retraction can be the second: after a withdrawn acceptance the slot
+	// holds done, and restoring through it would advance the task to done on
+	// the event that was meant to let go of it.
+	unclaimed = outcome{next: StatusReady, unclaim: true}
 )
 
 // transitions is the fold's whole table: every status, including the zero one,
@@ -265,12 +308,18 @@ var transitions = map[pair]outcome{
 	{StatusReady, Adoption}:         keep,
 
 	// Claimed.
-	{StatusInProgress, Registered}:       keep,
-	{StatusInProgress, Claimed}:          to(StatusInProgress), // the later claim holds it, because the log's order decides
-	{StatusInProgress, Shipped}:          to(StatusShipped),
-	{StatusInProgress, Done}:             to(StatusDone),
-	{StatusInProgress, Released}:         keep,
-	{StatusInProgress, Retracted}:        keep,
+	{StatusInProgress, Registered}: keep,
+	{StatusInProgress, Claimed}:    to(StatusInProgress), // the later claim holds it, because the log's order decides
+	{StatusInProgress, Shipped}:    to(StatusShipped),
+	{StatusInProgress, Done}:       to(StatusDone),
+	{StatusInProgress, Released}:   keep,
+	// Giving up a claim. Retracted withdraws the task's last advancing
+	// judgment, whichever it was, and on a claimed task that judgment is the
+	// claim (controller, 2026-12-11, extending the owner's ruling on
+	// Released and Retracted). Without this row a claim could never be given
+	// up, and an implementer dying mid-task -- routine here -- would leave
+	// the task in progress for ever, reachable only through a force.
+	{StatusInProgress, Retracted}:        unclaimed,
 	{StatusInProgress, Forced}:           keep,
 	{StatusInProgress, ClosedAtAdoption}: to(StatusDone),
 	{StatusInProgress, Adoption}:         keep,

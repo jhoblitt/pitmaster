@@ -145,9 +145,15 @@ func (g Graph) Incomplete(task string) bool {
 // This is the half of the status the fold cannot reach. Fold leaves a
 // registered task at Draft because the log records neither what a task
 // depends on nor what finished means for it; both live in the definitions, so
-// Blocked and Ready come from here. Nothing else moves: a claimed, merged or
-// accepted task is already past the claim gate, and the fold's rule holds --
-// a blocker is no reason to relabel work the log says happened.
+// Blocked and Ready come from here. Nothing past the claim gate moves: a
+// claimed, merged or accepted task is work the log says happened, and the
+// fold's rule holds -- a blocker is no reason to relabel it.
+//
+// A task the fold left at Ready is re-asked along with the drafts. The fold
+// writes Ready for one event, a withdrawn claim, and all that event says is
+// that nobody holds the task; a blocker may have closed behind the claim, or
+// the criteria it was claimed against may be gone, and reporting Ready on the
+// fold's word alone would call such a task startable.
 //
 // The refinement lives on the graph rather than in the status layer because
 // every input it needs is already here and correct by construction: the
@@ -162,7 +168,7 @@ func (g Graph) Incomplete(task string) bool {
 // finished looks like, which is a different thing to report than `blocked`.
 func (g Graph) Refine(task string, st map[string]State) Status {
 	status := st[task].Status
-	if status != StatusDraft {
+	if status != StatusDraft && status != StatusReady {
 		return status
 	}
 	n, declared := g.nodes[task]
