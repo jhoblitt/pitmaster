@@ -1,9 +1,12 @@
 package task
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -61,6 +64,54 @@ const (
 	// the same reason: an override of one agent's stale claim is not an
 	// override of the next agent's live one.
 	RefusalClaimed RefusalKind = "claimed"
+
+	// RefusalUnregistered reports a claim on a task the log has never
+	// registered. Claiming presupposes registering: the fold reports no
+	// status for such a task and invents none, so a claim that landed on one
+	// would be state that exists and is never reported -- the silent loss
+	// this design refuses everywhere else (owner, 2026-12-11).
+	RefusalUnregistered RefusalKind = "unregistered"
+
+	// RefusalUnclaimed reports a close on a task that holds no live claim.
+	// It is the close gate's first question and the design's third review
+	// focus: without it a draft with no criteria is closable by no results,
+	// which routes around the criteria gate and every blocker at once.
+	RefusalUnclaimed RefusalKind = "unclaimed"
+
+	// RefusalCloser reports a close by neither the claimant nor the
+	// controller, naming the closer. The sanctioned handoff has the
+	// implementer claim and the controller close, so the gate accepts that
+	// pair; nothing here depends on the two differing.
+	RefusalCloser RefusalKind = "closer"
+
+	// RefusalUncovered reports a criterion no result covers.
+	RefusalUncovered RefusalKind = "uncovered"
+
+	// RefusalRepeated reports a criterion more than one result covers. It is
+	// a kind of its own rather than part of a count check, because a count
+	// of results against a count of criteria passes two results for the
+	// first criterion and none for the second -- which is exactly the
+	// mistake a hurried close makes.
+	RefusalRepeated RefusalKind = "repeated"
+
+	// RefusalStray reports a result naming a position the criteria list does
+	// not have. Passing over it would keep evidence nothing reads, recorded
+	// against a criterion that does not exist.
+	RefusalStray RefusalKind = "stray"
+
+	// RefusalFailed reports a recorded result whose command exited non-zero.
+	RefusalFailed RefusalKind = "failed"
+
+	// RefusalUnattested reports a criterion no command settles whose result
+	// attests nothing. What the tool records for such a criterion is what
+	// the closer says it checked, and an empty attestation says nothing a
+	// later reader could find false.
+	RefusalUnattested RefusalKind = "unattested"
+
+	// RefusalNoTree reports a result naming a command and no tree. Evidence
+	// naming no tree is unfalsifiable, and the tree is provenance a reader
+	// uses rather than anything a gate verifies (event.go, Result.Tree).
+	RefusalNoTree RefusalKind = "notree"
 )
 
 // Refusal is one reason a gate said no.
@@ -146,12 +197,17 @@ func (f Folded) States() map[string]State { return f.states }
 //
 // Every reason is listed rather than the first. A force overrides one refusal
 // at a time, so an implementer meeting three of them needs all three in front
-// of it rather than one per round trip. The order is Graph.Refine's -- what
-// pitmaster could not read, then what nobody wrote down, then what the task
-// waits for, then who holds it -- which runs from the reasons a reader can do
-// nothing about to the ones they can.
+// of it rather than one per round trip. Registration comes first, being the
+// precondition of every other question; after it the order is Graph.Refine's
+// -- what pitmaster could not read, then what nobody wrote down, then what
+// the task waits for, then who holds it -- which runs from the reasons a
+// reader can do nothing about to the ones they can.
 func ClaimRefusals(g Graph, defs map[string]Def, st map[string]State, id string) []Refusal {
 	var out []Refusal
+	if st[id].Status == statusUnregistered {
+		out = append(out, Refusal{Op: OpClaim, Kind: RefusalUnregistered, Msg: fmt.Sprintf(
+			"the log has never registered %s, so there is no task on the board to start", id)})
+	}
 	if g.Incomplete(id) {
 		out = append(out, Refusal{Op: OpClaim, Kind: RefusalIncomplete, Msg: fmt.Sprintf(
 			"pitmaster did not read the whole of what %s declares, so it cannot say what the task waits for", id)})
@@ -242,19 +298,359 @@ func Unclaim(l *Log, d Folded, id, actor, reason string) error {
 	return l.AppendAt(d.tip, Event{Task: id, Kind: Retracted, Actor: actor, Reason: reason})
 }
 
-// Force records an override of one refusal the claim gate raised. It is the
-// design's escape hatch, and the point of it is not to make the gate
-// unbreakable but to make breaking it leave a mark: a gate with no hatch gets
-// routed around outside the tool, where nothing records it at all.
+// CloseRefusals is every reason the close gate refuses to accept a task that
+// the board alone decides: whether there is a claim to close against, and
+// what the acceptance waits for. An empty list is not a close the gate
+// allows, because the evidence is the other half of the question and Close
+// judges that against the criteria.
 //
-// It records the override and does not act on it. The claim that follows is an
-// ordinary Claim, which finds the refusal covered; keeping the two apart is
-// what makes the exception a line in the log rather than a flag on a command.
+// It is kept apart from the evidence for one reason: these are the refusals a
+// force can name. A force is written before the close it clears the way for,
+// so it carries no results, and a refusal about the evidence in hand is one
+// no gate could have raised in that call -- which is the check Force makes.
+//
+// It takes no definitions, where ClaimRefusals does. The claim gate is where
+// a task's obligations are required to exist; by the close they are what the
+// evidence is judged against rather than a question about the board, and the
+// edges come from the graph. A definitions map here would be an input nothing
+// reads.
+func CloseRefusals(g Graph, st map[string]State, id string) []Refusal {
+	var out []Refusal
+	// A flagged or unparsed declaration yields no blockers at all, so an
+	// unread declaration reads as "nothing holds the close". The claim gate
+	// fails safe towards blocked for that reason and the close gate cannot
+	// afford to do otherwise: the alternative is accepting a task whose
+	// acceptance an edge nobody read was holding (graph.go, Graph.Unresolved).
+	if g.Incomplete(id) {
+		out = append(out, Refusal{Op: OpClose, Kind: RefusalIncomplete, Msg: fmt.Sprintf(
+			"pitmaster did not read the whole of what %s declares, so it cannot say what holds the acceptance", id)})
+	}
+	// A close is made against a claim, which is what keeps a draft with no
+	// criteria from being closable by no results: there is nothing to close.
+	// It is the status and not a claimant on the state, as in ClaimRefusals:
+	// the fold keeps the claimant of a task that has since merged or been
+	// accepted (fold.go, State.Claimant).
+	if st[id].Status != StatusInProgress {
+		out = append(out, Refusal{Op: OpClose, Kind: RefusalUnclaimed, Msg: fmt.Sprintf(
+			"%s is %s and holds no claim to close against", id, statusName(st[id].Status))})
+	}
+	for _, on := range g.Unresolved(id, OpClose, st) {
+		out = append(out, Refusal{Op: OpClose, Kind: RefusalBlocked, Subject: on, Msg: fmt.Sprintf(
+			"%s cannot be accepted while %s has not reached the release its declaration names", id, on)})
+	}
+	return out
+}
+
+// Closing is what one close says about itself: who is recording it, who else
+// the handoff sanctions, the criteria list the closer read, and the evidence.
+//
+// The results are recorded and not produced. The tool does not run the
+// commands: a multi-minute build would queue behind one host-wide lock and
+// would run against a main another change may have broken, so a close
+// supplies the result of a run that already happened (design, "Acceptance
+// criteria, and what checked means").
+type Closing struct {
+	// Closer is the actor recording the acceptance, and the Actor of the
+	// event. Nothing here depends on it differing from the claimant: every
+	// agent and the owner share one credential (event.go, Event.Actor).
+	Closer string
+
+	// Controller is the one other actor the gate accepts, and empty where a
+	// repository names none -- then only the claimant may close. The
+	// implementer claims and the controller ships and closes, so a gate that
+	// refused every closer but the claimant would make the only sanctioned
+	// handoff illegal.
+	Controller string
+
+	// Criteria is the list the closer read, where it recorded one. It is
+	// reported against the list that binds and never adjudicated.
+	Criteria []Criterion
+
+	// Results is the evidence: one result per criterion of the list that
+	// binds, each answering the criterion at its own position.
+	Results []Result
+}
+
+// Close records a task accepted against its criteria, refusing wherever the
+// close gate does.
+//
+// The list that binds is the definition's. Criteria live in the tracked
+// repository and change through a reviewed pull request, which is the whole
+// of the owner's requirement that changing them cost a review; a close judged
+// against a list the closer brought with it would be a close against
+// obligations nobody reviewed. Where the two differ the difference is
+// recorded on the event and the close is NOT refused: carrying criteria into
+// the definition file in the task's own pull request is exactly what the
+// design asks for, so refusing a close for it would refuse the design
+// (design, "Criteria that land in the work's own pull request change their
+// own hash"). Which of the two texts is the better statement of the
+// obligation is not a question any program can answer, and nothing here
+// tries: see CriteriaDrift.
+//
+// The event pins the criteria content and not the whole definition, for the
+// same reason. A definition hash moves when a dependency line is rewritten,
+// and that says nothing about what the task had to satisfy.
+//
+// As in Claim, the gate is evaluated against the state d folded and the
+// append is made at the tip d was read at, so of two closes decided from one
+// read exactly one lands and the other is ErrLostRace with nothing written.
+func Close(l *Log, d Folded, g Graph, defs map[string]Def, id string, c Closing) error {
+	if err := named(id, c.Closer); err != nil {
+		return err
+	}
+	def, declared := defs[id]
+	st := d.states[id]
+	standing := notOverridden(slices.Concat(
+		CloseRefusals(g, d.states, id),
+		closingRefusals(id, def.Criteria, st.Claimant, c),
+	), st.ForcedOver)
+	if len(standing) > 0 {
+		return refused(OpClose, id, standing)
+	}
+	e := Event{
+		Task: id, Kind: Done, Actor: c.Closer, Evidence: c.Results,
+		Reason: driftReason(id, CriteriaDrift(def.Criteria, c.Criteria)),
+	}
+	// A task no definition declares pins nothing, for Claim's reason: the
+	// pin of an empty list would record the judgment as though a definition
+	// had been read and found to ask for nothing.
+	if declared {
+		e.DefHash = CriteriaPin(id, def.Criteria)
+	}
+	return l.AppendAt(d.tip, e)
+}
+
+// closingRefusals is every reason the gate refuses the close in hand rather
+// than the board: who is closing, and whether the evidence answers the
+// criteria that bind.
+//
+// Each criterion is answered exactly once. A count of results against a count
+// of criteria passes two results for the first criterion and none for the
+// second, so coverage is counted per criterion and both shapes are named.
+//
+// These refusals are not ones a force can name, because a force carries no
+// evidence and so cannot raise them (see Force). That is the narrower hatch
+// on purpose: the way past a criterion that did not pass is a result that
+// says what did happen, which the log keeps and a reader can weigh, rather
+// than an override that records only that somebody went ahead.
+//
+// A name is reported once. Two results for one criterion that both exited
+// non-zero are one repeated criterion and one failure, not a list that says
+// the same thing twice.
+func closingRefusals(id string, criteria []Criterion, claimant string, c Closing) []Refusal {
+	var out []Refusal
+	seen := make(map[string]struct{}, len(c.Results))
+	add := func(kind RefusalKind, subject, msg string) {
+		r := Refusal{Op: OpClose, Kind: kind, Subject: subject, Msg: msg}
+		if _, held := seen[r.Name()]; held {
+			return
+		}
+		seen[r.Name()] = struct{}{}
+		out = append(out, r)
+	}
+
+	// A task nobody holds has no claimant to compare the closer with, and
+	// CloseRefusals has already refused it; naming an unsanctioned closer
+	// for a task nobody claimed would read as a second, different fault.
+	if claimant != "" && c.Closer != claimant && (c.Controller == "" || c.Closer != c.Controller) {
+		add(RefusalCloser, c.Closer, fmt.Sprintf(
+			"%s is claimed by %s, and %s is neither the claimant nor the controller",
+			id, claimantName(claimant), c.Closer))
+	}
+
+	covering := make(map[int]int, len(c.Results))
+	for _, r := range c.Results {
+		covering[r.Criterion]++
+	}
+	for i := range criteria {
+		switch n := covering[i]; {
+		case n == 0:
+			add(RefusalUncovered, strconv.Itoa(i), fmt.Sprintf(
+				"no result covers criterion %d of %s: %s", i, id, normalized(criteria[i].Text)))
+		case n > 1:
+			add(RefusalRepeated, strconv.Itoa(i), fmt.Sprintf(
+				"%d results cover criterion %d of %s, and a criterion is answered once", n, i, id))
+		}
+	}
+
+	for _, r := range c.Results {
+		if r.Criterion < 0 || r.Criterion >= len(criteria) {
+			add(RefusalStray, strconv.Itoa(r.Criterion), fmt.Sprintf(
+				"a result covers criterion %d, and %s carries %d", r.Criterion, id, len(criteria)))
+			continue
+		}
+		if r.ExitCode != 0 {
+			add(RefusalFailed, strconv.Itoa(r.Criterion), fmt.Sprintf(
+				"the result for criterion %d of %s records exit code %d", r.Criterion, id, r.ExitCode))
+		}
+		if len(r.Command) > 0 && strings.TrimSpace(r.Tree) == "" {
+			add(RefusalNoTree, strconv.Itoa(r.Criterion), fmt.Sprintf(
+				"the result for criterion %d of %s names a command and no tree it ran against", r.Criterion, id))
+		}
+		if len(criteria[r.Criterion].Command) == 0 && strings.TrimSpace(r.Attested) == "" {
+			add(RefusalUnattested, strconv.Itoa(r.Criterion), fmt.Sprintf(
+				"criterion %d of %s is settled by an attestation, and its result attests nothing", r.Criterion, id))
+		}
+	}
+	return out
+}
+
+// criteriaDomain separates this hash from the event id's and the whole
+// definition's: see Event.ID.
+const criteriaDomain = "pitmaster.criteria"
+
+// CriteriaPin pins the obligations a judgment was made against: a task's id
+// and its acceptance criteria, and nothing else.
+//
+// It is not Def.Hash, which covers the task's blockers too. A judgment pinned
+// to that one is unpinned by a rewritten dependency line, and a rewritten
+// dependency line says nothing about what the task had to satisfy. The id is
+// in for Def.Hash's reason: two tasks with identical criteria must not share
+// a pin and let a mix-up between them pass unseen.
+//
+// Whitespace inside a criterion's text is normalized away, because reflowing
+// a line is not a change to the obligation; a command's arguments are pinned
+// exactly, because whitespace inside an argument is part of the argument
+// (def.go, Def.Hash).
+func CriteriaPin(id string, criteria []Criterion) string {
+	buf := make([]byte, 0, 256)
+	buf = appendFramed(buf, criteriaDomain)
+	buf = appendFramed(buf, id)
+	buf = appendFramed(buf, strconv.Itoa(len(criteria)))
+	for _, c := range criteria {
+		buf = appendFramed(buf, normalized(c.Text))
+		buf = appendFramed(buf, strconv.Itoa(len(c.Command)))
+		for _, arg := range c.Command {
+			buf = appendFramed(buf, arg)
+		}
+	}
+	sum := sha256.Sum256(buf)
+	return hex.EncodeToString(sum[:])
+}
+
+// CriteriaChange is one position at which the criteria a close read differ
+// from the ones that bind. Both texts are carried as written, because the
+// whole of what this is for is a person reading them side by side.
+type CriteriaChange struct {
+	// Criterion is the position in both lists.
+	Criterion int
+
+	// Binding is the obligation the definition carries at that position and
+	// Closing the one the closer read there. Either is empty where its list
+	// is the shorter: a criterion added or removed is a difference like any
+	// other.
+	Binding string
+	Closing string
+}
+
+// CriteriaDrift reports every position at which the list that binds and the
+// list a close read differ.
+//
+// It never says which is right, and no caller may read it as saying so. No
+// program can tell a criterion that was reworded from one that was weakened,
+// so the tool shows the difference and leaves the judgment to a person; no
+// gate refuses on it (see Close).
+//
+// A close that recorded no list reports nothing. That is the absence of a
+// second list to compare rather than a finding that the two agree.
+//
+// Whitespace is normalized before the comparison and the texts are reported
+// as written, so a reflowed line is not a difference while a reworded one is
+// shown in the wording a reviewer will recognize.
+func CriteriaDrift(binding, closing []Criterion) []CriteriaChange {
+	if len(closing) == 0 {
+		return nil
+	}
+	var out []CriteriaChange
+	for i := range max(len(binding), len(closing)) {
+		b, haveB := criterionAt(binding, i)
+		c, haveC := criterionAt(closing, i)
+		if haveB && haveC && normalized(b.Text) == normalized(c.Text) && slices.Equal(b.Command, c.Command) {
+			continue
+		}
+		out = append(out, CriteriaChange{
+			Criterion: i,
+			Binding:   obligation(b, haveB),
+			Closing:   obligation(c, haveC),
+		})
+	}
+	return out
+}
+
+// criterionAt reads one position of a list, reporting whether the list is
+// long enough to hold it. A position a list does not have is a criterion
+// added or removed, which is a difference rather than an empty criterion.
+func criterionAt(criteria []Criterion, i int) (Criterion, bool) {
+	if i < 0 || i >= len(criteria) {
+		return Criterion{}, false
+	}
+	return criteria[i], true
+}
+
+// obligation renders one criterion for a person to read: its text as
+// written, and the command that settles it where there is one. A position
+// neither list holds renders empty.
+func obligation(c Criterion, have bool) string {
+	if !have {
+		return ""
+	}
+	if len(c.Command) == 0 {
+		return c.Text
+	}
+	return fmt.Sprintf("%s [%s]", c.Text, strings.Join(c.Command, " "))
+}
+
+// driftReason is the difference as the event records it, so the log carries
+// what a reader needs without having to find the two lists again -- one of
+// which lives on a branch that may be gone by the time anybody asks. A close
+// whose criteria match the ones that bind records nothing.
+func driftReason(id string, changes []CriteriaChange) string {
+	if len(changes) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "the criteria this close read differ from the ones %s is bound by, which is recorded and not adjudicated:", id)
+	for _, ch := range changes {
+		fmt.Fprintf(&b, "\ncriterion %d binds %s and the close read %s",
+			ch.Criterion, sideOrNothing(ch.Binding), sideOrNothing(ch.Closing))
+	}
+	return b.String()
+}
+
+// sideOrNothing renders one side of a difference, naming a criterion the list
+// does not have rather than rendering it as an empty pair of quotes.
+func sideOrNothing(text string) string {
+	if text == "" {
+		return "nothing"
+	}
+	return strconv.Quote(text)
+}
+
+// normalized collapses the whitespace inside a criterion's text, so that
+// reflowing a line is not a change to the obligation it states.
+func normalized(text string) string { return strings.Join(strings.Fields(text), " ") }
+
+// Force records an override of one refusal a gate raised. It is the design's
+// escape hatch, and the point of it is not to make the gate unbreakable but
+// to make breaking it leave a mark: a gate with no hatch gets routed around
+// outside the tool, where nothing records it at all.
+//
+// It records the override and does not act on it. The claim or close that
+// follows is an ordinary one, which finds the refusal covered; keeping the
+// two apart is what makes the exception a line in the log rather than a flag
+// on a command.
 //
 // The refusal named must be one the gate raised in this call, and the refusal
 // the gate raised carries its subject -- which prerequisite, which claimant --
 // so an override is as narrow as the reason for it.
-func Force(l *Log, d Folded, g Graph, defs map[string]Def, id, actor, reason, overrides string) error {
+//
+// The gate is named because a refusal belongs to one of them. Every name is
+// namespaced by its operation, so a force quoting a claim:* refusal can
+// neither satisfy a close gate nor lapse against one, and naming the gate is
+// what keeps the check above about the gate actually being forced: without it
+// a legitimate override of a close refusal would be refused for not being
+// something the claim gate raised (owner, 2026-12-11).
+func Force(l *Log, d Folded, g Graph, defs map[string]Def, op GateOp, id, actor, reason, overrides string) error {
 	if err := named(id, actor); err != nil {
 		return err
 	}
@@ -264,17 +660,46 @@ func Force(l *Log, d Folded, g Graph, defs map[string]Def, id, actor, reason, ov
 	if strings.TrimSpace(overrides) == "" {
 		return errors.New("a force names the refusal it overrides, and no refusal was named")
 	}
-	raised := ClaimRefusals(g, defs, d.states, id)
+	raised, err := gateRefusals(op, g, defs, d.states, id)
+	if err != nil {
+		return err
+	}
 	if !raises(raised, overrides) {
-		return fmt.Errorf("%w: a force names a refusal the gate raised, and the claim gate did not raise %q for %s: it raised %s",
-			ErrRefused, overrides, id, raisedNames(raised))
+		return fmt.Errorf("%w: a force names a refusal the gate raised, and the %s gate did not raise %q for %s: it raised %s",
+			ErrRefused, op, overrides, id, raisedNames(raised))
 	}
 	return l.AppendAt(d.tip, Event{Task: id, Kind: Forced, Actor: actor, Reason: reason, Overrides: overrides})
 }
 
+// gateRefusals is one named gate's refusals, for the two callers that ask
+// about a gate rather than implement one: Force, which checks that the
+// refusal it is asked to override is one that gate raised, and Unlapsed,
+// which asks both.
+//
+// A gate this binary does not have is a usage error and not a refusal. A
+// force naming one is a command nobody could have meant, and answering it
+// with ErrRefused would put a typo on the footing the exit-code contract
+// keeps for an unmet gate.
+func gateRefusals(op GateOp, g Graph, defs map[string]Def, st map[string]State, id string) ([]Refusal, error) {
+	switch op {
+	case OpClaim:
+		return ClaimRefusals(g, defs, st, id), nil
+	case OpClose:
+		return CloseRefusals(g, st, id), nil
+	default:
+		return nil, fmt.Errorf("a force names the gate it overrides, and %q is not a gate this binary has", op)
+	}
+}
+
 // Unlapsed lists the overrides recorded on a task that still stand: the
-// refusals a Forced event named that the claim gate would raise again now.
-// The rest have lapsed and are not reported.
+// refusals a Forced event named that a gate would raise again now. The rest
+// have lapsed and are not reported.
+//
+// Both gates are asked. An override names one gate's refusal and the names
+// cannot be mistaken for one another, so asking the claim gate alone would
+// report every close override as lapsed from the moment it was written --
+// which is the one way an override can disappear without the refusal it
+// covers having stopped holding.
 //
 // Lapsing is what keeps the hatch from becoming the route. An override is
 // recorded against the refusal it names, so a force past "V21 holds this"
@@ -290,7 +715,7 @@ func Unlapsed(g Graph, defs map[string]Def, st map[string]State, id string) []st
 	if len(over) == 0 {
 		return nil
 	}
-	raised := ClaimRefusals(g, defs, st, id)
+	raised := slices.Concat(ClaimRefusals(g, defs, st, id), CloseRefusals(g, st, id))
 	var standing []string
 	for _, name := range over {
 		if raises(raised, name) {
