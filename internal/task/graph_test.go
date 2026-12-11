@@ -523,9 +523,9 @@ var _ = Describe("Graph.Incomplete", func() {
 var _ = Describe("Graph.Refine", func() {
 	// Where Blocked and Ready come from. The fold leaves a registered task a
 	// Draft because the log does not know what a task depends on; this is the
-	// other half, and it refines nothing else, because a claimed or merged
-	// task is past the claim gate and a blocker is no reason to relabel work
-	// the log says is under way.
+	// other half, and it refines nothing past the claim gate, because a
+	// claimed or merged task is work the log says happened and a blocker is no
+	// reason to relabel it.
 	It("calls a draft with criteria and no unresolved blocker ready", func() {
 		defs := defsWith(map[string][]task.Blocker{"V1": nil})
 
@@ -599,7 +599,37 @@ var _ = Describe("Graph.Refine", func() {
 			To(Equal(task.StatusDraft))
 	})
 
-	DescribeTable("leaves every status but a draft as the log folded it",
+	// A claim given up is the one event that folds a task to Ready, and all
+	// it says is that nobody holds the task. The definitions' half of the
+	// question is asked again, because a blocker can have closed behind the
+	// claim and criteria can have been deleted while it was held.
+	Describe("a task the log folded to ready", func() {
+		It("stays ready where the definitions still say startable", func() {
+			defs := defsWith(map[string][]task.Blocker{"V1": nil})
+
+			g, _ := graphOf(defs)
+			Expect(g.Refine("V1", board(map[string]task.Status{"V1": task.StatusReady}))).
+				To(Equal(task.StatusReady))
+		})
+
+		It("is blocked where a prerequisite closed behind the claim", func() {
+			defs := defsWith(map[string][]task.Blocker{"V1": {claim("V2", task.ReleaseDone)}, "V2": nil})
+
+			g, _ := graphOf(defs)
+			st := board(map[string]task.Status{"V1": task.StatusReady, "V2": task.StatusDraft})
+			Expect(g.Refine("V1", st)).To(Equal(task.StatusBlocked))
+		})
+
+		It("is a draft where the criteria it was claimed against are gone", func() {
+			defs := bareDefs(map[string][]task.Blocker{"V1": nil})
+
+			g, _ := graphOf(defs)
+			Expect(g.Refine("V1", board(map[string]task.Status{"V1": task.StatusReady}))).
+				To(Equal(task.StatusDraft))
+		})
+	})
+
+	DescribeTable("leaves every status past the claim gate as the log folded it",
 		func(folded task.Status) {
 			defs := defsWith(map[string][]task.Blocker{"V1": {claim("V2", task.ReleaseDone)}, "V2": nil})
 

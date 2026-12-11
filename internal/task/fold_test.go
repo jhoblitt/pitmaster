@@ -30,10 +30,11 @@ func statusAfter(kinds ...task.EventKind) task.Status {
 }
 
 // reachable lists a prefix for every status the fold can be driven into.
-// `Blocked` and `Ready` are missing on purpose: no event folds a task into
-// either, because both need the definitions and the blocker graph that later
-// tasks add, so no spec can reach them. The rows the table holds for them are
-// checked for existence at package init instead.
+// `Blocked` is missing on purpose: no event folds a task into it, because it
+// needs the definitions and the blocker graph the status is refined against,
+// so no spec can reach it. The rows the table holds for it are checked for
+// existence at package init instead. `Ready` is reachable, by the one event
+// that says it directly -- a withdrawn claim leaves a task nobody holds.
 func reachable() []struct {
 	status task.Status
 	prefix []task.EventKind
@@ -45,6 +46,7 @@ func reachable() []struct {
 		{task.Status(""), nil},
 		{task.StatusDraft, []task.EventKind{task.Registered}},
 		{task.StatusInProgress, []task.EventKind{task.Registered, task.Claimed}},
+		{task.StatusReady, []task.EventKind{task.Registered, task.Claimed, task.Retracted}},
 		{task.StatusShipped, []task.EventKind{task.Registered, task.Shipped}},
 		{task.StatusDone, []task.EventKind{task.Registered, task.Done}},
 	}
@@ -148,10 +150,33 @@ var _ = Describe("Fold", func() {
 		Entry("in progress + shipped", task.StatusShipped, task.Registered, task.Claimed, task.Shipped),
 		Entry("in progress + done", task.StatusDone, task.Registered, task.Claimed, task.Done),
 		Entry("in progress + released", task.StatusInProgress, task.Registered, task.Claimed, task.Released),
-		Entry("in progress + retracted", task.StatusInProgress, task.Registered, task.Claimed, task.Retracted),
+		// Giving up a claim, which is the one path out of in progress that
+		// takes no force: the task is nobody's again.
+		Entry("in progress + retracted", task.StatusReady, task.Registered, task.Claimed, task.Retracted),
 		Entry("in progress + forced", task.StatusInProgress, task.Registered, task.Claimed, task.Forced),
 		Entry("in progress + closed at adoption", task.StatusDone, task.Registered, task.Claimed, task.ClosedAtAdoption),
 		Entry("in progress + adoption", task.StatusInProgress, task.Registered, task.Claimed, task.Adoption),
+
+		// Startable and unclaimed, which the fold reaches by a claim given
+		// up. The prefix is Registered, Claimed, Retracted throughout.
+		Entry("ready + registered", task.StatusReady,
+			task.Registered, task.Claimed, task.Retracted, task.Registered),
+		Entry("ready + claimed", task.StatusInProgress,
+			task.Registered, task.Claimed, task.Retracted, task.Claimed),
+		Entry("ready + shipped", task.StatusShipped,
+			task.Registered, task.Claimed, task.Retracted, task.Shipped),
+		Entry("ready + done", task.StatusDone,
+			task.Registered, task.Claimed, task.Retracted, task.Done),
+		Entry("ready + released", task.StatusReady,
+			task.Registered, task.Claimed, task.Retracted, task.Released),
+		Entry("ready + retracted", task.StatusReady,
+			task.Registered, task.Claimed, task.Retracted, task.Retracted),
+		Entry("ready + forced", task.StatusReady,
+			task.Registered, task.Claimed, task.Retracted, task.Forced),
+		Entry("ready + closed at adoption", task.StatusDone,
+			task.Registered, task.Claimed, task.Retracted, task.ClosedAtAdoption),
+		Entry("ready + adoption", task.StatusReady,
+			task.Registered, task.Claimed, task.Retracted, task.Adoption),
 
 		Entry("shipped + registered", task.StatusShipped, task.Registered, task.Shipped, task.Registered),
 		// The acceptance path: claiming a shipped task is legal, and it is
@@ -261,6 +286,45 @@ var _ = Describe("Fold", func() {
 			})
 			Expect(got[subject]).To(Equal(task.State{Status: task.StatusDraft}))
 		})
+
+		// A claim is an advancing judgment too, and withdrawing it is how a
+		// task an implementer died mid-way through becomes claimable again
+		// with no force (controller, 2026-12-11).
+		It("frees the claim when the judgment withdrawn is the claim", func() {
+			got := task.Fold([]task.Event{
+				{Task: subject, Kind: task.Registered},
+				{Task: subject, Kind: task.Claimed, Actor: "alice"},
+				{Task: subject, Kind: task.Retracted, Actor: "the owner", Reason: "alice's session died"},
+			})
+			Expect(got[subject]).To(Equal(task.State{Status: task.StatusReady}))
+		})
+
+		It("leaves the claim alone when the judgment withdrawn is the acceptance", func() {
+			// The same kind of event, met by a different status: the claim
+			// that reached the acceptance is not what was withdrawn.
+			got := task.Fold([]task.Event{
+				{Task: subject, Kind: task.Registered},
+				{Task: subject, Kind: task.Claimed, Actor: "alice"},
+				{Task: subject, Kind: task.Done, Actor: "the owner"},
+				{Task: subject, Kind: task.Retracted, Actor: "the owner", Reason: "the criteria were not met"},
+			})
+			Expect(got[subject]).To(Equal(task.State{
+				Status: task.StatusInProgress, Claimant: "alice",
+			}))
+		})
+
+		It("does not re-accept a task when the claim behind a withdrawn acceptance is given up too", func() {
+			// Two withdrawals in a row, which is the sequence the fold's one
+			// level of undo gets wrong if the second reads through it.
+			got := task.Fold([]task.Event{
+				{Task: subject, Kind: task.Registered},
+				{Task: subject, Kind: task.Claimed, Actor: "alice"},
+				{Task: subject, Kind: task.Done, Actor: "the owner"},
+				{Task: subject, Kind: task.Retracted, Actor: "the owner", Reason: "the criteria were not met"},
+				{Task: subject, Kind: task.Retracted, Actor: "the owner", Reason: "alice's session died"},
+			})
+			Expect(got[subject]).To(Equal(task.State{Status: task.StatusReady}))
+		})
 	})
 
 	Describe("an override", func() {
@@ -270,8 +334,34 @@ var _ = Describe("Fold", func() {
 				{Task: subject, Kind: task.Forced, Overrides: "criterion 2 exited 1", Reason: "the command cannot run here"},
 			})
 			Expect(got[subject]).To(Equal(task.State{
-				Status: task.StatusDraft, Forced: true, ForcedOver: "criterion 2 exited 1",
+				Status: task.StatusDraft, Forced: true,
+				ForcedOver: []string{"criterion 2 exited 1"},
 			}))
+		})
+
+		// Every override is kept. Keeping only the latest would let a second
+		// force erase the record of the first, and the record is the whole
+		// of what the escape hatch leaves behind.
+		It("keeps every refusal overridden, in the log's order and once each", func() {
+			got := task.Fold([]task.Event{
+				{Task: subject, Kind: task.Registered},
+				{Task: subject, Kind: task.Forced, Overrides: "claim:blocked:V21"},
+				{Task: subject, Kind: task.Forced, Overrides: "claim:criteria"},
+				{Task: subject, Kind: task.Forced, Overrides: "claim:blocked:V21", Reason: "forced again"},
+			})
+			Expect(got[subject].ForcedOver).To(Equal([]string{"claim:blocked:V21", "claim:criteria"}))
+		})
+
+		It("keeps a force naming no refusal visible without reading as one", func() {
+			// No verb writes such an event; a hand-edited log can hold one,
+			// and an empty name in the list would read as a refusal every
+			// consumer then fails to match.
+			got := task.Fold([]task.Event{
+				{Task: subject, Kind: task.Registered},
+				{Task: subject, Kind: task.Forced, Reason: "a force somebody wrote by hand"},
+			})
+			Expect(got[subject].Forced).To(BeTrue())
+			Expect(got[subject].ForcedOver).To(BeEmpty())
 		})
 
 		// An override stays visible. Clearing it on the next ordinary event
@@ -287,7 +377,7 @@ var _ = Describe("Fold", func() {
 			Expect(got[subject]).To(Equal(task.State{
 				Status:   task.StatusDone,
 				Claimant: "bob",
-				Forced:   true, ForcedOver: "already claimed by a dead agent",
+				Forced:   true, ForcedOver: []string{"already claimed by a dead agent"},
 			}))
 		})
 	})
@@ -308,7 +398,7 @@ var _ = Describe("Fold", func() {
 			})
 			Expect(got).To(HaveKeyWithValue("V99", task.State{
 				Claimant: "alice", DefHash: "4f1c9f0b",
-				Forced: true, ForcedOver: "the task has no definition",
+				Forced: true, ForcedOver: []string{"the task has no definition"},
 			}))
 		})
 	})
