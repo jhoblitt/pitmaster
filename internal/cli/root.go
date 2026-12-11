@@ -4,6 +4,16 @@
 // contract, references/logging.md the logger). Configuration precedence is
 // flags, then PITMASTER_* environment variables, then the config file,
 // then defaults, and every value is read back through viper.
+//
+// The verbs are in verbs.go and what every one of them loads first is in
+// session.go; exit.go owns the exit-code contract, which is the part of this
+// layer a script depends on.
+//
+// Five verbs the plan names are not here yet, because the functions behind
+// them are not in internal/task at this commit: sync, check and reconcile
+// wait on the reconciliation task, migrate on the migration task, and graph
+// on the DAG export, which the plan's round 8 deferred. Each is a command
+// constructor and one line in newRootCmd when its function lands.
 package cli
 
 import (
@@ -16,31 +26,66 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 
+	"github.com/jhoblitt/pitmaster/internal/task"
 	"github.com/jhoblitt/pitmaster/internal/version"
 )
 
 // Run executes the command tree against args and returns the first error.
+// The status to exit with is ExitCode's of what this returns.
 func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
-	cmd := newRootCmd(stdin, stdout, stderr)
-	cmd.SetArgs(args)
-	return cmd.ExecuteContext(ctx)
+	r := newRootCmd(stdin, stdout, stderr)
+	r.cmd.SetArgs(args)
+	err := r.cmd.ExecuteContext(ctx)
+	if err != nil && !r.parsed {
+		// cobra resolves the command and parses its flags before the root's
+		// PersistentPreRunE runs, so an error with that still unreached came
+		// from the resolution or the parse: an unknown verb, an unknown
+		// flag, a value pflag would not take, a missing argument. Cobra
+		// reports every one of those as a plain error, and this is the only
+		// thing that tells them from a failure a verb reported itself.
+		return usageError{err: err}
+	}
+	return err
 }
 
-func newRootCmd(stdin io.Reader, stdout, stderr io.Writer) *cobra.Command {
+// root is the command tree and the one thing Run has to know about its parse.
+type root struct {
+	cmd *cobra.Command
+
+	// parsed is set by the root's PersistentPreRunE, which cobra runs after
+	// it has resolved the command and parsed that command's flags. See Run.
+	parsed bool
+}
+
+// newRootCmd builds the tree.
+func newRootCmd(stdin io.Reader, stdout, stderr io.Writer) *root {
+	r := &root{}
 	v := viper.New()
 	cmd := &cobra.Command{
-		Use:           "pitmaster",
-		Short:         "track task state in a git-backed event log",
+		Use:   "pitmaster <verb>",
+		Short: "track task state in a git-backed event log",
+		Long: `pitmaster records what happened to a task, and derives the rest.
+
+Status is never stored. A task's state is the fold of an append-only event log
+on a branch of the repository the tasks belong to, and what a task waits for
+and what finishing it means come from definitions in that repository's own
+plan files, read from a ref and never from the working tree.
+
+Exit codes are contract: 0 did it, 1 a gate refused, 2 the call was malformed,
+3 pitmaster could not carry it out.`,
 		Version:       version.String(),
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
+			r.parsed = true
 			return configure(cmd, v, stderr)
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			slog.InfoContext(cmd.Context(), "greeting", slog.String("name", v.GetString("name")))
-			fmt.Fprintf(cmd.OutOrStdout(), "hello, %s\n", v.GetString("name"))
-			return nil
+			// A tree of verbs called with no verb is not a question. The
+			// usage goes to stderr, where a reader looking for output will
+			// not mistake it for any.
+			fmt.Fprint(cmd.ErrOrStderr(), cmd.UsageString())
+			return usagef("pitmaster does nothing on its own: name a verb")
 		},
 	}
 	cmd.SetIn(stdin)
@@ -51,9 +96,25 @@ func newRootCmd(stdin io.Reader, stdout, stderr io.Writer) *cobra.Command {
 	pf.String("config", "", "config file to read after flags and environment")
 	pf.String("log-level", "info", "log level: debug, info, warn, or error (PITMASTER_LOG_LEVEL)")
 	pf.String("log-format", "json", "log format: json or text (PITMASTER_LOG_FORMAT)")
-	cmd.Flags().String("name", "world", "who to greet (PITMASTER_NAME)")
+	pf.String("repo", ".", "the repository whose tasks these are (PITMASTER_REPO)")
+	pf.String("ref", defaultRef, "the ref definitions and the config are read from (PITMASTER_REF)")
+	pf.String("branch", task.DefaultBranch, "the branch the event log lives on (PITMASTER_BRANCH)")
+	pf.String("actor", "", "who is acting, recorded on every event written (PITMASTER_ACTOR)")
 
-	return cmd
+	cmd.AddCommand(
+		newRegisterCmd(v),
+		newClaimCmd(v),
+		newUnclaimCmd(v),
+		newCloseCmd(v),
+		newRetractCmd(v),
+		newForceCmd(v),
+		newStatusCmd(v),
+		newShowCmd(v),
+		newPushCmd(v),
+	)
+
+	r.cmd = cmd
+	return r
 }
 
 // configure binds the command's flags and the environment into v, reads the
@@ -78,7 +139,7 @@ func configure(cmd *cobra.Command, v *viper.Viper, stderr io.Writer) error {
 func setupLogging(v *viper.Viper, w io.Writer) error {
 	var level slog.Level
 	if err := level.UnmarshalText([]byte(v.GetString("log-level"))); err != nil {
-		return fmt.Errorf("parsing log level: %w", err)
+		return usagef("parsing log level: %w", err)
 	}
 	opts := &slog.HandlerOptions{Level: level}
 	var handler slog.Handler
@@ -88,7 +149,7 @@ func setupLogging(v *viper.Viper, w io.Writer) error {
 	case "text":
 		handler = slog.NewTextHandler(w, opts)
 	default:
-		return fmt.Errorf("unknown log format %q", format)
+		return usagef("unknown log format %q; it is json or text", format)
 	}
 	slog.SetDefault(slog.New(handler))
 	return nil

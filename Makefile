@@ -5,6 +5,8 @@ GOLANGCI_LINT_VERSION ?= v2.14.0
 # Module directories, relative to this file; a single-module repo uses ".".
 MODULES ?= .
 GOBIN ?= $(shell go env GOPATH)/bin
+# The binary `build` links. /bin/ is gitignored.
+BIN ?= bin/pitmaster
 
 .DEFAULT_GOAL := help
 
@@ -23,8 +25,13 @@ tools: ## Install the pinned golangci-lint into GOBIN
 	  | sh -s -- -b "$(GOBIN)" $(GOLANGCI_LINT_VERSION)
 
 .PHONY: build
-build: ## Compile every package
+# The departure from go-conventions' `build` (which only compiles) is the
+# plan's: both the owner and the agents run bin/pitmaster, never `go run`,
+# which would take a slot in a four-slot host-wide build semaphore and queue a
+# status read behind whatever is compiling.
+build: ## Compile every package and link $(BIN)
 	@for m in $(MODULES); do (cd "$$m" && go build ./...) || exit 1; done
+	go build -o $(BIN) ./cmd/pitmaster
 
 .PHONY: generate
 generate: ## Run go generate (counterfeiter fakes and the like)
