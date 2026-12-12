@@ -1,0 +1,463 @@
+package forge_test
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+
+	"github.com/jhoblitt/pitmaster/internal/forge"
+	"github.com/jhoblitt/pitmaster/internal/task"
+)
+
+// listed is one pull request as the query returns it, which is the only shape
+// this package parses.
+type listed struct {
+	Number   int    `json:"number"`
+	Body     string `json:"body"`
+	MergedAt string `json:"mergedAt"`
+
+	// LastEditedAt is raw so that a spec can seed all three of the forge's
+	// answers: the field absent, the field null, and the field a time. The
+	// first two are what task.Edit exists to keep apart.
+	LastEditedAt json.RawMessage `json:"lastEditedAt,omitempty"`
+
+	MergeCommit map[string]any `json:"mergeCommit"`
+	Author      map[string]any `json:"author"`
+}
+
+func merged(number int, mergedAt, body string) listed {
+	return listed{
+		Number:      number,
+		Body:        body,
+		MergedAt:    mergedAt,
+		MergeCommit: map[string]any{"oid": strings.Repeat("a", 39) + string(rune('0'+number%10))},
+		Author:      map[string]any{"login": "jhoblitt"},
+	}
+}
+
+// editedAt is one pull request whose body the forge dates an edit to. When
+// decides everything below: before its merge is the ordinary flow, after it is
+// what the control is for.
+func editedAt(pr listed, when string) listed {
+	pr.LastEditedAt = json.RawMessage(strconv.Quote(when))
+	return pr
+}
+
+// nullEdit is one pull request the forge says has never been edited, which it
+// spells as a null. merged leaves the field out altogether, which is the
+// different answer: nobody asked.
+func nullEdit(pr listed) listed {
+	pr.LastEditedAt = json.RawMessage("null")
+	return pr
+}
+
+// runner answers the lookup's query from a seeded table, a page per call, and
+// records every call so a spec can assert how many were made.
+type runner struct {
+	// byRepo is each repository's pages in order. One page is the ordinary
+	// case; two is what the cursor loop is for.
+	byRepo map[string][][]listed
+	calls  [][]string
+	fail   error
+}
+
+func (r *runner) run(args ...string) ([]byte, error) {
+	r.calls = append(r.calls, args)
+	if r.fail != nil {
+		return nil, r.fail
+	}
+	// lastEditedAt is not in gh's pull-request JSON, so the fetch cannot be
+	// `gh pr list`. This pins the one reason it is a GraphQL query.
+	Expect(args[:2]).To(Equal([]string{"api", "graphql"}))
+
+	repo, cursor := "", ""
+	for _, a := range args {
+		if query, found := strings.CutPrefix(a, "q="); found {
+			Expect(query).To(ContainSubstring("is:merged"))
+			for field := range strings.FieldsSeq(query) {
+				if name, isRepo := strings.CutPrefix(field, "repo:"); isRepo {
+					repo = name
+				}
+			}
+		}
+		if after, found := strings.CutPrefix(a, "cursor="); found {
+			cursor = after
+		}
+	}
+
+	pages := r.byRepo[repo]
+	index := 0
+	if cursor != "" {
+		// The cursor this runner hands out ends in the next page's index.
+		index = int(cursor[len(cursor)-1] - '0')
+	}
+	var nodes []listed
+	if index < len(pages) {
+		nodes = pages[index]
+	}
+	data, err := json.Marshal(map[string]any{
+		"data": map[string]any{
+			"search": map[string]any{
+				"pageInfo": map[string]any{
+					"hasNextPage": index+1 < len(pages),
+					"endCursor":   fmt.Sprintf("cursor-%d", index+1),
+				},
+				"nodes": nodes,
+			},
+		},
+	})
+	Expect(err).NotTo(HaveOccurred())
+	return data, nil
+}
+
+// onePage seeds one repository with a single page of results.
+func (r *runner) onePage(repo string, prs ...listed) {
+	r.byRepo[repo] = [][]listed{prs}
+}
+
+const boundary = "2026-12-01T00:00:00Z"
+
+func at(t string) time.Time {
+	parsed, err := time.Parse(time.RFC3339, t)
+	Expect(err).NotTo(HaveOccurred())
+	return parsed
+}
+
+var _ = Describe("the gh-backed lookup", func() {
+	var r *runner
+
+	BeforeEach(func() {
+		r = &runner{byRepo: map[string][][]listed{}}
+	})
+
+	// build is the lookup under test: two repositories, a boundary, and two
+	// ids the board declares.
+	build := func(repos ...string) (*forge.Lookup, error) {
+		if len(repos) == 0 {
+			repos = []string{"jhoblitt/rgw-go"}
+		}
+		return forge.New(forge.Options{
+			Repos: repos,
+			Since: at(boundary),
+			Known: []string{"S1", "S2"},
+			Run:   r.run,
+		})
+	}
+
+	Describe("the one fetch", func() {
+		It("asks the forge once per repository, however many tasks are looked up", func() {
+			r.onePage("jhoblitt/rgw-go",
+				merged(1, "2026-12-02T10:00:00Z", "a change\n\nTask: S1\n"),
+				merged(2, "2026-12-03T10:00:00Z", "another\n\nTask: S2\n"),
+			)
+			r.onePage("jhoblitt/ceph",
+				merged(3, "2026-12-04T10:00:00Z", "a test\n\nTask: S1\n"),
+			)
+			lookup, err := build("jhoblitt/rgw-go", "jhoblitt/ceph")
+			Expect(err).NotTo(HaveOccurred())
+
+			// Sync calls MergedFor once per task the log holds -- 264 of them
+			// on the first consumer's day one -- so a lookup that asked the
+			// forge per task would make 264 round trips.
+			for range 50 {
+				_, first := lookup.MergedFor("S1")
+				Expect(first).NotTo(HaveOccurred())
+				_, second := lookup.MergedFor("S2")
+				Expect(second).NotTo(HaveOccurred())
+			}
+			_, err = lookup.MergedWithoutTask()
+			Expect(err).NotTo(HaveOccurred())
+
+			Expect(r.calls).To(HaveLen(2), "one call per repository and no more")
+		})
+
+		It("reports the failure to every caller rather than reading as an empty forge", func() {
+			r.fail = errors.New("gh: not authenticated")
+			lookup, err := build()
+			Expect(err).NotTo(HaveOccurred())
+
+			_, first := lookup.MergedFor("S1")
+			Expect(first).To(MatchError(ContainSubstring("not authenticated")))
+			_, second := lookup.MergedWithoutTask()
+			Expect(second).To(MatchError(ContainSubstring("not authenticated")))
+		})
+	})
+
+	Describe("MergedFor", func() {
+		BeforeEach(func() {
+			r.onePage("jhoblitt/rgw-go",
+				merged(10, "2026-12-02T10:00:00Z", "a change\n\nTask: S1\n"),
+				merged(11, "2026-12-03T10:00:00Z", "two at once\n\nTask: S1, S2\n"),
+				merged(12, "2026-12-04T10:00:00Z", "a plan\n\nTask: none (plan)\n"),
+			)
+		})
+
+		It("is every merged pull request whose trailer named the task", func() {
+			lookup, err := build()
+			Expect(err).NotTo(HaveOccurred())
+
+			got, err := lookup.MergedFor("S1")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(got).To(HaveLen(2))
+			Expect(got[0].String()).To(Equal("jhoblitt/rgw-go#10"))
+			Expect(got[0].MergedAt).To(Equal(at("2026-12-02T10:00:00Z")))
+			Expect(got[0].MergeCommit).NotTo(BeEmpty())
+		})
+
+		It("carries no body, because the forge does not keep the body as it stood at merge", func() {
+			lookup, err := build()
+			Expect(err).NotTo(HaveOccurred())
+
+			got, err := lookup.MergedFor("S1")
+			Expect(err).NotTo(HaveOccurred())
+			// task.Sync re-checks a body it is given against the trailer, and
+			// a body read now is not the body at merge: handing it one would
+			// be vouching for something this lookup cannot see.
+			Expect(got[0].Body).To(BeEmpty())
+		})
+
+		It("answers nothing for a task no pull request named", func() {
+			lookup, err := build()
+			Expect(err).NotTo(HaveOccurred())
+
+			got, err := lookup.MergedFor("S9")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(got).To(BeEmpty())
+		})
+	})
+
+	// The forge does not serve a body's earlier revisions, so what a body
+	// claimed at merge cannot be recovered -- but whether it CHANGED can be,
+	// and that is what task.PR.Edited carries. The refusal itself is
+	// task.Sync's: this answers for the pair, not for the judgment.
+	Describe("what it says about edits to a body", func() {
+		// editOf is the Edit the lookup reports for one pull request.
+		editOf := func(prs ...listed) task.Edit {
+			r.onePage("jhoblitt/rgw-go", prs...)
+			lookup, err := build()
+			Expect(err).NotTo(HaveOccurred())
+			got, err := lookup.MergedFor("S1")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(got).To(HaveLen(1), "the pull request is still attributed; the judgment is Sync's")
+			return got[0].Edited
+		}
+
+		It("dates an edit made after the merge, which is what Sync refuses on", func() {
+			got := editOf(editedAt(merged(60, "2026-12-02T10:00:00Z", "a change\n\nTask: S1\n"),
+				"2026-12-02T11:00:00Z"))
+			Expect(got.Answered).To(BeTrue())
+			Expect(got.At).To(BeTemporally("==", at("2026-12-02T11:00:00Z")))
+		})
+
+		It("dates an edit made before the merge, which is the ordinary flow", func() {
+			got := editOf(editedAt(merged(62, "2026-12-02T10:00:00Z", "a change\n\nTask: S1\n"),
+				"2026-12-02T09:59:00Z"))
+			Expect(got.Answered).To(BeTrue())
+			Expect(got.At).To(BeTemporally("==", at("2026-12-02T09:59:00Z")))
+		})
+
+		// The pair exists for this difference, so it is asserted as a
+		// difference rather than one case at a time: a lookup that never
+		// looked must not spell its silence the way the forge spells "this
+		// body has never been edited".
+		It("tells a body the forge says was never edited from one it said nothing about", func() {
+			never := editOf(nullEdit(merged(63, "2026-12-02T10:00:00Z", "a change\n\nTask: S1\n")))
+			Expect(never.Answered).To(BeTrue(), "null is an answer: this body has never been edited")
+			Expect(never.At).To(BeZero())
+
+			silent := editOf(merged(64, "2026-12-02T10:00:00Z", "a change\n\nTask: S1\n"))
+			Expect(silent.Answered).To(BeFalse(), "a field the forge did not return is not an answer")
+			Expect(silent.At).To(BeZero())
+
+			// Both carry the zero time, and only the pair separates them. A
+			// lone time field would hand the dangerous answer -- nobody asked
+			// -- to every lookup as its zero value.
+			Expect(never).NotTo(Equal(silent))
+		})
+
+		It("refuses an edit time the forge gave and this cannot read", func() {
+			r.onePage("jhoblitt/rgw-go",
+				editedAt(merged(65, "2026-12-02T10:00:00Z", "a change\n\nTask: S1\n"),
+					"last Tuesday"))
+			lookup, err := build()
+			Expect(err).NotTo(HaveOccurred())
+
+			// Answering from a timestamp it could not parse would report a
+			// body as unedited whenever the forge changed its format.
+			_, err = lookup.MergedFor("S1")
+			Expect(err).To(MatchError(ContainSubstring("last Tuesday")))
+		})
+
+		It("reports a body edited after its merge as one this board cannot attribute", func() {
+			r.onePage("jhoblitt/rgw-go",
+				editedAt(merged(69, "2026-12-02T10:00:00Z", "a change\n\nTask: S1\n"),
+					"2026-12-02T11:00:00Z"))
+			lookup, err := build()
+			Expect(err).NotTo(HaveOccurred())
+
+			// The body it would be attributed from is not the body that
+			// merged, which is exactly the question this list answers. The
+			// shipment is still Sync's to skip, and MergedFor still carries
+			// it so that Sync can.
+			unattributed, err := lookup.MergedWithoutTask()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(unattributed).To(HaveLen(1))
+			Expect(unattributed[0].String()).To(Equal("jhoblitt/rgw-go#69"))
+
+			attributed, err := lookup.MergedFor("S1")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(attributed).To(HaveLen(1))
+		})
+
+		It("names every pull request edited after its merge, as the signal beside the rule", func() {
+			r.onePage("jhoblitt/rgw-go",
+				editedAt(merged(66, "2026-12-02T10:00:00Z", "a change\n\nTask: S1\n"),
+					"2026-12-02T11:00:00Z"),
+				editedAt(merged(67, "2026-12-02T10:00:00Z", "another\n\nTask: S2\n"),
+					"2026-12-02T09:00:00Z"),
+				nullEdit(merged(68, "2026-12-02T10:00:00Z", "a third\n")),
+			)
+			lookup, err := build()
+			Expect(err).NotTo(HaveOccurred())
+
+			// Sync refuses one at a time -- the first it meets ends the run --
+			// so this is what says how many there are.
+			edited, err := lookup.EditedAfterMerge()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(edited).To(HaveLen(1))
+			Expect(edited[0].String()).To(Equal("jhoblitt/rgw-go#66"))
+		})
+	})
+
+	Describe("pagination", func() {
+		It("reads every page, and attributes what the later ones hold", func() {
+			r.byRepo["jhoblitt/rgw-go"] = [][]listed{
+				{merged(70, "2026-12-02T10:00:00Z", "the first page\n\nTask: S1\n")},
+				{merged(71, "2026-12-03T10:00:00Z", "the second\n\nTask: S2\n")},
+			}
+			lookup, err := build()
+			Expect(err).NotTo(HaveOccurred())
+
+			first, err := lookup.MergedFor("S1")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(first).To(HaveLen(1))
+			second, err := lookup.MergedFor("S2")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(second).To(HaveLen(1))
+			Expect(r.calls).To(HaveLen(2), "one call per page, and the pages are one repository's")
+		})
+	})
+
+	Describe("MergedWithoutTask", func() {
+		It("is every merged pull request this board cannot attribute", func() {
+			r.onePage("jhoblitt/rgw-go",
+				merged(20, "2026-12-02T10:00:00Z", "a change\n\nTask: S1\n"),
+				merged(21, "2026-12-02T11:00:00Z", "no trailer at all\n"),
+				merged(22, "2026-12-02T12:00:00Z", "an id nothing declares\n\nTask: V99\n"),
+				merged(23, "2026-12-02T13:00:00Z", "an answer\n\nTask: none (plan)\n"),
+				merged(24, "2026-12-02T14:00:00Z", "a trailer that will not parse\n\nTask: none\n"),
+			)
+			lookup, err := build()
+			Expect(err).NotTo(HaveOccurred())
+
+			got, err := lookup.MergedWithoutTask()
+			Expect(err).NotTo(HaveOccurred())
+			var names []string
+			for _, pr := range got {
+				names = append(names, pr.String())
+			}
+			// 20 names a task, and 23 answers none with the category of the
+			// work it did, which is a recorded answer and not an omission.
+			Expect(names).To(ConsistOf(
+				"jhoblitt/rgw-go#21", "jhoblitt/rgw-go#22", "jhoblitt/rgw-go#24"))
+		})
+
+		It("treats a Dependabot pull request as the dependency work it is", func() {
+			bot := merged(30, "2026-12-02T10:00:00Z", "bump something\n")
+			bot.Author = map[string]any{"login": "app/dependabot"}
+			other := merged(31, "2026-12-02T10:00:00Z", "bump something else\n")
+			other.Author = map[string]any{"login": "dependabot[bot]"}
+			r.onePage("jhoblitt/rgw-go", bot, other)
+			lookup, err := build()
+			Expect(err).NotTo(HaveOccurred())
+
+			// Dependabot cannot write a trailer, and 32 of its pull requests
+			// merged in the window the first consumer adopts on.
+			got, err := lookup.MergedWithoutTask()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(got).To(BeEmpty())
+		})
+
+		It("leaves out a pull request that merged at or before the boundary", func() {
+			r.onePage("jhoblitt/rgw-go",
+				merged(40, boundary, "exactly at the boundary\n"),
+				merged(41, "2026-11-30T10:00:00Z", "before it\n"),
+				merged(42, "2026-12-02T10:00:00Z", "after it\n"),
+			)
+			lookup, err := build()
+			Expect(err).NotTo(HaveOccurred())
+
+			got, err := lookup.MergedWithoutTask()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(got).To(HaveLen(1))
+			Expect(got[0].String()).To(Equal("jhoblitt/rgw-go#42"))
+		})
+	})
+
+	Describe("what it refuses", func() {
+		It("refuses a list the forge may have truncated", func() {
+			var many []listed
+			for i := range forge.Limit {
+				many = append(many, merged(i+1, "2026-12-02T10:00:00Z", "a change\n"))
+			}
+			r.onePage("jhoblitt/rgw-go", many...)
+			lookup, err := build()
+			Expect(err).NotTo(HaveOccurred())
+
+			// A list read as complete when it is not is the silent pass the
+			// whole reconciliation exists to prevent.
+			_, err = lookup.MergedWithoutTask()
+			Expect(err).To(MatchError(ContainSubstring("truncated")))
+		})
+
+		It("refuses a merged pull request the forge could not date", func() {
+			r.onePage("jhoblitt/rgw-go", merged(50, "", "a change\n"))
+			lookup, err := build()
+			Expect(err).NotTo(HaveOccurred())
+
+			_, err = lookup.MergedWithoutTask()
+			Expect(err).To(MatchError(ContainSubstring("when")))
+		})
+
+		It("refuses a repository that is not owner/repo", func() {
+			_, err := forge.New(forge.Options{
+				Repos: []string{"rgw-go"},
+				Since: at(boundary),
+				Run:   r.run,
+			})
+			Expect(err).To(MatchError(ContainSubstring("owner/repo")))
+		})
+
+		It("refuses a lookup with no repository to ask about", func() {
+			_, err := forge.New(forge.Options{Since: at(boundary), Run: r.run})
+			Expect(err).To(MatchError(ContainSubstring("repository")))
+		})
+
+		It("refuses a lookup with no boundary, which would answer for every merge ever", func() {
+			_, err := forge.New(forge.Options{Repos: []string{"jhoblitt/rgw-go"}, Run: r.run})
+			Expect(err).To(MatchError(ContainSubstring("boundary")))
+		})
+	})
+
+	It("is a task.PRLookup", func() {
+		lookup, err := build()
+		Expect(err).NotTo(HaveOccurred())
+		var _ task.PRLookup = lookup
+	})
+})

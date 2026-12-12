@@ -5,15 +5,14 @@
 // flags, then PITMASTER_* environment variables, then the config file,
 // then defaults, and every value is read back through viper.
 //
-// The verbs are in verbs.go and what every one of them loads first is in
-// session.go; exit.go owns the exit-code contract, which is the part of this
-// layer a script depends on.
+// The gate verbs are in verbs.go, the three that read the forge in
+// reconcile.go, the migration in migrate.go, and what every one of them loads
+// first in session.go; exit.go owns the exit-code contract, which is the part
+// of this layer a script depends on.
 //
-// Five verbs the plan names are not here yet, because the functions behind
-// them are not in internal/task at this commit: sync, check and reconcile
-// wait on the reconciliation task, migrate on the migration task, and graph
-// on the DAG export, which the plan's round 8 deferred. Each is a command
-// constructor and one line in newRootCmd when its function lands.
+// One verb the plan names is not here: graph, whose exporter is the deferred
+// DAG task (plan, round 8). It is a command constructor and one line in
+// newRootCmd when that lands.
 package cli
 
 import (
@@ -71,8 +70,9 @@ on a branch of the repository the tasks belong to, and what a task waits for
 and what finishing it means come from definitions in that repository's own
 plan files, read from a ref and never from the working tree.
 
-Exit codes are contract: 0 did it, 1 a gate refused, 2 the call was malformed,
-3 pitmaster could not carry it out.`,
+Exit codes are contract: 0 did it, 1 refused -- a gate, a reconciliation that
+found the records and the repository disagreeing, a check that failed a pull
+request -- 2 the call was malformed, 3 pitmaster could not carry it out.`,
 		Version:       version.String(),
 		SilenceUsage:  true,
 		SilenceErrors: true,
@@ -111,6 +111,10 @@ Exit codes are contract: 0 did it, 1 a gate refused, 2 the call was malformed,
 		newStatusCmd(v),
 		newShowCmd(v),
 		newPushCmd(v),
+		newSyncCmd(v),
+		newCheckCmd(v),
+		newReconcileCmd(v),
+		newMigrateCmd(v),
 	)
 
 	r.cmd = cmd
