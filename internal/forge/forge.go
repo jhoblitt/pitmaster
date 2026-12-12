@@ -449,8 +449,16 @@ func editOf(pr task.PR, listing listed) (task.Edit, error) {
 		// from something that is not GitHub. It is not "never edited".
 		return task.Edit{}, nil
 	}
+	// Only the literal null is the answer "this body has never been edited".
+	// A key present with nothing under it cannot come out of valid JSON, and
+	// reading it as that answer would be this file's own mistake twice over:
+	// the shipping answer is the wrong side to fall to, and a case that
+	// "cannot happen" is exactly where a decoder's next surprise lands.
 	raw := strings.TrimSpace(string(listing.LastEditedAt))
-	if raw == "" || raw == "null" {
+	switch raw {
+	case "":
+		return task.Edit{}, nil
+	case "null":
 		return task.Edit{Answered: true}, nil
 	}
 	var at time.Time

@@ -394,6 +394,22 @@ var _ = Describe("the gh-backed lookup", func() {
 			Expect(got).To(BeEmpty())
 		})
 
+		It("reports a human account named for the bot, which is not the bot", func() {
+			// The exemption is an App's login, and this is a login anybody
+			// could register: the lookup asks task.DependencyBot, which
+			// compares the whole login and never strips the [bot] suffix.
+			impostor := merged(32, "2026-12-02T10:00:00Z", "bump something\n")
+			impostor.Author = map[string]any{"login": "dependabot"}
+			r.onePage("jhoblitt/rgw-go", nullEdit(impostor))
+			lookup, err := build()
+			Expect(err).NotTo(HaveOccurred())
+
+			got, err := lookup.MergedWithoutTask()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(got).To(HaveLen(1))
+			Expect(got[0].String()).To(Equal("jhoblitt/rgw-go#32"))
+		})
+
 		It("leaves out a pull request that merged at or before the boundary", func() {
 			r.onePage("jhoblitt/rgw-go",
 				merged(40, boundary, "exactly at the boundary\n"),

@@ -128,22 +128,38 @@ const trailerCategories = "plan, registry, process, dependency, or other with a 
 // listing returned -- and a second copy of the list is drift waiting for
 // somebody to pass the other spelling of a name.
 //
-// Both of the forge's spellings of one login answer the same: it writes a bot
-// as app/<name> in some of its output and <name>[bot] in the rest, and one
-// account read as two accounts is the same defect as two lists. Tolerating a
-// spelling is not widening the list, which is what must not grow without a
-// reviewed commit.
+// The comparison is EXACT against logins that end in [bot], and the only
+// thing normalized is gh's other spelling of an App: app/<name> means the App
+// whose login is <name>[bot], so it is rewritten to that and then matched like
+// any other. The suffix is never stripped, from either side. An account named
+// for a bot is not that bot -- <name> and <name>[bot] are two different
+// accounts and only the second can be an App -- so matching a bare login would
+// hand this exemption to whoever registered the name. The exemption is the one
+// hole in the trailer rule and this gate matches on a string the author of a
+// pull request can influence, so the string it matches has to be one only an
+// App can hold.
+//
+// Comparing a login at all is the fallback. A forge event carries the author's
+// type and the App's id, and either beats a name: a workflow holding the
+// payload should test those and leave this as the second answer. Nothing
+// passes them yet, so nothing here reads them.
 func DependencyBot(author string) bool {
-	name := botName(author)
+	login := appLogin(author)
 	return slices.ContainsFunc(dependencyBots, func(bot string) bool {
-		return botName(bot) == name
+		return strings.EqualFold(bot, login)
 	})
 }
 
-// botName reduces a forge login to the account's name.
-func botName(login string) string {
-	login = strings.ToLower(strings.TrimSpace(login))
-	return strings.TrimSuffix(strings.TrimPrefix(login, "app/"), "[bot]")
+// appLogin rewrites gh's app/<name> spelling of an App into the <name>[bot]
+// spelling the forge's own events use. Anything else comes back as it went in,
+// suffix and all.
+func appLogin(author string) string {
+	author = strings.TrimSpace(author)
+	const prefix = "app/"
+	if len(author) >= len(prefix) && strings.EqualFold(author[:len(prefix)], prefix) {
+		return author[len(prefix):] + "[bot]"
+	}
+	return author
 }
 
 // Proposal is one pull request as the check reads it, and the whole of what
