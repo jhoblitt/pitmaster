@@ -1,12 +1,18 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"io"
+	"maps"
+	"slices"
 	"strings"
+	"time"
 
+	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 
+	"github.com/jhoblitt/pitmaster/internal/forge"
 	"github.com/jhoblitt/pitmaster/internal/task"
 )
 
@@ -29,6 +35,15 @@ const defaultRef = "origin/main"
 // record that a task's blocker list is incomplete, and a graph built from
 // definitions alone reports such a task startable (def.go, FindingKind).
 type session struct {
+	repo string
+	ref  string
+
+	// cfg is the tracked repository's own conventions, kept because one
+	// reader needs them again: the heading scan a reconciliation compares the
+	// definitions against reads the same plan globs with a wider idea of an
+	// id (reconcile.go, PlanHeadings).
+	cfg task.Config
+
 	defs     map[string]task.Def
 	findings []task.Finding
 	graph    task.Graph
@@ -45,12 +60,19 @@ func load(v *viper.Viper) (session, error) {
 	if err != nil {
 		return session{}, err
 	}
+	// The findings go in with the definitions, and a graph built without them
+	// reports a task whose dependency line nobody could read as complete --
+	// which also reads an override of that refusal as lapsed (graph.go,
+	// BuildGraph; reconcile.go, Records.Graph).
 	graph, findings, err := task.BuildGraph(defs, findings)
 	if err != nil {
 		return session{}, err
 	}
-	return session{defs: defs, findings: findings, graph: graph}, nil
+	return session{repo: repo, ref: ref, cfg: cfg, defs: defs, findings: findings, graph: graph}, nil
 }
+
+// ids are the task ids the board declares, in order.
+func (s session) ids() []string { return slices.Sorted(maps.Keys(s.defs)) }
 
 // about is every finding that names one task, which is what a brief reports:
 // a task whose declaration nobody settled is held rather than startable, and
@@ -132,4 +154,77 @@ func statusName(s task.Status) string {
 		return "unregistered"
 	}
 	return string(s)
+}
+
+// adoptionBoundary is the boundary the log pins, where it holds one.
+//
+// The log's first event is an Adoption event whose Reason is the boundary as
+// an RFC 3339 time and nothing else -- the kind says what the time means --
+// and the migrate verb is the only thing that writes one. Nothing in the task
+// package reads it: the boundary reaches task.Sync and the forge lookup as an
+// argument, and this is where that argument comes from when the caller gives
+// none, so that the boundary is reviewed once and not retyped per call.
+func adoptionBoundary(events []task.Event) (string, bool) {
+	for i := range events {
+		if events[i].Kind != task.Adoption {
+			continue
+		}
+		if at := strings.TrimSpace(events[i].Reason); at != "" {
+			return at, true
+		}
+	}
+	return "", false
+}
+
+// boundary is the adoption boundary a verb works to: --since where it was
+// given, the log's where it pins one, and a usage error where there is
+// neither.
+//
+// Neither is refused rather than taken to mean "every merge there has ever
+// been". That default reports all 717 of the first consumer's merged pull
+// requests as work the records cannot account for on the day the tool lands,
+// and a report whose findings are mostly history is the shape of report that
+// gets a check switched off (plan, Task 13).
+func boundary(v *viper.Viper, events []task.Event) (string, error) {
+	if since := strings.TrimSpace(v.GetString("since")); since != "" {
+		return since, nil
+	}
+	if at, pinned := adoptionBoundary(events); pinned {
+		return at, nil
+	}
+	return "", usagef("this log pins no adoption boundary, and with none every pull request the repository has ever merged is in scope: pass --since, or run migrate, which writes the boundary as the log's first event")
+}
+
+// lookup is the forge-backed PRLookup the verbs that ask the forge share.
+//
+// The ids the board declares go in because a pull request naming an id no
+// definition declares is one this board cannot attribute, and the lookup is
+// what answers for that (forge.MergedWithoutTask).
+func lookup(ctx context.Context, v *viper.Viper, s session, since string) (task.PRLookup, error) {
+	repos := v.GetStringSlice("forge")
+	if len(repos) == 0 {
+		return nil, usagef("--forge names a repository to ask about, as owner/repo, and may be given more than once: work lands in more than one, and numbers collide across them")
+	}
+	at, err := time.Parse(time.RFC3339, since)
+	if err != nil {
+		return nil, usagef("the adoption boundary %q is not an RFC 3339 time: %w", since, err)
+	}
+	l, err := forge.New(forge.Options{
+		Repos: repos,
+		Since: at,
+		Known: s.ids(),
+		Run:   forge.GH(ctx),
+	})
+	if err != nil {
+		// Every refusal New makes is about what it was asked with.
+		return nil, usageError{err: err}
+	}
+	return l, nil
+}
+
+// addForgeFlags gives a verb that asks the forge the two flags it needs.
+func addForgeFlags(cmd *cobra.Command) {
+	flags := cmd.Flags()
+	flags.StringArray("forge", nil, "a repository to ask the forge about, as owner/repo, repeatable")
+	flags.String("since", "", "the adoption boundary, RFC 3339; the log's own by default (PITMASTER_SINCE)")
 }

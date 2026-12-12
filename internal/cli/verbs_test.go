@@ -67,6 +67,19 @@ func trackedRepo() string {
 	return dir
 }
 
+// bareRepo is a tracked repository whose config names a plan directory that
+// holds nothing: a load reads no definition from it and raises no error, which
+// is the state a reconciliation has to call out rather than pass.
+func bareRepo() string {
+	dir := GinkgoT().TempDir()
+	writeFixture(dir, ".pitmaster.yml", fixtureConfig)
+	writeFixture(dir, "docs/not-a-plan.md", "# prose\n")
+	git(dir, "init", "-q", "-b", "main")
+	git(dir, "add", "-A")
+	git(dir, "commit", "-q", "-m", "a repository with no plans")
+	return dir
+}
+
 func writeFixture(dir, name, body string) {
 	full := filepath.Join(dir, name)
 	Expect(os.MkdirAll(filepath.Dir(full), 0o750)).To(Succeed())
@@ -105,8 +118,13 @@ type result struct {
 // invoke runs the command tree the way main does, through the same two calls:
 // Run for the work and ExitCode for the status it exits with.
 func invoke(args ...string) result {
+	return invokeWithStdin("", args...)
+}
+
+// invokeWithStdin is invoke for the verbs that read one.
+func invokeWithStdin(stdin string, args ...string) result {
 	var stdout, stderr bytes.Buffer
-	err := cli.Run(GinkgoT().Context(), args, bytes.NewReader(nil), &stdout, &stderr)
+	err := cli.Run(GinkgoT().Context(), args, strings.NewReader(stdin), &stdout, &stderr)
 	return result{code: cli.ExitCode(err), stdout: stdout.String(), stderr: stderr.String(), err: err}
 }
 

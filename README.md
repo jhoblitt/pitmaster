@@ -29,6 +29,10 @@ pitmaster force <claim|close> <id> --reason R --overrides N
 pitmaster status [--format json] [--audit] [--unit U]
 pitmaster show <id>                 print one task's brief, read-only
 pitmaster push                      publish the log to the remote
+pitmaster sync --forge owner/repo   record what has merged
+pitmaster reconcile --forge owner/repo
+pitmaster check --body <file|->     judge one pull request's body
+pitmaster migrate --plans D --hand F --ledgers D --since T [--dry-run]
 ```
 
 `--repo` is the repository, `--ref` the ref its definitions are read from
@@ -36,22 +40,34 @@ pitmaster push                      publish the log to the remote
 events record. Every flag reads `PITMASTER_<FLAG>` from the environment and a
 `--config` file too, in that order of precedence.
 
+`sync` and `reconcile` ask GitHub through `gh`, once per `--forge` repository
+however many tasks they are asking about, and both work to the **adoption
+boundary**: the time after which a merged pull request is expected to name a
+task. `migrate` writes that boundary as the log's first event, so neither verb
+has to be told it again; with no boundary either in the log or in `--since`,
+both refuse rather than treat every merge the repository has ever had as
+unaccounted-for work.
+
 **Exit codes are contract**, because a script has to tell an answer from a
 mistake:
 
 | Code | Meaning |
 |---|---|
 | `0` | it did what it was asked |
-| `1` | a gate refused: an unmet prerequisite, no criteria, a claim somebody else holds, evidence that does not answer the criteria |
+| `1` | refused: a gate said no, a reconciliation found the records and the repository disagreeing, or a check failed a pull request |
 | `2` | the call was malformed: a verb or a flag that does not exist, a missing argument, a force naming neither a reason nor a refusal |
-| `3` | pitmaster could not carry it out: no log on the branch, a ref that does not exist, git failed |
+| `3` | pitmaster could not carry it out: no log on the branch, a ref that does not exist, git or gh failed |
 
 `status` on a missing log exits `3` and prints nothing. An absent log and an
 empty log are different facts, and a clean board printed for the first is the
 most convincing lie this tool could tell.
 
-Four verbs the design names are not built yet: `sync`, `check`, `reconcile`
-and `migrate`.
+`reconcile` exits `1` on any finding at error severity **and** when it loaded
+no definitions or found no headings at all: finding nothing to check is not
+finding nothing wrong.
+
+One verb the design names is not built yet: `graph`, whose exporter is a
+deferred task.
 
 ## Development
 

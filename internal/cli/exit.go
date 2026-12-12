@@ -61,6 +61,25 @@ func usagef(format string, a ...any) error {
 	return usageError{err: fmt.Errorf(format, a...)}
 }
 
+// refusedError marks an error as the tool's considered no, for the two verbs
+// whose refusal is not a gate's: a reconciliation that found the records and
+// the repository disagreeing, and a check that read a pull request the merge
+// gate does not accept.
+//
+// It is a marker of its own rather than a wrap of task.ErrRefused because
+// that sentence -- "the gate refused" -- would be in front of a refusal no
+// gate made. The code is the same, which is the point: a caller asks what
+// happened, not which part of the program said so.
+type refusedError struct{ err error }
+
+func (e refusedError) Error() string { return e.err.Error() }
+func (e refusedError) Unwrap() error { return e.err }
+
+// refusalf reports the tool's considered no.
+func refusalf(format string, a ...any) error {
+	return refusedError{err: fmt.Errorf(format, a...)}
+}
+
 // ExitCode is the status main exits with for an error Run returned, and the
 // whole of the contract above. A nil error is ExitOK.
 //
@@ -68,12 +87,17 @@ func usagef(format string, a ...any) error {
 // assert the code a call produces rather than the error a reader of the specs
 // would have to map by hand.
 func ExitCode(err error) int {
-	var usage usageError
+	var (
+		usage   usageError
+		refused refusedError
+	)
 	switch {
 	case err == nil:
 		return ExitOK
 	case errors.As(err, &usage):
 		return ExitUsage
+	case errors.As(err, &refused):
+		return ExitRefused
 	case errors.Is(err, task.ErrRefused), errors.Is(err, task.ErrLostRace):
 		return ExitRefused
 	default:
