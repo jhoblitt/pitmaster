@@ -172,7 +172,12 @@ func severityOf(kind FindingKind) Severity {
 	switch kind {
 	case FindingUnattributed, FindingUnmerged, FindingUntracked, FindingVacuous:
 		return SeverityError
-	case FindingAdopted:
+	// The pull-request check's kinds (check.go). They are errors for a reason
+	// of their own, stated there: each one is answerable in one line of the
+	// pull request's body, by the author who is looking at it.
+	case FindingUnnamed, FindingTrailer, FindingAbsent, FindingUnclaimed, FindingHeld:
+		return SeverityError
+	case FindingAdopted, FindingExempt:
 		return SeverityNote
 	default:
 		return SeverityWarn
