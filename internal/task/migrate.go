@@ -33,6 +33,7 @@ import (
 	"io/fs"
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -89,7 +90,18 @@ var seedGrammar = GrammarConfig{
 	ID:    `[A-Za-z]+(?:-?[0-9]+[a-z]?|-[a-z]+)`,
 }
 
-// SeedDefs reads a plan directory into one definition per heading.
+// SeedDefs reads a plan directory, at a ref, into one definition per heading.
+//
+// planDir is a path from the repository root, and the files are read out of
+// ref's tree through git, as LoadConfig and LoadDefs read theirs (gitread.go,
+// and the design's "Definitions are read at a pinned ref, never from the
+// working tree"). An earlier draft read the working tree, on the argument that
+// nothing the seed returns is a judgment. Measured against the first consumer
+// on 2026-12-11, a clone 209 commits behind origin/main seeded 194 definitions
+// where the ref held 264: 70 tasks lost, with no error and nothing to say so.
+// What is seeded is what every later verb reads definitions for, so the two
+// have to be read from the same tree or the migration registers a board the
+// rest of the tool does not have.
 //
 // The definitions carry their parsed blockers and NO criteria, and that is
 // what keeps the migration from making anything startable: a definition with
@@ -102,42 +114,64 @@ var seedGrammar = GrammarConfig{
 // An id some heading already seeded is left alone and reported. The first
 // definition in the first file, in the directory's sorted order, is the one
 // returned, so a second heading claiming an id can neither overwrite it nor
-// make the seed depend on the order a filesystem happened to walk.
+// make the seed depend on the order a listing happened to come back in.
 //
 // The findings are a worklist, not errors, and a caller hands them to
 // BuildGraph exactly as it hands over LoadDefs' (def.go, FindingKind): a
 // flagged or unparsed declaration yields no blockers at all, and the graph
 // must hold such a task rather than report it startable.
 //
-// This is the one reader in the package that reads a working tree rather than
-// a pinned ref (def.go, LoadDefs, and the design's "Definitions are read at a
-// pinned ref"). What makes that safe here is that nothing it returns is a
-// judgment: its output is a proposal, reviewed and committed as the
-// repository's own plan files, and what reaches the log from it is a
-// registration, which says only that a task exists.
-func SeedDefs(planDir string) ([]Def, []Finding, error) {
+// What it does not read is the repository's config, which is why it takes a
+// directory rather than that config's plan globs: the migration is how a
+// repository gets its first log, and LoadConfig refuses a ref holding no
+// config at all (config.go, ErrNoConfig). The dialect is seedGrammar's for the
+// same reason.
+func SeedDefs(repo, ref, planDir string) ([]Def, []Finding, error) {
 	g, err := NewGrammar(seedGrammar)
 	if err != nil {
 		return nil, nil, err
 	}
-	entries, err := os.ReadDir(planDir)
+	dir := path.Clean(filepath.ToSlash(planDir))
+	if path.IsAbs(dir) {
+		return nil, nil, fmt.Errorf("the plan directory %s is absolute, and it is read out of %s as a path from the repository root", planDir, ref)
+	}
+	// The pathspec narrows the listing, and "." is not one git reads against
+	// the repository root: the whole tree is the listing for it.
+	var pathspecs []string
+	if dir != "." {
+		pathspecs = append(pathspecs, dir)
+	}
+	paths, err := treePaths(repo, ref, pathspecs...)
 	if err != nil {
-		return nil, nil, fmt.Errorf("reading the plan directory: %w", err)
+		return nil, nil, fmt.Errorf("listing the plan directory %s at %s: %w", dir, ref, err)
+	}
+	slices.Sort(paths)
+
+	var plans []string
+	for _, p := range paths {
+		// Plans only, and only the directory named: a plan directory's
+		// subdirectories hold research notes and drafts, whose headings are
+		// written in the same shape and are not definitions of anything. The
+		// listing is recursive, so the directory test is what excludes them.
+		if path.Dir(p) == dir && strings.EqualFold(path.Ext(p), markdownExt) {
+			plans = append(plans, p)
+		}
+	}
+	if len(plans) == 0 {
+		// Named rather than left to the refusal below, which would read as a
+		// directory of plans that declares nothing: the likely cause is a
+		// plan directory that is not in ref's tree under that path at all.
+		return nil, nil, fmt.Errorf("the plan directory %s holds no %s file at %s", dir, markdownExt, ref)
 	}
 
 	var findings []Finding
 	var declared []Declared
-	for _, entry := range entries {
-		// Plans only, and only the directory named: a plan directory's
-		// subdirectories hold research notes and drafts, whose headings are
-		// written in the same shape and are not definitions of anything.
-		if entry.IsDir() || !strings.EqualFold(filepath.Ext(entry.Name()), markdownExt) {
-			continue
-		}
-		p := filepath.Join(planDir, entry.Name())
-		data, readErr := readFile(p)
+	for _, p := range plans {
+		// catBlob, not readBlob: the path came out of the listing above, so
+		// its existence does not need another git process to confirm.
+		data, readErr := catBlob(repo, ref, p)
 		if readErr != nil {
-			return nil, nil, fmt.Errorf("reading a plan file: %w", readErr)
+			return nil, nil, fmt.Errorf("reading the plan file %s at %s: %w", p, ref, readErr)
 		}
 		decs, found := g.Read(Source{Path: p, Data: data})
 		declared = append(declared, decs...)
@@ -166,7 +200,7 @@ func SeedDefs(planDir string) ([]Def, []Finding, error) {
 		// A seed that found nothing would report nothing wrong, and that
 		// reads as success -- the failure config.go refuses for the same
 		// reason. The likely cause is a directory that is not the plans'.
-		return nil, nil, fmt.Errorf("%s holds no definition, so there is nothing to seed", planDir)
+		return nil, nil, fmt.Errorf("%s at %s holds no definition, so there is nothing to seed", dir, ref)
 	}
 
 	// Blockers come last, as in loadDefs: a range expands over the ids that
@@ -188,15 +222,15 @@ func SeedDefs(planDir string) ([]Def, []Finding, error) {
 	return seeded, findings, nil
 }
 
-// readFile reads one of the files the migration was pointed at.
-//
-// Every path it reads is one the caller named -- a plan directory, a hand-kept
-// file, a directory of ledgers -- and no untrusted input reaches one. The rest
-// of the package reads a git ref instead (gitread.go), which a migration run
-// before the repository has a config cannot do.
+// readFile reads one of the two records the migration was pointed at: the
+// hand-kept file and a ledger. Neither is in the tracked repository's tree --
+// they are the records that came before it -- so these two are read from the
+// filesystem where everything else, the plans included, is read from a ref
+// (gitread.go). Every path is one the caller named, and no untrusted input
+// reaches one.
 //
 //nolint:gosec // the paths are the caller's own, as the paragraph above says.
-func readFile(path string) ([]byte, error) { return os.ReadFile(path) }
+func readFile(p string) ([]byte, error) { return os.ReadFile(p) }
 
 // handState is what one line of a hand-kept file says about a task. The
 // vocabulary is the file's own: done means merged, busy means dispatched, in
@@ -214,7 +248,8 @@ type handRecord struct {
 	loc   string
 }
 
-// commentMark opens a comment in a hand-kept file, at the start of a line.
+// commentMark opens a comment in a hand-kept file, anywhere on a line. See
+// parseHand for why a record may carry one and what the record is then.
 const commentMark = "#"
 
 // Backfill reads the hand records and the ledgers into the closes the log
@@ -231,9 +266,10 @@ const commentMark = "#"
 // record states its own basis, and the count in the hand file is never
 // evidence for any particular task.
 //
-// Nothing here is reported as a finding except a record that could not be
-// read. History is a count on the bar -- the closes fold to done and the bar
-// counts them -- and not a defect to be reported every morning.
+// It reports no finding at all. History is a count on the bar -- the closes
+// fold to done and the bar counts them -- and not a defect to be reported
+// every morning; and a record it cannot read is a refusal to run rather than
+// a finding, for the reason parseHand states.
 //
 // The events carry no evidence and no definition hash. ClosedAtAdoption means
 // work finished before the log existed, and evidence is what a close against
@@ -255,21 +291,21 @@ const commentMark = "#"
 // locations in a Reason are the paths as given: a caller passing an absolute
 // path writes an absolute path into a log that is published, so the command
 // names the records as the repository names them.
-func Backfill(hand, ledgerDir string) ([]Event, []Finding, error) {
-	records, findings, err := parseHand(hand)
+func Backfill(hand, ledgerDir string) ([]Event, error) {
+	records, err := parseHand(hand)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	merges, err := scanLedgers(ledgerDir)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 
 	events := make([]Event, 0, len(records))
 	for _, id := range slices.Sorted(maps.Keys(records)) {
-		// A busy task gets no event and no finding. It is work in flight, and
-		// the log records a claim when somebody makes one; a claim invented
-		// here would name an actor who never claimed it.
+		// A busy task gets no event. It is work in flight, and the log records
+		// a claim when somebody makes one; a claim invented here would name
+		// an actor who never claimed it.
 		if records[id].state != handDone {
 			continue
 		}
@@ -280,7 +316,7 @@ func Backfill(hand, ledgerDir string) ([]Event, []Finding, error) {
 			Reason: adoptionReason(records[id].loc, merges[id]),
 		})
 	}
-	return events, findings, nil
+	return events, nil
 }
 
 // adoptionReason states what vouches for one adoption close, which is the
@@ -307,13 +343,10 @@ func adoptionReason(handLoc, mergeLoc string) string {
 // defect: a task nobody has started is the ordinary state of a plan, and
 // FindingUnrecorded says why it is stated once rather than daily.
 func Unrecorded(defs []Def, hand string) ([]Finding, error) {
-	records, _, err := parseHand(hand)
+	records, err := parseHand(hand)
 	if err != nil {
 		return nil, err
 	}
-	// The unparsed lines are Backfill's to report: this is one read of one
-	// file by two callers of the same migration, and reporting a bad line
-	// twice would read as two bad lines.
 	var findings []Finding
 	for _, def := range defs {
 		if _, recorded := records[def.ID]; recorded {
@@ -331,68 +364,74 @@ func Unrecorded(defs []Def, hand string) ([]Finding, error) {
 
 // parseHand reads a hand-kept file into the line that counts for each task.
 //
-// The format is the file's own: a record is a task id and a state, a line
-// opening with a comment mark is a comment, and the LAST record for a task is
-// the one that counts, because the file is appended to as work moves and a
-// task reads busy and then done further down.
+// The format is the file's own: a record is a task id and a state, the LAST
+// record for a task is the one that counts, because the file is appended to as
+// work moves and a task reads busy and then done further down, and a comment
+// mark opens a comment that runs to the end of the line.
 //
-// A comment is a whole line. The format carries none at the end of a record,
-// so a record with anything after the state is reported rather than guessed
-// at: the guess here would close a task.
+// Every defect is an error, naming the file and the line, and no line is
+// skipped. That is ParseShipmentTable's rule and it is here for
+// ParseShipmentTable's reason: a record here mints a ClosedAtAdoption event,
+// which says merged work exists, in a log nobody can edit afterwards. Reading
+// a line this file was never meant to hold is the one failure a reader of the
+// log could not detect, and a run that could not read the records is a refusal
+// rather than a count that happens to be low. The two defaults were measured
+// against the first consumer on 2026-12-11: its 142-row file carries a
+// trailing comment on every row, which the whole-line comment rule read as 142
+// unreadable lines, and the run reported 0 closes and 0 errors -- a file 100%
+// unreadable was indistinguishable from a file saying nothing had finished.
 //
-// A record whose id the grammar cannot spell is reported and never closed, and
-// that check is the one thing standing between a typo and a permanent,
-// undeletable close of a task nobody has. Measured on the first consumer, it
-// is also the whole of the difference between the 180 records the file marks
-// done and the 179 tasks this closes: the odd one is `V12b-p`, which no plan
-// heading declares and which this grammar does not spell.
-func parseHand(path string) (map[string]handRecord, []Finding, error) {
+// A comment is accepted at the end of a record as well as on a line of its
+// own, which is the same cut in both cases: the mark ends the record and the
+// fields before it must be exactly an id and a state, so a trailing note makes
+// nothing ambiguous and nothing is guessed at. It is accepted rather than
+// refused because the first consumer's file writes the ledger line each close
+// was read from after the mark, and the basis for a close beside the close is
+// what adoptionReason exists to carry: a format that refused it would be a
+// format that asked for the provenance to be deleted. Neither an id this
+// grammar spells nor a state can contain the mark, so the cut cannot eat part
+// of a record.
+//
+// A record whose id the grammar cannot spell is refused, and that check is the
+// one thing standing between a typo and a permanent, undeletable close of a
+// task nobody has. Measured on the first consumer, it is also the whole of the
+// difference between the 180 records the file marks done and the 179 tasks this
+// closes: the odd one is `V12b-p`, which no plan heading declares and which
+// this grammar does not spell.
+func parseHand(handFile string) (map[string]handRecord, error) {
 	exact, _, err := idPattern(seedGrammar.ID)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	data, err := readFile(path)
+	data, err := readFile(handFile)
 	if err != nil {
-		return nil, nil, fmt.Errorf("reading the hand records: %w", err)
+		return nil, fmt.Errorf("reading the hand records: %w", err)
 	}
 
 	records := make(map[string]handRecord)
-	var findings []Finding
 	for n, line := range strings.Split(string(data), "\n") {
-		loc := at(path, n+1)
-		fields := strings.Fields(line)
-		if len(fields) == 0 || strings.HasPrefix(fields[0], commentMark) {
+		record, _, _ := strings.Cut(line, commentMark)
+		fields := strings.Fields(record)
+		if len(fields) == 0 {
 			continue
 		}
+		loc := at(handFile, n+1)
 		if len(fields) != 2 {
-			findings = append(findings, unreadableRecord(loc, "",
-				fmt.Sprintf("the record %q does not read as a task id and one of %s or %s",
-					strings.TrimSpace(line), handDone, handBusy)))
-			continue
+			return nil, fmt.Errorf("the hand record at %s reads %q, and a record is a task id and one of %s or %s",
+				loc, strings.TrimSpace(record), handDone, handBusy)
 		}
 		id, state := fields[0], handState(strings.ToLower(fields[1]))
 		if !exact.MatchString(id) {
-			findings = append(findings, unreadableRecord(loc, "",
-				fmt.Sprintf("the record names %q, which is not an id this grammar spells, so the task it means cannot be closed", id)))
-			continue
+			return nil, fmt.Errorf("the hand record at %s names %q, which is not an id this grammar spells, so the task it means cannot be closed",
+				loc, id)
 		}
 		if state != handDone && state != handBusy {
-			findings = append(findings, unreadableRecord(loc, id,
-				fmt.Sprintf("the record states %q, which is neither %s nor %s, so what it says about the task is unknown",
-					fields[1], handDone, handBusy)))
-			continue
+			return nil, fmt.Errorf("the hand record at %s states %q, which is neither %s nor %s, so what it says about the task is unknown",
+				loc, fields[1], handDone, handBusy)
 		}
 		records[id] = handRecord{state: state, loc: loc}
 	}
-	return records, findings, nil
-}
-
-// unreadableRecord is one hand record that could not be read. The task is
-// named where the record got far enough to name one, and left empty where it
-// did not: a finding naming an id nothing spells would read as a finding about
-// a task.
-func unreadableRecord(loc, task, msg string) Finding {
-	return Finding{Kind: FindingUnparsed, Task: task, Loc: loc, Msg: msg}
+	return records, nil
 }
 
 // ledgerSubjectRe matches a ledger line whose SUBJECT is a task. The ledgers

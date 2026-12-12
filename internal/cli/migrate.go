@@ -21,6 +21,17 @@ func newMigrateCmd(v *viper.Viper) *cobra.Command {
 It runs once, in front of a reviewer, and --dry-run is how it is read before
 it is run: the log is append-only, so a wrong event here cannot be withdrawn.
 
+--plans is a path from the repository root and is read at --ref, as every
+other definition read is: a seed from the working tree registers a board the
+other verbs do not have, and a checkout 209 commits behind seeded 194 of 264.
+
+The hand records and the ledgers are read from the filesystem, being the
+records that came before the repository's log. Every line of the hand records
+is read or the run is refused, naming the file and the line: a line nobody
+could read would otherwise cost a close that cannot be withdrawn. A record is
+<id> done or <id> busy, a # opens a comment that runs to the end of its line,
+and a task with no line at all is waiting.
+
 Four kinds of event, in this order:
 
   adoption            the boundary after which a merged pull request is
@@ -59,7 +70,7 @@ adoption boundary and a second close for every finished task.`,
 		},
 	}
 	flags := cmd.Flags()
-	flags.String("plans", "", "the directory of plan files to seed definitions from")
+	flags.String("plans", "", "the directory of plan files to seed definitions from, as a path from the repository root, read at --ref")
 	flags.String("hand", "", "the hand-kept record of what is done and what is under way")
 	flags.String("ledgers", "", "the directory of ledgers that corroborate a merge")
 	flags.String("shipments", "", "the reviewed task-to-pull-request table, YAML; omit where there is no history to recover")
@@ -113,11 +124,17 @@ func migration(v *viper.Viper) (plan, error) {
 		return plan{}, usagef("the adoption boundary %q is not an RFC 3339 time: %w", since, parseErr)
 	}
 
-	defs, findings, err := task.SeedDefs(plans)
+	// The ref, never the working tree: what is seeded here is what every
+	// later verb will read definitions for, and the two have to come out of
+	// one tree (task.SeedDefs; session.go, defaultRef).
+	defs, findings, err := task.SeedDefs(v.GetString("repo"), v.GetString("ref"), plans)
 	if err != nil {
 		return plan{}, err
 	}
-	closed, backfillFindings, err := task.Backfill(hand, ledgers)
+	// Every defect in the hand records is an error, for the reason every
+	// defect in the shipment table is: both mint a record that work finished,
+	// in a log nobody can edit afterwards (task.ParseShipmentTable).
+	closed, err := task.Backfill(hand, ledgers)
 	if err != nil {
 		return plan{}, err
 	}
@@ -130,7 +147,7 @@ func migration(v *viper.Viper) (plan, error) {
 		since:    since,
 		defs:     defs,
 		closed:   closed,
-		findings: append(append(findings, backfillFindings...), unrecorded...),
+		findings: append(findings, unrecorded...),
 	}
 	if src := v.GetString("shipments"); src != "" {
 		data, readErr := readSource(src, nil)
