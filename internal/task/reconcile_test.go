@@ -515,18 +515,38 @@ var _ = Describe("Sync", func() {
 		Expect(appended).To(HaveLen(1))
 	})
 
-	It("refuses a pull request whose body was edited after it merged, which is how a trailer added later would mint a shipment", func() {
+	It("writes no shipment for a pull request whose body was edited after it merged, which is how a trailer added later would mint one", func() {
 		register(l, "V22")
 		edited := recPR(669)
 		edited.Edited = task.Edit{Answered: true, At: recMerged.Add(time.Hour)}
 		lk.byTask["V22"] = []task.PR{edited}
 
 		appended, err := task.Sync(l, lk, recSince)
-		Expect(err).To(HaveOccurred())
-		Expect(err.Error()).To(ContainSubstring("after it merged"))
+		Expect(err).NotTo(HaveOccurred())
 		Expect(appended).To(BeEmpty())
 		Expect(recShipped(l)).To(BeEmpty())
 		Expect(stateOf(l, "V22").Status).To(Equal(task.StatusDraft))
+	})
+
+	// What the refusal COSTS is the other half of the rule. Failing the run on
+	// one pull request would let anybody able to edit one merged body stop the
+	// recording of every shipment for as long as they liked, and work merging
+	// unrecorded is the failure this tool exists to end: the control against
+	// one lie would become the lever against the whole record.
+	It("skips that one and ships every other pull request in the window", func() {
+		register(l, "V22")
+		register(l, "V23")
+		edited := recPR(669)
+		edited.Edited = task.Edit{Answered: true, At: recMerged.Add(time.Hour)}
+		lk.byTask["V22"] = []task.PR{edited}
+		lk.byTask["V23"] = []task.PR{recPR(670)}
+
+		appended, err := task.Sync(l, lk, recSince)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(appended).To(HaveLen(1))
+		Expect(appended[0].Task).To(Equal("V23"))
+		Expect(stateOf(l, "V22").Status).To(Equal(task.StatusDraft))
+		Expect(stateOf(l, "V23").Status).To(Equal(task.StatusShipped))
 	})
 
 	It("ships a pull request whose body was edited before it merged, which is the ordinary flow", func() {

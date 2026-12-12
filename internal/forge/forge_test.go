@@ -294,6 +294,27 @@ var _ = Describe("the gh-backed lookup", func() {
 			Expect(err).To(MatchError(ContainSubstring("last Tuesday")))
 		})
 
+		It("reports a body edited after its merge as one this board cannot attribute", func() {
+			r.onePage("jhoblitt/rgw-go",
+				editedAt(merged(69, "2026-12-02T10:00:00Z", "a change\n\nTask: S1\n"),
+					"2026-12-02T11:00:00Z"))
+			lookup, err := build()
+			Expect(err).NotTo(HaveOccurred())
+
+			// The body it would be attributed from is not the body that
+			// merged, which is exactly the question this list answers. The
+			// shipment is still Sync's to skip, and MergedFor still carries
+			// it so that Sync can.
+			unattributed, err := lookup.MergedWithoutTask()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(unattributed).To(HaveLen(1))
+			Expect(unattributed[0].String()).To(Equal("jhoblitt/rgw-go#69"))
+
+			attributed, err := lookup.MergedFor("S1")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(attributed).To(HaveLen(1))
+		})
+
 		It("names every pull request edited after its merge, as the signal beside the rule", func() {
 			r.onePage("jhoblitt/rgw-go",
 				editedAt(merged(66, "2026-12-02T10:00:00Z", "a change\n\nTask: S1\n"),

@@ -241,6 +241,17 @@ type PR struct {
 	// against it wherever it is carried.
 	Body string
 
+	// Attribution is where the claim that this pull request shipped the task
+	// came from, where that is not a body at all: a lookup answering from a
+	// reviewed table rather than from the forge sets it, and the shipment's
+	// reason names it. Empty is the ordinary case, a body or an edit time.
+	//
+	// It exists so that a reader of the log can tell a shipment sourced from
+	// a trailer from one sourced from a record somebody vouched for. A
+	// fabricated body that passed as a forge's answer would be the one thing
+	// the log must never hold -- a record whose provenance it misstates.
+	Attribution string
+
 	// Edited is what the lookup knows about edits to the body, and it is what
 	// stands in for Body where a lookup cannot carry one -- which is the
 	// ordinary case, because a forge's list API serves the body as it stands
@@ -648,6 +659,21 @@ func shippable(pr PR, id string, boundary time.Time) (bool, error) {
 // written, not knowing it is reported rather than resolved in the shipment's
 // favor. Nothing here un-ships: a shipment already in the log stays whatever
 // a later edit does, and this decides only what is written in the first place.
+//
+// What each answer COSTS is the other half of the rule, and the two costs are
+// not the same. A body edited after its merge is ONE pull request nobody can
+// attribute: it is skipped, and every other pull request in the window ships
+// as usual. Failing the run there would be worse than the lie it refuses --
+// anybody able to edit one merged body could stop the recording of every
+// shipment for as long as they liked, and work merging unrecorded is the
+// failure this whole tool exists to end, so the control against one lie would
+// become the lever against the entire record. The skip is not silent: a lookup
+// that knows an edit time knows which pull requests those were, and a
+// reconciliation reports them as work the records cannot account for.
+//
+// A lookup answering NEITHER arm stays an error, and the difference is that it
+// is not one bad row. It is a lookup whose every answer would have to be taken
+// on trust, so there is nothing to skip past and no subset of it to believe.
 func unedited(pr PR) (bool, error) {
 	switch {
 	case !pr.Edited.Answered:
@@ -659,8 +685,9 @@ func unedited(pr PR) (bool, error) {
 		return false, fmt.Errorf("the lookup dates an edit to the body of %s at %s and does not say when it merged, so nothing here can tell an edit made before the merge from one made after it",
 			pr, pr.Edited.At.Format(time.RFC3339))
 	case pr.Edited.At.After(pr.MergedAt):
-		return false, fmt.Errorf("the body of %s was edited at %s, after it merged at %s: a trailer added to a merged pull request does not mint a shipment",
-			pr, pr.Edited.At.Format(time.RFC3339), pr.MergedAt.Format(time.RFC3339))
+		// Skipped and not refused: one unattributable pull request is not a
+		// reason to refuse the others. See above.
+		return false, nil
 	default:
 		return true, nil
 	}
@@ -681,6 +708,9 @@ func shipReason(pr PR) string {
 	reason := pr.String() + " merged"
 	if pr.MergeCommit != "" {
 		reason += " at " + pr.MergeCommit
+	}
+	if pr.Attribution != "" {
+		reason += ", attributed by " + pr.Attribution
 	}
 	return reason
 }

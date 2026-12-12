@@ -154,6 +154,12 @@ var _ = Describe("migrate", func() {
 			Expect(shipped[0].Actor).To(Equal(task.SyncActor), "sync is the only writer of a shipment")
 			Expect(shipped[0].Reason).To(ContainSubstring("jhoblitt/rgw-go#42"))
 			Expect(shipped[0].Reason).To(ContainSubstring("0123456789abcdef0123456789abcdef01234567"))
+			// The row travels the one path that writes a shipment by standing
+			// in for a body, and it must not pass as one: the reason says
+			// where the attribution came from and names the file, so a reader
+			// of the log can tell a row-sourced shipment from a trailer's.
+			Expect(shipped[0].Reason).To(ContainSubstring("attributed by the migration's reviewed shipment table"))
+			Expect(shipped[0].Reason).To(ContainSubstring("records/shipments.yml"))
 		})
 
 		It("leaves the boundary where the later verbs find it without being told", func() {

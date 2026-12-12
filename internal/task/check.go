@@ -121,13 +121,29 @@ const dependencyCategory = "dependency"
 // check's, which would have to guess from a path.
 const trailerCategories = "plan, registry, process, dependency, or other with a one-line reason"
 
-// dependencyBot reports whether an author cannot write a trailer. Forge
-// logins are compared without regard to case, as the forge itself compares
-// them.
-func dependencyBot(author string) bool {
+// DependencyBot reports whether an author cannot write a trailer.
+//
+// It is exported because two callers ask it of two different inputs -- this
+// check of the login a forge event carried, and a lookup of the login a
+// listing returned -- and a second copy of the list is drift waiting for
+// somebody to pass the other spelling of a name.
+//
+// Both of the forge's spellings of one login answer the same: it writes a bot
+// as app/<name> in some of its output and <name>[bot] in the rest, and one
+// account read as two accounts is the same defect as two lists. Tolerating a
+// spelling is not widening the list, which is what must not grow without a
+// reviewed commit.
+func DependencyBot(author string) bool {
+	name := botName(author)
 	return slices.ContainsFunc(dependencyBots, func(bot string) bool {
-		return strings.EqualFold(bot, strings.TrimSpace(author))
+		return botName(bot) == name
 	})
+}
+
+// botName reduces a forge login to the account's name.
+func botName(login string) string {
+	login = strings.ToLower(strings.TrimSpace(login))
+	return strings.TrimSuffix(strings.TrimPrefix(login, "app/"), "[bot]")
 }
 
 // Proposal is one pull request as the check reads it, and the whole of what
@@ -168,7 +184,7 @@ type Proposal struct {
 // trip rather than two.
 func CheckProposal(p Proposal, g Graph, defs map[string]Def, st map[string]State) []Finding {
 	loc := p.PR.String()
-	if dependencyBot(p.Author) {
+	if DependencyBot(p.Author) {
 		return []Finding{report(FindingExempt, "", loc, p.Author+
 			" cannot write a trailer, so this pull request is recorded as none: "+dependencyCategory+" and no task is asked for")}
 	}

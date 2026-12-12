@@ -186,10 +186,11 @@ func (l *Lookup) MergedFor(id string) ([]task.PR, error) {
 // A Dependabot pull request is not unattributed either. It cannot write a
 // trailer at all, and 32 of them merged in the first consumer's window.
 //
-// A body edited after its merge is read like any other here. Whether its
-// trailer counts for anything is task.Sync's judgment, from task.PR.Edited,
-// and a pull request held out of this list on that ground would be a second
-// rule in a second place.
+// A body edited after its merge is here too, and for this list's own reason
+// rather than as a second judgment of the shipment: the body such a pull
+// request would be attributed from is not the body that merged, so this board
+// cannot attribute it. Whether it ships is task.Sync's call from
+// task.PR.Edited, and it still appears under MergedFor for Sync to make it.
 func (l *Lookup) MergedWithoutTask() ([]task.PR, error) {
 	if err := l.fetch(); err != nil {
 		return nil, err
@@ -405,11 +406,21 @@ func (l *Lookup) read(owner, name string, listing listed) error {
 		return err
 	}
 	if pr.Edited.Answered && !pr.Edited.At.IsZero() && pr.Edited.At.After(mergedAt) {
-		// The signal, not the rule. task.Sync refuses the shipment -- it is
-		// the only writer of one, so the refusal belongs where every lookup
-		// meets it. This list is so that a reader is told which pull requests
-		// those were, rather than meeting one refusal at a time.
-		l.edited = append(l.edited, pr)
+		// Two answers, and neither of them is the rule. task.Sync is what
+		// skips the shipment, being the only writer of one; this says which
+		// pull requests those were, because Sync skips them one at a time and
+		// says nothing about the set.
+		//
+		// And such a pull request IS one this board cannot attribute, which
+		// is the question MergedWithoutTask asks: the body it would be
+		// attributed from is not the body that merged. Reporting it there is
+		// what makes a reconciliation say that merged work is unaccounted
+		// for, rather than leaving the task reading as though nobody had
+		// started it.
+		if !task.DependencyBot(listing.Author.Login) {
+			l.edited = append(l.edited, pr)
+			l.orphans = append(l.orphans, pr)
+		}
 	}
 	l.index(pr, listing)
 	return nil
@@ -460,7 +471,7 @@ func (l *Lookup) index(pr task.PR, listing listed) {
 	named, categories, err := task.ParseTrailer(listing.Body)
 	switch {
 	case err != nil:
-		if !isDependencyBot(listing.Author.Login) {
+		if !task.DependencyBot(listing.Author.Login) {
 			l.orphans = append(l.orphans, pr)
 		}
 		return
@@ -476,36 +487,7 @@ func (l *Lookup) index(pr task.PR, listing listed) {
 		attributed = true
 		l.byTask[id] = append(l.byTask[id], pr)
 	}
-	if !attributed && !isDependencyBot(listing.Author.Login) {
+	if !attributed && !task.DependencyBot(listing.Author.Login) {
 		l.orphans = append(l.orphans, pr)
 	}
-}
-
-// dependencyBots are the authors whose pull requests carry no trailer and are
-// not reported for it.
-//
-// The list is task.CheckProposal's, which is the normative one -- two logins
-// and not a pattern over [bot], because the exemption is the one hole in the
-// trailer rule and widening it to every bot would make any app installed on
-// the repository able to merge unrecorded work. This copy exists because that
-// one is unexported, and it must not drift from it.
-var dependencyBots = []string{"dependabot[bot]", "dependabot-preview[bot]"}
-
-// isDependencyBot reports whether an author cannot write a trailer.
-func isDependencyBot(login string) bool {
-	name := botName(login)
-	return slices.ContainsFunc(dependencyBots, func(bot string) bool {
-		return botName(bot) == name
-	})
-}
-
-// botName reduces a forge login to the account's name.
-//
-// gh spells a bot's login app/<name> in some of its output and <name>[bot] in
-// the rest, and one account must not read as two. Tolerating both spellings of
-// a name is not the same as widening the list of names, which is the thing
-// that must not grow without a reviewed commit.
-func botName(login string) string {
-	login = strings.ToLower(strings.TrimSpace(login))
-	return strings.TrimSuffix(strings.TrimPrefix(login, "app/"), "[bot]")
 }

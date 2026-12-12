@@ -81,8 +81,10 @@ type plan struct {
 	registered []task.Event
 	closed     []task.Event
 
-	// shipments is the reviewed table, which reaches the log through sync.
+	// shipments is the reviewed table, which reaches the log through sync, and
+	// table is where it was read from: every shipment's reason names it.
 	shipments []task.ShipmentRow
+	table     string
 
 	findings []task.Finding
 }
@@ -143,6 +145,7 @@ func migration(v *viper.Viper) (plan, error) {
 			return plan{}, parseErr
 		}
 		p.shipments = rows
+		p.table = src
 	}
 	p.registered = registrations(defs, closed)
 	return p, nil
@@ -241,7 +244,7 @@ func (p plan) recover(l *task.Log) ([]task.Event, error) {
 	if len(p.shipments) == 0 {
 		return nil, nil
 	}
-	prs, err := tableLookup(p.shipments)
+	prs, err := tableLookup(p.table, p.shipments)
 	if err != nil {
 		return nil, err
 	}
@@ -267,9 +270,13 @@ type table struct{ byTask map[string][]task.PR }
 // shipped this task which somebody checked -- reviewed and committed, with the
 // merge commit and the branch on the row so the reviewer had something of
 // their own to check it against. Writing it as the trailer is how that reaches
-// the test that asks for it. Nothing of it is stored: the event's reason
-// carries the pull request and the merge commit, and never this.
-func tableLookup(rows []task.ShipmentRow) (table, error) {
+// the test that asks for it.
+//
+// The body itself is never stored, and the shipment does not pass as a
+// trailer's: PR.Attribution names the table on every row, so the event's
+// reason says where the attribution came from and a reader of the log can
+// tell a row-sourced shipment from a body-sourced one (owner, 2026-12-11).
+func tableLookup(src string, rows []task.ShipmentRow) (table, error) {
 	byTask := make(map[string][]task.PR, len(rows))
 	for _, row := range rows {
 		pr, err := task.ParsePR(row.PR)
@@ -278,6 +285,7 @@ func tableLookup(rows []task.ShipmentRow) (table, error) {
 		}
 		pr.MergeCommit = row.Commit
 		pr.Body = trailerFor(row.Task)
+		pr.Attribution = "the migration's reviewed shipment table, " + src
 		byTask[row.Task] = append(byTask[row.Task], pr)
 	}
 	return table{byTask: byTask}, nil

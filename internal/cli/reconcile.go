@@ -71,6 +71,11 @@ invent; it is what reconcile reports as unattributed.`,
 			if len(appended) == 0 {
 				fmt.Fprintf(out, "nothing new has merged since %s\n", since)
 			}
+			// What it skipped, beside what it wrote. A pull request whose body
+			// moved after its merge is skipped and not refused -- one nobody
+			// can attribute is no reason to leave the others unrecorded -- so
+			// this is the only place the skip is visible, and reconcile is
+			// what reports it as a finding that stands.
 			reportEdited(out, prs)
 			return nil
 		},
