@@ -378,14 +378,20 @@ var _ = Describe("the verbs that read the forge", func() {
 			Entry("the account that preceded it", "dependabot-preview[bot]"),
 		)
 
-		It("refuses a bot nobody exempted, however much it looks like one", func() {
-			// The exemption is the one hole in the trailer rule, so it is two
-			// named accounts and not a pattern over [bot]: any app installed
-			// on the repository would otherwise merge unrecorded work.
-			got := invoke(args("check",
-				"--author", "renovate[bot]", "--body", body("bump a module\n"))...)
-			Expect(got.code).To(Equal(1), "error: %v", got.err)
-		})
+		// The exemption is the one hole in the trailer rule, so it is two
+		// named App logins: not a pattern over [bot], which any app installed
+		// on the repository would merge unrecorded work behind, and not a
+		// bare name, which whoever registers it would.
+		DescribeTable("refuses an author the list does not name, however much it looks like one",
+			func(author string) {
+				got := invoke(args("check", "--author", author, "--body", body("bump a module\n"))...)
+				Expect(got.code).To(Equal(1), "error: %v", got.err)
+			},
+			Entry("another app", "renovate[bot]"),
+			Entry("a human account named for the bot", "dependabot"),
+			Entry("the same in another case", "Dependabot"),
+			Entry("a login that merely ends in the bot's", "notdependabot[bot]"),
+		)
 
 		// The findings are task.CheckProposal's and are printed; the error is
 		// the exit code's carrier, so each entry asserts the finding a reader

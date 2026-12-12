@@ -298,8 +298,14 @@ func trailerFor(id string) string {
 
 func (t table) MergedFor(id string) ([]task.PR, error) { return t.byTask[id], nil }
 
-// MergedWithoutTask is empty: the table says what shipped and nothing about
-// the pull requests nobody attributed, which is the forge's answer to give.
+// MergedWithoutTask is empty, and that is "the table does not answer this"
+// rather than "there are none" -- a difference this type cannot express,
+// because task.PRLookup has one arm here and not two.
+//
+// So this lookup goes to task.Sync and must never go to task.Reconcile, which
+// would read the silence as a window holding no unattributed merge and report
+// nothing wrong. The forge lookup is what answers that question; recover is
+// the only caller here, and it calls Sync.
 func (t table) MergedWithoutTask() ([]task.PR, error) { return nil, nil }
 
 // report prints the migration, in the tense the caller is in.

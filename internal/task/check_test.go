@@ -203,6 +203,38 @@ var _ = Describe("the pull-request check", func() {
 		Expect(chkKinds(checkProposal("", "renovate[bot]", chkClaimed()))).
 			To(Equal([]task.FindingKind{task.FindingUnnamed}))
 	})
+
+	// The exemption matches a string the author of a pull request can
+	// influence, so what it matches has to be one only an App can hold.
+	// <name> and <name>[bot] are two accounts and only the second can be an
+	// App: an earlier version of this compared the names with the suffix
+	// stripped from BOTH sides, which handed the exemption to whoever
+	// registered the bare name.
+	DescribeTable("exempts an App's login and nothing merely shaped like one",
+		func(author string, exempt bool) {
+			Expect(task.DependencyBot(author)).To(Equal(exempt), "author %q", author)
+		},
+		Entry("the App's login", "dependabot[bot]", true),
+		Entry("the account that preceded it", "dependabot-preview[bot]", true),
+		Entry("gh's other spelling of the same App", "app/dependabot", true),
+		Entry("that spelling in another case", "App/Dependabot", true),
+		Entry("the login with whitespace around it", " dependabot[bot] ", true),
+		Entry("a human account named for the bot", "dependabot", false),
+		Entry("the same in another case", "Dependabot", false),
+		Entry("a human account named for the older bot", "dependabot-preview", false),
+		Entry("a login that merely ends in the bot's", "notdependabot[bot]", false),
+		Entry("a login that merely begins with it", "dependabot-helper[bot]", false),
+		Entry("the suffix on its own", "[bot]", false),
+		Entry("nobody at all", "", false),
+	)
+
+	It("asks a human account named for the bot for a trailer like anybody else", func() {
+		// The whole of why the above matters: this body carries no trailer,
+		// and the login comparison is all that stands between it and the
+		// exemption.
+		Expect(chkKinds(checkProposal("Bumps something.", "dependabot", chkClaimed()))).
+			To(Equal([]task.FindingKind{task.FindingUnnamed}))
+	})
 })
 
 // chkLoad is one ref's definitions and the findings its load and graph
