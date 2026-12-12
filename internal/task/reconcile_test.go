@@ -25,7 +25,9 @@ const (
 )
 
 // recPR is a merged pull request of the tracked repository, merged after the
-// specs' adoption boundary.
+// specs' adoption boundary, carrying no body and the answer a lookup has to
+// give instead: nobody has edited this body, so whatever trailer the lookup
+// read is the one the merge carried.
 func recPR(number int) task.PR {
 	return task.PR{
 		Owner:       recOwner,
@@ -33,6 +35,7 @@ func recPR(number int) task.PR {
 		Number:      number,
 		MergedAt:    recMerged,
 		MergeCommit: "65ad26e2e6c",
+		Edited:      task.Edit{Answered: true},
 	}
 }
 
@@ -510,6 +513,68 @@ var _ = Describe("Sync", func() {
 		appended, err := task.Sync(l, lk, recSince)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(appended).To(HaveLen(1))
+	})
+
+	It("refuses a pull request whose body was edited after it merged, which is how a trailer added later would mint a shipment", func() {
+		register(l, "V22")
+		edited := recPR(669)
+		edited.Edited = task.Edit{Answered: true, At: recMerged.Add(time.Hour)}
+		lk.byTask["V22"] = []task.PR{edited}
+
+		appended, err := task.Sync(l, lk, recSince)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("after it merged"))
+		Expect(appended).To(BeEmpty())
+		Expect(recShipped(l)).To(BeEmpty())
+		Expect(stateOf(l, "V22").Status).To(Equal(task.StatusDraft))
+	})
+
+	It("ships a pull request whose body was edited before it merged, which is the ordinary flow", func() {
+		register(l, "V22")
+		edited := recPR(669)
+		edited.Edited = task.Edit{Answered: true, At: recMerged.Add(-time.Hour)}
+		lk.byTask["V22"] = []task.PR{edited}
+
+		appended, err := task.Sync(l, lk, recSince)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(appended).To(HaveLen(1))
+	})
+
+	It("refuses a lookup that carries neither the body at merge nor when the body was last edited", func() {
+		register(l, "V22")
+		unanswered := recPR(669)
+		unanswered.Edited = task.Edit{}
+		lk.byTask["V22"] = []task.PR{unanswered}
+
+		appended, err := task.Sync(l, lk, recSince)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("jhoblitt/rgw-go#669"))
+		Expect(appended).To(BeEmpty())
+		Expect(recShipped(l)).To(BeEmpty())
+	})
+
+	It("ships a pull request edited after the merge whose body at merge names the task, which is the stronger proof", func() {
+		register(l, "V22")
+		carried := recPR(669)
+		carried.Body = "the work\n\nTask: V22\n"
+		carried.Edited = task.Edit{Answered: true, At: recMerged.Add(time.Hour)}
+		lk.byTask["V22"] = []task.PR{carried}
+
+		appended, err := task.Sync(l, lk, recSince)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(appended).To(HaveLen(1))
+	})
+
+	It("refuses an edit it cannot place against a merge it cannot date", func() {
+		register(l, "V22")
+		undated := recPR(669)
+		undated.MergedAt = time.Time{}
+		undated.Edited = task.Edit{Answered: true, At: recMerged}
+		lk.byTask["V22"] = []task.PR{undated}
+
+		appended, err := task.Sync(l, lk, "")
+		Expect(err).To(HaveOccurred())
+		Expect(appended).To(BeEmpty())
 	})
 
 	It("asks only about the tasks the log holds, because it cannot invent the registration a shipment would need", func() {

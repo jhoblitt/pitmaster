@@ -240,6 +240,34 @@ type PR struct {
 	// field says which body it is and why Sync checks a lookup's answer
 	// against it wherever it is carried.
 	Body string
+
+	// Edited is what the lookup knows about edits to the body, and it is what
+	// stands in for Body where a lookup cannot carry one -- which is the
+	// ordinary case, because a forge's list API serves the body as it stands
+	// now. A body nobody has edited since the merge still says what it said
+	// at merge, whatever moment the lookup read it at; a body edited after
+	// the merge says nothing about what merged. A lookup that carries
+	// neither this nor Body attributes nothing (shippable).
+	Edited Edit
+}
+
+// Edit is what a lookup knows about edits to a pull request's body.
+//
+// It is a pair and not a time because "nobody has edited it" and "nobody
+// asked" must never be the same answer. A forge reports an unedited pull
+// request as a null time, so a lone time field would spell the dangerous
+// answer -- a lookup that never looked -- exactly as it spells the safe one,
+// and the dangerous one is the default every new lookup would get for free.
+type Edit struct {
+	// Answered is whether the lookup looked at all. A lookup that cannot
+	// answer leaves it false, and Sync then refuses to attribute a shipment
+	// to a pull request whose body it carries nothing of, rather than taking
+	// the index the lookup built on trust.
+	Answered bool
+
+	// At is when the body was last edited, and the zero time where the forge
+	// reports no edit at all.
+	At time.Time
 }
 
 // String renders a pull request as owner/repo#number, which is the only
@@ -303,9 +331,9 @@ func comparePR(a, b PR) int {
 // prList names pull requests for a message, once each.
 func prList(prs []PR) string {
 	names := make([]string, 0, len(prs))
-	for _, pr := range prs {
-		if !slices.Contains(names, pr.String()) {
-			names = append(names, pr.String())
+	for i := range prs {
+		if name := prs[i].String(); !slices.Contains(names, name) {
+			names = append(names, name)
 		}
 	}
 	if len(names) == 0 {
@@ -323,7 +351,10 @@ func prList(prs []PR) string {
 //
 // Both methods answer for the body as it stood AT MERGE. A lookup that
 // searched bodies as they stand now would let an edit to a merged pull request
-// mint a shipment, and Sync checks that claim wherever a PR carries its body.
+// mint a shipment, so Sync checks that claim rather than taking it: against
+// the body wherever a PR carries one, and against PR.Edited where it does not,
+// which a lookup reading a forge's list API -- where the body is the body now
+// -- has to answer. A lookup that answers with neither attributes nothing.
 type PRLookup interface {
 	// MergedFor is every merged pull request whose body at merge named the
 	// task.
@@ -516,8 +547,9 @@ func Sync(l *Log, prs PRLookup, since string) ([]Event, error) {
 		if e.Kind != Shipped {
 			continue
 		}
-		for _, pr := range prsNamedIn(e.Reason) {
-			recorded[e.Task][pr.String()] = true
+		named := prsNamedIn(e.Reason)
+		for i := range named {
+			recorded[e.Task][named[i].String()] = true
 		}
 	}
 
@@ -528,7 +560,8 @@ func Sync(l *Log, prs PRLookup, since string) ([]Event, error) {
 			return appended, fmt.Errorf("reading the merged pull requests of %s: %w", id, lookupErr)
 		}
 		slices.SortFunc(merged, comparePR)
-		for _, pr := range merged {
+		for i := range merged {
+			pr := merged[i]
 			if recorded[id][pr.String()] {
 				continue
 			}
@@ -578,11 +611,12 @@ func shippable(pr PR, id string, boundary time.Time) (bool, error) {
 			return false, nil
 		}
 	}
-	// A lookup that carries no body is taken at its word: reading the body as
-	// it stands now is exactly what the contract forbids, and this package
-	// cannot read the forge at all.
+	// A lookup that carries no body has to answer for the body another way:
+	// this package cannot read the forge at all, and taking the lookup's word
+	// is what let an index built from the body as it stands now mint a
+	// shipment (unedited).
 	if pr.Body == "" {
-		return true, nil
+		return unedited(pr)
 	}
 	named, _, err := ParseTrailer(pr.Body)
 	if err != nil {
@@ -593,6 +627,43 @@ func shippable(pr PR, id string, boundary time.Time) (bool, error) {
 			pr, id, trailerNames(named))
 	}
 	return true, nil
+}
+
+// unedited answers for a lookup that carries no body at merge, which is the
+// ordinary case: a forge's list API serves the body as it stands now, so an
+// honest implementation reading one has nothing to put in PR.Body.
+//
+// What it must carry instead is when that body was last edited, and the reason
+// is the whole of the contract. A trailer added to a pull request AFTER it
+// merged would otherwise mint a shipment for work nobody attributed, and a
+// shipment is not a cosmetic lie: it releases every dependent whose
+// declaration names ReleaseMerged (graph.go, released), so it opens other
+// tasks' claim gates. An edit made BEFORE the merge is the ordinary flow -- it
+// is what the pull-request check's edited trigger exists for -- and says
+// nothing against the shipment.
+//
+// A lookup that answers neither question is an error and not a shipment. The
+// rule is the one already above it for a lookup that cannot date a merge while
+// a boundary stands: where the answer decides whether a shipment may be
+// written, not knowing it is reported rather than resolved in the shipment's
+// favor. Nothing here un-ships: a shipment already in the log stays whatever
+// a later edit does, and this decides only what is written in the first place.
+func unedited(pr PR) (bool, error) {
+	switch {
+	case !pr.Edited.Answered:
+		return false, fmt.Errorf("the lookup carries neither the body %s had at merge nor when that body was last edited, and one of the two is what tells a trailer written before the merge from one added after it", pr)
+	case pr.Edited.At.IsZero():
+		// Never edited, so the body the lookup read is the body that merged.
+		return true, nil
+	case pr.MergedAt.IsZero():
+		return false, fmt.Errorf("the lookup dates an edit to the body of %s at %s and does not say when it merged, so nothing here can tell an edit made before the merge from one made after it",
+			pr, pr.Edited.At.Format(time.RFC3339))
+	case pr.Edited.At.After(pr.MergedAt):
+		return false, fmt.Errorf("the body of %s was edited at %s, after it merged at %s: a trailer added to a merged pull request does not mint a shipment",
+			pr, pr.Edited.At.Format(time.RFC3339), pr.MergedAt.Format(time.RFC3339))
+	default:
+		return true, nil
+	}
 }
 
 // trailerNames says what a body named, for the message above.
@@ -797,7 +868,8 @@ func Reconcile(r Records, prs PRLookup) ([]Finding, error) {
 	}
 	slices.SortFunc(unattributed, comparePR)
 	findings := make([]Finding, 0, len(unattributed))
-	for _, pr := range unattributed {
+	for i := range unattributed {
+		pr := &unattributed[i]
 		findings = append(findings, report(FindingUnattributed, "", pr.String(), fmt.Sprintf(
 			"%s merged naming no task this board holds, so whatever it shipped is work the records do not account for", pr)))
 	}
