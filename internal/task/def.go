@@ -106,7 +106,8 @@ const (
 	FindingDuplicate FindingKind = "duplicate"
 )
 
-// Finding is one thing a load could not decide for itself.
+// Finding is one thing a load could not decide for itself, or one thing a
+// reconciliation found the records and the world disagreeing about.
 type Finding struct {
 	Kind FindingKind
 
@@ -114,10 +115,18 @@ type Finding struct {
 	Task string
 
 	// Loc is where to look: a path from the repository root, and a line
-	// number where the finding has one.
+	// number where the finding has one. It is the pull request where the
+	// finding is about one, and empty where the finding lies between records
+	// rather than on any line (graph.go, cycleFinding).
 	Loc string
 
 	Msg string
+
+	// Severity is how much the finding matters, where its producer said. The
+	// zero value means it did not: read it through Level, which answers from
+	// the kind, and see reconcile.go, Severity, for what the levels mean and
+	// which of them makes a reconciliation exit non-zero.
+	Severity Severity
 }
 
 // String renders a finding as one line, for a report and for the golden file.
