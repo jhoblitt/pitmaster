@@ -51,7 +51,14 @@ type session struct {
 
 // load reads the tracked repository at --ref.
 func load(v *viper.Viper) (session, error) {
-	repo, ref := v.GetString("repo"), v.GetString("ref")
+	return loadAt(v, v.GetString("ref"))
+}
+
+// loadAt reads the tracked repository at one ref, which is --ref for every
+// verb but the dependency-line lint: that one compares a pull request's head
+// against its merge base, so it reads two.
+func loadAt(v *viper.Viper, ref string) (session, error) {
+	repo := v.GetString("repo")
 	cfg, err := task.LoadConfig(repo, ref)
 	if err != nil {
 		return session{}, err
@@ -69,6 +76,13 @@ func load(v *viper.Viper) (session, error) {
 		return session{}, err
 	}
 	return session{repo: repo, ref: ref, cfg: cfg, defs: defs, findings: findings, graph: graph}, nil
+}
+
+// plans is the session as the dependency-line lint reads one: the definitions
+// and the findings of the load AND the graph build, which is what a cycle
+// closed by an added line is among (check.go, Load.Findings).
+func (s session) plans() task.Load {
+	return task.Load{Defs: s.defs, Findings: s.findings}
 }
 
 // ids are the task ids the board declares, in order.
@@ -200,7 +214,12 @@ func boundary(v *viper.Viper, events []task.Event) (string, error) {
 // The ids the board declares go in because a pull request naming an id no
 // definition declares is one this board cannot attribute, and the lookup is
 // what answers for that (forge.MergedWithoutTask).
-func lookup(ctx context.Context, v *viper.Viper, s session, since string) (task.PRLookup, error) {
+//
+// The concrete type comes back rather than the interface: the lookup answers
+// one question task.PRLookup does not ask -- which merged pull requests it
+// refused to read a trailer from, their bodies having been edited after they
+// merged -- and reportEdited is what makes that refusal visible.
+func lookup(ctx context.Context, v *viper.Viper, s session, since string) (*forge.Lookup, error) {
 	repos := v.GetStringSlice("forge")
 	if len(repos) == 0 {
 		return nil, usagef("--forge names a repository to ask about, as owner/repo, and may be given more than once: work lands in more than one, and numbers collide across them")
@@ -220,6 +239,31 @@ func lookup(ctx context.Context, v *viper.Viper, s session, since string) (task.
 		return nil, usageError{err: err}
 	}
 	return l, nil
+}
+
+// reportEdited names the merged pull requests whose bodies were edited after
+// they merged.
+//
+// It is the signal beside the rule. task.Sync is what refuses the shipment one
+// of these would mint, and it refuses one at a time: the first it meets ends
+// the run. This says how many there are and which, so that whoever is about to
+// fix them knows the size of what they are fixing.
+func reportEdited(w io.Writer, prs *forge.Lookup) {
+	edited, err := prs.EditedAfterMerge()
+	if err != nil {
+		// The fetch failed, which is already the caller's error to report.
+		return
+	}
+	if len(edited) == 0 {
+		return
+	}
+	fmt.Fprintf(w, "\n%d merged pull requests have bodies edited after they merged,"+
+		" so what each body claims now is not evidence of what it claimed then,"+
+		" and no shipment is written from one of them:\n", len(edited))
+	for i := range edited {
+		fmt.Fprintf(w, "  %s  merged %s, edited %s\n", edited[i],
+			edited[i].MergedAt.UTC().Format(time.RFC3339), edited[i].Edited.At.UTC().Format(time.RFC3339))
+	}
 }
 
 // addForgeFlags gives a verb that asks the forge the two flags it needs.

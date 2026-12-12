@@ -253,10 +253,22 @@ type table struct{ byTask map[string][]task.PR }
 
 // tableLookup indexes the reviewed table by task.
 //
-// Neither a merge time nor a body is carried. The rows predate the trailer, so
-// there is no body that named the task, and task.Sync takes a lookup that
-// carries none at its word rather than re-deriving an attribution from a body
-// read later (reconcile.go, shippable).
+// No merge time is carried, which is why the migration's sync runs with no
+// boundary: every row of this table merged before adoption, and that is the
+// whole reason the table exists.
+//
+// The body is the row, written as the trailer the row asserts. task.Sync tests
+// a lookup's attribution against the body at merge where it carries one and
+// against PR.Edited where it does not (reconcile.go, shippable), and this
+// lookup can honestly answer neither question about the forge: the rows
+// predate the trailer, so no body of these pull requests ever named a task,
+// and nothing here has asked the forge anything. What it has instead is the
+// one thing those two arms stand in for -- a statement that this pull request
+// shipped this task which somebody checked -- reviewed and committed, with the
+// merge commit and the branch on the row so the reviewer had something of
+// their own to check it against. Writing it as the trailer is how that reaches
+// the test that asks for it. Nothing of it is stored: the event's reason
+// carries the pull request and the merge commit, and never this.
 func tableLookup(rows []task.ShipmentRow) (table, error) {
 	byTask := make(map[string][]task.PR, len(rows))
 	for _, row := range rows {
@@ -265,9 +277,15 @@ func tableLookup(rows []task.ShipmentRow) (table, error) {
 			return table{}, fmt.Errorf("the shipment table's row for %s: %w", row.Task, err)
 		}
 		pr.MergeCommit = row.Commit
+		pr.Body = trailerFor(row.Task)
 		byTask[row.Task] = append(byTask[row.Task], pr)
 	}
 	return table{byTask: byTask}, nil
+}
+
+// trailerFor writes one reviewed row as the body it stands in for.
+func trailerFor(id string) string {
+	return fmt.Sprintf("Task: %s\n\nThis body is the migration's reviewed shipment table, not a body this pull request ever carried.\n", id)
 }
 
 func (t table) MergedFor(id string) ([]task.PR, error) { return t.byTask[id], nil }

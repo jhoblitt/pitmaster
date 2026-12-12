@@ -25,29 +25,39 @@ func stubGH(body string) {
 	GinkgoT().Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
-// mergedPR is one pull request as gh reports it.
-func mergedPR(number int, mergedAt, body string) string {
-	type author struct {
-		Login string `json:"login"`
-		IsBot bool   `json:"is_bot"`
+// mergedPR is the forge's answer about one merged pull request, in the shape
+// the GraphQL query returns.
+//
+// lastEditedAt is null where a spec passes none, which is how the forge
+// reports a body nobody has edited -- and NOT absent, which is how a lookup
+// that never asked reads. task.Sync fails closed on the second, so which of
+// the two this sends decides whether anything ships at all.
+func mergedPR(number int, mergedAt, lastEditedAt, body string) string {
+	listing := map[string]any{
+		"number":       number,
+		"body":         body,
+		"mergedAt":     mergedAt,
+		"lastEditedAt": nil,
+		"mergeCommit":  map[string]string{"oid": strings.Repeat("b", 40)},
+		"author":       map[string]any{"login": "jhoblitt"},
 	}
-	listing := struct {
-		Number      int               `json:"number"`
-		Body        string            `json:"body"`
-		MergedAt    string            `json:"mergedAt"`
-		MergeCommit map[string]string `json:"mergeCommit"`
-		Author      author            `json:"author"`
-	}{
-		Number:      number,
-		Body:        body,
-		MergedAt:    mergedAt,
-		MergeCommit: map[string]string{"oid": strings.Repeat("b", 40)},
-		Author:      author{Login: "jhoblitt"},
+	if lastEditedAt != "" {
+		listing["lastEditedAt"] = lastEditedAt
 	}
-	data, err := json.Marshal([]any{listing})
+	data, err := json.Marshal(map[string]any{
+		"data": map[string]any{
+			"search": map[string]any{
+				"pageInfo": map[string]any{"hasNextPage": false, "endCursor": ""},
+				"nodes":    []any{listing},
+			},
+		},
+	})
 	Expect(err).NotTo(HaveOccurred())
 	return string(data)
 }
+
+// noMerges is the forge answering that the window holds nothing.
+const noMerges = `{"data":{"search":{"pageInfo":{"hasNextPage":false,"endCursor":""},"nodes":[]}}}`
 
 var _ = Describe("the verbs that read the forge", func() {
 	var (
@@ -73,7 +83,7 @@ var _ = Describe("the verbs that read the forge", func() {
 
 	Describe("sync", func() {
 		It("records what the forge says merged, and is what makes a task shipped", func() {
-			stubGH(mergedPR(42, "2026-12-05T10:00:00Z", "a change\n\nTask: S1\n"))
+			stubGH(mergedPR(42, "2026-12-05T10:00:00Z", "", "a change\n\nTask: S1\n"))
 			Expect(invoke(args("register", "S1", "a title")...).code).To(Equal(0))
 
 			got := invoke(append(forgeArgs(), "sync")...)
@@ -87,7 +97,7 @@ var _ = Describe("the verbs that read the forge", func() {
 		})
 
 		It("is idempotent, so a timer and a merge notification can both run it", func() {
-			stubGH(mergedPR(42, "2026-12-05T10:00:00Z", "a change\n\nTask: S1\n"))
+			stubGH(mergedPR(42, "2026-12-05T10:00:00Z", "", "a change\n\nTask: S1\n"))
 			Expect(invoke(args("register", "S1", "a title")...).code).To(Equal(0))
 			Expect(invoke(append(forgeArgs(), "sync")...).code).To(Equal(0))
 
@@ -111,11 +121,92 @@ var _ = Describe("the verbs that read the forge", func() {
 			Expect(got.code).To(Equal(2), "error: %v", got.err)
 			Expect(got.err.Error()).To(ContainSubstring("--forge"))
 		})
+
+		// The two layers composing is the point: this lookup answers the edit
+		// pair, and task.Sync is what refuses on it.
+		It("records no shipment for a body that gained its trailer after the merge", func() {
+			// The pull request merged naming nothing, and somebody added
+			// Task: S1 to it afterwards. A shipment releases every dependent
+			// whose declaration names the merged release, so attributing this
+			// would not merely mint a shipment: it would unblock other tasks'
+			// claim gates.
+			stubGH(mergedPR(42, "2026-12-05T10:00:00Z", "2026-12-06T09:00:00Z",
+				"a change\n\nTask: S1\n"))
+			Expect(invoke(args("register", "S1", "a title")...).code).To(Equal(0))
+
+			got := invoke(append(forgeArgs(), "sync")...)
+			// Sync refuses, naming both times, and refusing is loud: a
+			// shipment nobody attributed is not something to skip quietly.
+			Expect(got.err).To(MatchError(ContainSubstring("after it merged")))
+			Expect(got.code).NotTo(Equal(0))
+
+			board := invoke(args("status", "--format", "json")...)
+			var parsed task.Board
+			Expect(json.Unmarshal([]byte(board.stdout), &parsed)).To(Succeed())
+			Expect(parsed.Totals.Shipped).To(Equal(0))
+		})
+
+		It("refuses rather than shipping where the forge answered nothing about edits", func() {
+			// The field absent, not null: a lookup that never asked. It must
+			// not read as "this body has never been edited", which ships.
+			stubGH(`{"data":{"search":{"pageInfo":{"hasNextPage":false,"endCursor":""},"nodes":[` +
+				`{"number":43,"body":"a change\n\nTask: S1\n","mergedAt":"2026-12-05T10:00:00Z",` +
+				`"mergeCommit":{"oid":"cccccccccccccccccccccccccccccccccccccccc"},` +
+				`"author":{"login":"jhoblitt"}}]}}}`)
+			Expect(invoke(args("register", "S1", "a title")...).code).To(Equal(0))
+
+			got := invoke(append(forgeArgs(), "sync")...)
+			Expect(got.err).To(MatchError(ContainSubstring("neither the body")))
+			Expect(got.code).NotTo(Equal(0))
+
+			board := invoke(args("status", "--format", "json")...)
+			var parsed task.Board
+			Expect(json.Unmarshal([]byte(board.stdout), &parsed)).To(Succeed())
+			Expect(parsed.Totals.Shipped).To(Equal(0))
+		})
+
+		It("records a shipment for a body edited before its merge, which is the ordinary flow", func() {
+			stubGH(mergedPR(42, "2026-12-05T10:00:00Z", "2026-12-05T09:00:00Z",
+				"a change\n\nTask: S1\n"))
+			Expect(invoke(args("register", "S1", "a title")...).code).To(Equal(0))
+
+			got := invoke(append(forgeArgs(), "sync")...)
+			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
+			Expect(got.stdout).To(ContainSubstring("jhoblitt/rgw-go#42"))
+			Expect(got.stdout).NotTo(ContainSubstring("edited after they merged"))
+
+			board := invoke(args("status", "--format", "json")...)
+			var parsed task.Board
+			Expect(json.Unmarshal([]byte(board.stdout), &parsed)).To(Succeed())
+			Expect(parsed.Totals.Shipped).To(Equal(1))
+		})
+
+		It("does not un-ship a shipment it already recorded", func() {
+			stubGH(mergedPR(42, "2026-12-05T10:00:00Z", "", "a change\n\nTask: S1\n"))
+			Expect(invoke(args("register", "S1", "a title")...).code).To(Equal(0))
+			Expect(invoke(append(forgeArgs(), "sync")...).code).To(Equal(0))
+
+			// Now the body is edited. The log is append-only and this control
+			// decides only what is written in the first place, so the
+			// shipment stays: the pull request its event already names is one
+			// this sync does not look up again.
+			stubGH(mergedPR(42, "2026-12-05T10:00:00Z", "2026-12-07T09:00:00Z",
+				"a change\n\nTask: S1\n"))
+			again := invoke(append(forgeArgs(), "sync")...)
+			Expect(again.err).NotTo(HaveOccurred(), "stderr: %s", again.stderr)
+			Expect(again.stdout).To(ContainSubstring("edited after they merged"),
+				"and the edit is still reported")
+
+			board := invoke(args("status", "--format", "json")...)
+			var parsed task.Board
+			Expect(json.Unmarshal([]byte(board.stdout), &parsed)).To(Succeed())
+			Expect(parsed.Totals.Shipped).To(Equal(1))
+		})
 	})
 
 	Describe("reconcile", func() {
 		It("exits 0 where the records and the repository agree", func() {
-			stubGH("[]")
+			stubGH(noMerges)
 			Expect(invoke(args("register", "S1", "a title")...).code).To(Equal(0))
 
 			got := invoke(append(forgeArgs(), "reconcile")...)
@@ -125,7 +216,7 @@ var _ = Describe("the verbs that read the forge", func() {
 		})
 
 		It("exits 1 on a finding at error severity, naming it", func() {
-			stubGH(mergedPR(77, "2026-12-05T10:00:00Z", "a change naming no task\n"))
+			stubGH(mergedPR(77, "2026-12-05T10:00:00Z", "", "a change naming no task\n"))
 			Expect(invoke(args("register", "S1", "a title")...).code).To(Equal(0))
 
 			got := invoke(append(forgeArgs(), "reconcile")...)
@@ -135,7 +226,7 @@ var _ = Describe("the verbs that read the forge", func() {
 		})
 
 		It("exits 1 where it had nothing to check at all", func() {
-			stubGH("[]")
+			stubGH(noMerges)
 			// A config whose plans match no file: a reconciliation over an
 			// empty board would otherwise report nothing wrong, which reads
 			// as success.
@@ -158,12 +249,27 @@ var _ = Describe("the verbs that read the forge", func() {
 		})
 
 		It("writes no event", func() {
-			stubGH("[]")
+			stubGH(noMerges)
 			Expect(invoke(args("register", "S1", "a title")...).code).To(Equal(0))
 			before := git(repo, "rev-parse", task.BranchRef(task.DefaultBranch))
 
 			Expect(invoke(append(forgeArgs(), "reconcile")...).code).To(Equal(0))
 			Expect(git(repo, "rev-parse", task.BranchRef(task.DefaultBranch))).To(Equal(before))
+		})
+
+		It("names a body edited after its merge, which is the signal beside sync's rule", func() {
+			stubGH(mergedPR(88, "2026-12-05T10:00:00Z", "2026-12-06T09:00:00Z",
+				"a change\n\nTask: S1\n"))
+			Expect(invoke(args("register", "S1", "a title")...).code).To(Equal(0))
+
+			got := invoke(append(forgeArgs(), "reconcile")...)
+			// The board and the repository do not disagree -- nothing was
+			// shipped on the strength of that body, because sync refuses to --
+			// so this exits 0 and says what it saw.
+			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
+			Expect(got.stdout).To(ContainSubstring("edited after they merged"))
+			Expect(got.stdout).To(ContainSubstring("jhoblitt/rgw-go#88"))
+			Expect(got.stdout).To(ContainSubstring("merged 2026-12-05T10:00:00Z, edited 2026-12-06T09:00:00Z"))
 		})
 	})
 
@@ -194,40 +300,120 @@ var _ = Describe("the verbs that read the forge", func() {
 			Expect(got.code).To(Equal(0))
 		})
 
-		It("passes a Dependabot pull request, which cannot write a trailer", func() {
+		It("passes a dependency bot's pull request, which cannot write a trailer", func() {
+			// The login list is task.CheckProposal's, which is the normative
+			// one: two accounts, not a pattern over [bot].
 			got := invoke(args("check",
-				"--author", "app/dependabot", "--body", body("bump a module\n"))...)
+				"--author", "dependabot[bot]", "--body", body("bump a module\n"))...)
 			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
 			Expect(got.code).To(Equal(0))
 		})
 
+		// The findings are task.CheckProposal's and are printed; the error is
+		// the exit code's carrier, so each entry asserts the finding a reader
+		// sees as well as the 1 a script reads.
 		DescribeTable("refuses with 1, which is an answer and not a crash",
 			func(text, expect string) {
 				got := invoke(args("check", "--body", body(text))...)
 				Expect(got.code).To(Equal(1), "error: %v", got.err)
-				Expect(got.err.Error()).To(ContainSubstring(expect))
+				Expect(got.stdout).To(ContainSubstring(expect))
 			},
 			Entry("a body naming no task at all",
 				"a change with no trailer\n", "names no task"),
 			Entry("a bare none, which is the one-call fix for any red check",
 				"a change\n\nTask: none\n", "category"),
-			Entry("a body naming an id no definition declares",
-				"a change\n\nTask: V99\n", "no definition"),
+			Entry("a body naming an id nothing declares and nobody registered",
+				"a change\n\nTask: V99\n", "is on this board"),
 			Entry("a body naming a task nobody has started",
-				"a change\n\nTask: S2\n", "nobody has started"),
+				"a change\n\nTask: S2\n", "no claim on it is live"),
 			Entry("a body that both names a task and says none",
 				"a change\n\nTask: S1, none (plan)\n", "both"),
 		)
 
+		// The hole the hand-rolled judgment left: "has a Claimed event" is
+		// satisfied by naming any started task, which makes starting a
+		// blocked one free. task.CheckProposal tests the blockers.
+		It("refuses a pull request against a task claimed while a prerequisite is open", func() {
+			Expect(invoke(args("claim", "S1")...).code).To(Equal(0))
+			// Two overrides, because the gate raises two: S2 waits on S1 and
+			// carries no criteria. Each force names one refusal, which is
+			// what makes an override as narrow as the reason for it.
+			for _, refusal := range []string{"claim:blocked:S1", "claim:criteria"} {
+				Expect(invoke(args("force", "claim", "S2",
+					"--reason", "to reach the blocked state this check has to refuse",
+					"--overrides", refusal)...).code).To(Equal(0), refusal)
+			}
+			Expect(invoke(args("claim", "S2")...).code).To(Equal(0))
+
+			got := invoke(args("check", "--body", body("a change\n\nTask: S2\n"))...)
+			Expect(got.code).To(Equal(1), "error: %v", got.err)
+			Expect(got.stdout).To(ContainSubstring("waits on S1"))
+		})
+
 		It("accepts a task the migration adopted, which has no claim to show", func() {
 			// Shipped and done satisfy the claim test as well as a live claim
 			// does, or honesty fails the check where Task: none passes it.
-			stubGH(mergedPR(42, "2026-12-05T10:00:00Z", "a change\n\nTask: S1\n"))
+			stubGH(mergedPR(42, "2026-12-05T10:00:00Z", "", "a change\n\nTask: S1\n"))
 			Expect(invoke(append(forgeArgs(), "sync")...).code).To(Equal(0))
 
 			got := invoke(args("check", "--body", body("a follow-up\n\nTask: S1\n"))...)
 			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
 			Expect(got.code).To(Equal(0))
+		})
+
+		// The dependency-line lint. Nothing reached task.CheckPlans before
+		// --base: without it the one-time cleanup of the declarations decays
+		// at about the rate it was cleaned.
+		Describe("--base, the dependency-line lint", func() {
+			// introduce adds a task whose declaration names an id nothing
+			// declares, in a commit of its own, so that main is the head and
+			// main~1 the merge base.
+			introduce := func() {
+				writeFixture(repo, "plans/S-storage.md", fixturePlan+`
+### Task S3: a prerequisite nothing declares
+
+- **Depends on:** V99.
+`)
+				git(repo, "add", "-A")
+				git(repo, "commit", "-q", "-m", "a declaration nobody can resolve")
+			}
+
+			It("refuses a declaration the head introduces", func() {
+				Expect(invoke(args("claim", "S1")...).code).To(Equal(0))
+				introduce()
+
+				got := invoke(args("check", "--base", "main~1",
+					"--body", body("a plan change\n\nTask: S1\n"))...)
+				Expect(got.code).To(Equal(1), "error: %v", got.err)
+				Expect(got.stdout).To(ContainSubstring("unknown"))
+				Expect(got.stdout).To(ContainSubstring("V99"))
+				// At error severity, whatever the kind carries elsewhere: over
+				// a whole repository it is a worklist, and here it is one line
+				// in one pull request with its author looking at it.
+				Expect(got.stdout).To(ContainSubstring("error"))
+			})
+
+			It("passes the same head where no base is named, since the lint is the comparison", func() {
+				Expect(invoke(args("claim", "S1")...).code).To(Equal(0))
+				introduce()
+
+				got := invoke(args("check", "--body", body("a plan change\n\nTask: S1\n"))...)
+				Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
+				Expect(got.code).To(Equal(0))
+			})
+
+			It("passes a declaration that was already there", func() {
+				Expect(invoke(args("claim", "S1")...).code).To(Equal(0))
+				introduce()
+				// A second commit that touches nothing: the head's findings
+				// are the base's, so the pull request introduces none.
+				git(repo, "commit", "-q", "--allow-empty", "-m", "a change elsewhere")
+
+				got := invoke(args("check", "--base", "main~1",
+					"--body", body("a change\n\nTask: S1\n"))...)
+				Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
+				Expect(got.code).To(Equal(0))
+			})
 		})
 
 		It("exits 2 where it was given no body to read", func() {

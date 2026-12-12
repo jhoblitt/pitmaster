@@ -158,7 +158,7 @@ var _ = Describe("migrate", func() {
 
 		It("leaves the boundary where the later verbs find it without being told", func() {
 			Expect(invoke(args()...).code).To(Equal(0))
-			stubGH("[]")
+			stubGH(noMerges)
 
 			// No --since: the boundary is the one the migration pinned, which
 			// is the whole reason that event is written.

@@ -31,7 +31,7 @@ pitmaster show <id>                 print one task's brief, read-only
 pitmaster push                      publish the log to the remote
 pitmaster sync --forge owner/repo   record what has merged
 pitmaster reconcile --forge owner/repo
-pitmaster check --body <file|->     judge one pull request's body
+pitmaster check --body <file|-> [--base <ref>]   judge one pull request
 pitmaster migrate --plans D --hand F --ledgers D --since T [--dry-run]
 ```
 
@@ -47,6 +47,17 @@ task. `migrate` writes that boundary as the log's first event, so neither verb
 has to be told it again; with no boundary either in the log or in `--since`,
 both refuse rather than treat every merge the repository has ever had as
 unaccounted-for work.
+
+`sync` fails closed. A pull request whose body was edited **after** it merged
+mints no shipment — what the body claims now is not evidence of what it
+claimed then, and a shipment releases every dependent waiting on that task
+having merged — and neither does one the forge will not answer the question
+about. An edit before the merge is the ordinary flow and ships.
+
+`check` judges one pull request and runs no repository-wide reconciliation.
+With `--base <ref>` it also lints the dependency declarations the pull request
+introduces, comparing its head against that merge base and reporting only the
+difference.
 
 **Exit codes are contract**, because a script has to tell an answer from a
 mistake:

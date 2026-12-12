@@ -5,15 +5,26 @@
 // read state or decide a gate (reconcile.go, PRLookup). Everything that knows
 // the forge exists is here.
 //
-// One thing it cannot do, and says so rather than pretending: PRLookup's
-// contract is that both methods answer for a pull request's body AS IT STOOD
-// AT MERGE, so that an edit to a merged pull request cannot mint a shipment.
-// GitHub does not serve a body's earlier revisions, so this lookup reads the
-// body as it stands now and therefore leaves task.PR.Body EMPTY -- which is
-// the case task.Sync documents as taking the lookup at its word. The hole is
-// real and narrow: somebody who can edit a merged pull request's body can
-// attribute it to a task afterwards. Closing it needs a record of the body at
-// merge that the forge does not keep and this tool does not yet write.
+// PRLookup's contract is that both methods answer for a pull request's body AS
+// IT STOOD AT MERGE, so that an edit to a merged pull request cannot mint a
+// shipment. GitHub serves the body as it stands now and no earlier revision of
+// it, so this lookup leaves task.PR.Body EMPTY: it has no body at merge to
+// carry, and a body read later handed on as that one is the exact claim the
+// contract forbids.
+//
+// What it carries instead is task.PR.Edited, which is what task.Sync reads in
+// Body's place. The query asks for lastEditedAt -- the one field this needs
+// and gh's pull-request JSON does not have -- and reports it as the pair
+// task.Edit is, so that "this body has never been edited" and "this lookup
+// never asked" cannot arrive as one answer. editOf is where that distinction
+// is kept, and task.Edit is where the reason for it is written.
+//
+// The refusal itself is NOT here. task.Sync is the only writer of a shipment,
+// so the rule that an edit after a merge mints none lives there, where every
+// lookup meets it rather than only this one. What this package adds is the
+// signal: EditedAfterMerge names the pull requests whose bodies moved after
+// they merged, so a reader is told which ones they were instead of meeting one
+// refusal at a time.
 package forge
 
 import (
@@ -24,7 +35,6 @@ import (
 	"fmt"
 	"os/exec"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -108,6 +118,13 @@ type Lookup struct {
 	err     error
 	byTask  map[string][]task.PR
 	orphans []task.PR
+
+	// edited is every pull request whose body was edited after it merged, and
+	// so whose trailer was never read. They are among the orphans, and they
+	// are kept apart as well so that a caller can say WHY one of them is
+	// unattributed: a reader meeting it in the unattributed list would
+	// otherwise look for a trailer that is right there in the body.
+	edited []task.PR
 }
 
 // New builds a lookup, refusing one that could not answer honestly.
@@ -168,11 +185,36 @@ func (l *Lookup) MergedFor(id string) ([]task.PR, error) {
 //
 // A Dependabot pull request is not unattributed either. It cannot write a
 // trailer at all, and 32 of them merged in the first consumer's window.
+//
+// A body edited after its merge is read like any other here. Whether its
+// trailer counts for anything is task.Sync's judgment, from task.PR.Edited,
+// and a pull request held out of this list on that ground would be a second
+// rule in a second place.
 func (l *Lookup) MergedWithoutTask() ([]task.PR, error) {
 	if err := l.fetch(); err != nil {
 		return nil, err
 	}
 	return slices.Clone(l.orphans), nil
+}
+
+// EditedAfterMerge is every merged pull request in the window whose body was
+// edited after it merged, as the forge dates both.
+//
+// It is the signal and not the rule. task.Sync is what refuses the shipment
+// such a pull request would mint, and it refuses one at a time -- the first it
+// meets stops the run. This answers the question that leaves: which of them
+// there are. It is not part of task.PRLookup because that interface asks what
+// merged, and this is about what the forge said rather than about the board.
+//
+// It names nothing a caller may act on beyond reporting it. A pull request
+// here may still be attributed, because an edit after a merge is not proof of
+// anything about the edit's content -- only proof that the body is no longer
+// the one that merged.
+func (l *Lookup) EditedAfterMerge() ([]task.PR, error) {
+	if err := l.fetch(); err != nil {
+		return nil, err
+	}
+	return slices.Clone(l.edited), nil
 }
 
 // fetch reads every repository once and indexes what came back.
@@ -185,82 +227,240 @@ func (l *Lookup) fetch() error {
 	for _, repo := range l.repos {
 		if err := l.fetchRepo(repo); err != nil {
 			l.err = err
-			l.byTask, l.orphans = nil, nil
+			l.byTask, l.orphans, l.edited = nil, nil, nil
 			return l.err
 		}
 	}
 	return nil
 }
 
-// listed is one pull request as gh reports it.
+// searchQuery is the one query this package makes.
+//
+// It is GraphQL rather than `gh pr list` for one field: lastEditedAt, which
+// gh's pull-request JSON does not carry. updatedAt, which it does carry, moves
+// on a comment, a label or a review, so a control built on it would refuse
+// nearly every pull request in the repository.
+//
+// The search connection is what takes the merged:>= qualifier; the
+// repository's own pullRequests connection cannot be filtered by merge date,
+// and ordering it by updatedAt would not bound the window either.
+const searchQuery = `query($q: String!, $cursor: String) {
+  search(query: $q, type: ISSUE, first: 100, after: $cursor) {
+    pageInfo { hasNextPage endCursor }
+    nodes {
+      ... on PullRequest {
+        number
+        body
+        mergedAt
+        lastEditedAt
+        mergeCommit { oid }
+        author { login }
+      }
+    }
+  }
+}`
+
+// listed is one pull request as the query returns it.
 type listed struct {
-	Number      int    `json:"number"`
-	Body        string `json:"body"`
-	MergedAt    string `json:"mergedAt"`
+	Number   int    `json:"number"`
+	Body     string `json:"body"`
+	MergedAt string `json:"mergedAt"`
+
+	// LastEditedAt is when the body was last edited, as the forge wrote it,
+	// and answered is whether the forge sent the field at all. The two are
+	// separate because an absent field and a null one are different answers
+	// -- see editOf, and task.Edit for why the difference is the whole point
+	// -- and nothing in encoding/json keeps them apart on its own.
+	LastEditedAt json.RawMessage `json:"lastEditedAt"`
+	answered     bool
+
 	MergeCommit struct {
 		OID string `json:"oid"`
 	} `json:"mergeCommit"`
+
+	// Author is null for a deleted account, which decodes to the zero value
+	// and is simply not Dependabot.
 	Author struct {
 		Login string `json:"login"`
-		IsBot bool   `json:"is_bot"`
 	} `json:"author"`
 }
 
-// fetchRepo reads one repository's merged pull requests in the window.
-func (l *Lookup) fetchRepo(repo string) error {
-	owner, name, _ := strings.Cut(repo, "/")
-	// The search qualifier is a date and the boundary is a time, so the
-	// search is deliberately wider than the window and the exact comparison
-	// is made below. Wider and then filtered is the safe direction: narrower
-	// would drop a pull request the window holds.
-	out, err := l.run("pr", "list",
-		"--repo", repo,
-		"--state", "merged",
-		"--limit", strconv.Itoa(Limit),
-		"--search", "merged:>="+l.since.UTC().Format(time.DateOnly),
-		"--json", "number,body,mergedAt,mergeCommit,author",
-	)
-	if err != nil {
-		return fmt.Errorf("asking the forge what merged in %s: %w", repo, err)
+// UnmarshalJSON reads one pull request, and reads the presence of
+// lastEditedAt out of the object's keys.
+//
+// It has to: encoding/json decodes a JSON null into a json.RawMessage as nil,
+// which is exactly what it leaves there for a field that was not sent at all,
+// so the typed decode alone cannot tell "the forge says this body has never
+// been edited" from "the forge did not answer". That is the one difference
+// task.Edit exists to carry, and the wrong side of it ships.
+func (l *listed) UnmarshalJSON(data []byte) error {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
 	}
-	var prs []listed
-	if err := json.Unmarshal(out, &prs); err != nil {
-		return fmt.Errorf("reading what the forge said about %s: %w", repo, err)
+	// plain has this type's fields and none of its methods, so the decode
+	// below does not call this one again.
+	type plain listed
+	var p plain
+	if err := json.Unmarshal(data, &p); err != nil {
+		return err
 	}
-	if len(prs) >= Limit {
-		return fmt.Errorf("the forge returned %d merged pull requests for %s, which is the limit this fetch asks for, so the list may be truncated and a truncated list read as complete is the silent pass a reconciliation exists to prevent",
-			len(prs), repo)
-	}
-
-	for _, listing := range prs {
-		pr := task.PR{Owner: owner, Repo: name, Number: listing.Number, MergeCommit: listing.MergeCommit.OID}
-		if strings.TrimSpace(listing.MergedAt) == "" {
-			return fmt.Errorf("the forge does not say when %s merged, and the boundary is what decides whether it is in the window", pr)
-		}
-		mergedAt, parseErr := time.Parse(time.RFC3339, listing.MergedAt)
-		if parseErr != nil {
-			return fmt.Errorf("the forge says %s merged at %q, which is not an RFC 3339 time: %w", pr, listing.MergedAt, parseErr)
-		}
-		if !mergedAt.After(l.since) {
-			continue
-		}
-		pr.MergedAt = mergedAt
-		// Body stays empty: see this package's doc. The trailer below is read
-		// from the body as it stands now, which is the only attribution the
-		// forge can give, and handing that body on would be vouching for it
-		// as the body at merge.
-		l.index(pr, listing)
+	*l = listed(p)
+	l.LastEditedAt, l.answered = fields["lastEditedAt"], false
+	if raw, present := fields["lastEditedAt"]; present {
+		l.LastEditedAt, l.answered = raw, true
 	}
 	return nil
 }
 
+// answer is one page of the query's result.
+type answer struct {
+	Data struct {
+		Search struct {
+			PageInfo struct {
+				HasNextPage bool   `json:"hasNextPage"`
+				EndCursor   string `json:"endCursor"`
+			} `json:"pageInfo"`
+			Nodes []listed `json:"nodes"`
+		} `json:"search"`
+	} `json:"data"`
+}
+
+// fetchRepo reads one repository's merged pull requests in the window, a page
+// at a time.
+func (l *Lookup) fetchRepo(repo string) error {
+	owner, name, _ := strings.Cut(repo, "/")
+	// The qualifier is a date and the boundary is a time, so the search is
+	// deliberately wider than the window and the exact comparison is made
+	// below. Wider and then filtered is the safe direction: narrower would
+	// drop a pull request the window holds.
+	search := fmt.Sprintf("repo:%s is:pr is:merged merged:>=%s", repo, l.since.UTC().Format(time.DateOnly))
+
+	cursor, read := "", 0
+	for {
+		// -f and not -F: -F interprets its value, and reads a file for one
+		// that opens with @. These values are this package's own, and a
+		// string is all either of them is.
+		args := []string{"api", "graphql", "-f", "query=" + searchQuery, "-f", "q=" + search}
+		if cursor != "" {
+			args = append(args, "-f", "cursor="+cursor)
+		}
+		out, err := l.run(args...)
+		if err != nil {
+			return fmt.Errorf("asking the forge what merged in %s: %w", repo, err)
+		}
+		var page answer
+		if err := json.Unmarshal(out, &page); err != nil {
+			return fmt.Errorf("reading what the forge said about %s: %w", repo, err)
+		}
+
+		for _, listing := range page.Data.Search.Nodes {
+			// The search connection is a union, and a node that is not a pull
+			// request comes back as an empty object. is:pr makes that
+			// impossible; a node with no number is skipped rather than read as
+			// pull request zero.
+			if listing.Number == 0 {
+				continue
+			}
+			if err := l.read(owner, name, listing); err != nil {
+				return err
+			}
+		}
+
+		read += len(page.Data.Search.Nodes)
+		if read >= Limit {
+			return fmt.Errorf("the forge returned %d merged pull requests for %s, which is the limit this fetch asks for: the window since %s is too wide to read in full, and a truncated list read as complete is the silent pass a reconciliation exists to prevent",
+				read, repo, l.since.UTC().Format(time.RFC3339))
+		}
+		if !page.Data.Search.PageInfo.HasNextPage {
+			return nil
+		}
+		cursor = page.Data.Search.PageInfo.EndCursor
+		if cursor == "" {
+			return fmt.Errorf("the forge says it has more merged pull requests for %s and gives no cursor to read them with", repo)
+		}
+	}
+}
+
+// read decides what one listing is: in the window or not, attributable or not.
+func (l *Lookup) read(owner, name string, listing listed) error {
+	pr := task.PR{Owner: owner, Repo: name, Number: listing.Number, MergeCommit: listing.MergeCommit.OID}
+	if strings.TrimSpace(listing.MergedAt) == "" {
+		return fmt.Errorf("the forge does not say when %s merged, and the boundary is what decides whether it is in the window", pr)
+	}
+	mergedAt, err := time.Parse(time.RFC3339, listing.MergedAt)
+	if err != nil {
+		return fmt.Errorf("the forge says %s merged at %q, which is not an RFC 3339 time: %w", pr, listing.MergedAt, err)
+	}
+	if !mergedAt.After(l.since) {
+		return nil
+	}
+	pr.MergedAt = mergedAt
+
+	// Body stays empty and Edited answers in its place: see this package's
+	// doc. What that answer MEANS is task.Sync's to decide, not this
+	// package's.
+	pr.Edited, err = editOf(pr, listing)
+	if err != nil {
+		return err
+	}
+	if pr.Edited.Answered && !pr.Edited.At.IsZero() && pr.Edited.At.After(mergedAt) {
+		// The signal, not the rule. task.Sync refuses the shipment -- it is
+		// the only writer of one, so the refusal belongs where every lookup
+		// meets it. This list is so that a reader is told which pull requests
+		// those were, rather than meeting one refusal at a time.
+		l.edited = append(l.edited, pr)
+	}
+	l.index(pr, listing)
+	return nil
+}
+
+// editOf reads what the forge said about edits to one body.
+//
+// Three answers, and the difference between two of them is the whole reason
+// task.Edit is a pair. A field the forge did not return AT ALL is a question
+// nobody answered; a field it returned as null is an answer, and the answer is
+// that this body has never been edited. Decoding both into a string would
+// spell them identically -- and the one that would then read as "never
+// edited", which ships, is the one where nothing was asked.
+//
+// Keeping them apart takes reading the object's keys, which is what
+// listed.UnmarshalJSON is for: encoding/json leaves a null and an absent
+// field in the same state.
+//
+// A time the forge gave and this cannot read is an error rather than a
+// silence. Answering from a timestamp it could not parse would report a body
+// as unedited whenever the forge changed its format.
+func editOf(pr task.PR, listing listed) (task.Edit, error) {
+	if !listing.answered {
+		// The query asks for lastEditedAt, so a response without it is a
+		// forge this package cannot read -- a schema change, or an answer
+		// from something that is not GitHub. It is not "never edited".
+		return task.Edit{}, nil
+	}
+	raw := strings.TrimSpace(string(listing.LastEditedAt))
+	if raw == "" || raw == "null" {
+		return task.Edit{Answered: true}, nil
+	}
+	var at time.Time
+	if err := json.Unmarshal(listing.LastEditedAt, &at); err != nil {
+		return task.Edit{}, fmt.Errorf("the forge says %s was last edited at %s, which is not a time this can read: %w", pr, raw, err)
+	}
+	return task.Edit{Answered: true, At: at}, nil
+}
+
 // index files one pull request under every task its trailer named, or under
 // the ones this board cannot attribute.
+//
+// A body edited after the merge is indexed like any other. What its trailer
+// claims may be worthless, and task.Sync is what decides that from PR.Edited:
+// a second refusal here would be a second rule, in the one place that does not
+// see every lookup.
 func (l *Lookup) index(pr task.PR, listing listed) {
 	named, categories, err := task.ParseTrailer(listing.Body)
 	switch {
 	case err != nil:
-		if !isDependabot(listing.Author.Login) {
+		if !isDependencyBot(listing.Author.Login) {
 			l.orphans = append(l.orphans, pr)
 		}
 		return
@@ -276,18 +476,36 @@ func (l *Lookup) index(pr task.PR, listing listed) {
 		attributed = true
 		l.byTask[id] = append(l.byTask[id], pr)
 	}
-	if !attributed && !isDependabot(listing.Author.Login) {
+	if !attributed && !isDependencyBot(listing.Author.Login) {
 		l.orphans = append(l.orphans, pr)
 	}
 }
 
-// dependabot is the account, as the forge spells it in an author's login.
-const dependabot = "dependabot"
+// dependencyBots are the authors whose pull requests carry no trailer and are
+// not reported for it.
+//
+// The list is task.CheckProposal's, which is the normative one -- two logins
+// and not a pattern over [bot], because the exemption is the one hole in the
+// trailer rule and widening it to every bot would make any app installed on
+// the repository able to merge unrecorded work. This copy exists because that
+// one is unexported, and it must not drift from it.
+var dependencyBots = []string{"dependabot[bot]", "dependabot-preview[bot]"}
 
-// isDependabot reports whether a login is Dependabot's, whichever of the
-// forge's two spellings it came back as: gh reports a bot as app/<name> or as
-// <name>[bot] depending on its version and the field.
-func isDependabot(login string) bool {
-	login = strings.TrimPrefix(strings.ToLower(strings.TrimSpace(login)), "app/")
-	return login == dependabot || login == dependabot+"[bot]"
+// isDependencyBot reports whether an author cannot write a trailer.
+func isDependencyBot(login string) bool {
+	name := botName(login)
+	return slices.ContainsFunc(dependencyBots, func(bot string) bool {
+		return botName(bot) == name
+	})
+}
+
+// botName reduces a forge login to the account's name.
+//
+// gh spells a bot's login app/<name> in some of its output and <name>[bot] in
+// the rest, and one account must not read as two. Tolerating both spellings of
+// a name is not the same as widening the list of names, which is the thing
+// that must not grow without a reviewed commit.
+func botName(login string) string {
+	login = strings.ToLower(strings.TrimSpace(login))
+	return strings.TrimSuffix(strings.TrimPrefix(login, "app/"), "[bot]")
 }
