@@ -2,6 +2,8 @@ package cli_test
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -10,14 +12,17 @@ import (
 	"github.com/jhoblitt/pitmaster/internal/task"
 )
 
-// The migration's inputs are read from a working tree rather than a ref, so
-// they are plain files beside the tracked repository.
+// The hand records and the ledgers are the records that came before the log,
+// so they are plain files beside the tracked repository and read from the
+// filesystem. The plan files are the repository's own and are read at --ref,
+// like every other definition read.
 const (
 	// S1 is finished and corroborated, S2 is under way, and S0 is in neither
-	// list: the three answers the hand records can give.
+	// list: the three answers the hand records can give. Every row carries the
+	// trailing comment the first consumer records a close's basis in.
 	handRecords = "# what was kept by hand\n" +
-		"S1 done\n" +
-		"S2 busy\n"
+		"S1 done  # records/ledgers/progress.md:2\n" +
+		"S2 busy  # dispatched, no completion line\n"
 
 	ledgerRecords = "# the ledger\n" +
 		"- Task S1: MERGED #42 at 65a21c3 (the suite was green).\n"
@@ -41,8 +46,8 @@ var _ = Describe("migrate", func() {
 
 	BeforeEach(func() {
 		repo = trackedRepo()
-		// The plan files the migration seeds from are the tracked
-		// repository's own working tree, which is where it reads them.
+		// The records that came before the log sit beside the tracked
+		// repository and are never committed to it.
 		inputs = repo
 		writeFixture(inputs, "records/hand.txt", handRecords)
 		writeFixture(inputs, "records/ledgers/progress.md", ledgerRecords)
@@ -54,7 +59,8 @@ var _ = Describe("migrate", func() {
 	args := func(rest ...string) []string {
 		return append(append([]string{}, at...), append([]string{
 			"migrate",
-			"--plans", inputs + "/plans",
+			// A path from the repository root, read at --ref.
+			"--plans", "plans",
 			"--hand", inputs + "/records/hand.txt",
 			"--ledgers", inputs + "/records/ledgers",
 			"--since", migrationBoundary,
@@ -99,6 +105,54 @@ var _ = Describe("migrate", func() {
 			got := invoke(args("--dry-run")...)
 			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
 			Expect(got.stdout).To(ContainSubstring("unrecorded S0"))
+		})
+
+		It("closes what the hand records say, every row of which carries a comment", func() {
+			// The regression this pins, measured on the first consumer on
+			// 2026-12-11: with a trailing comment on all 142 rows the run
+			// reported 0 closed at adoption and 0 errors, where the same rows
+			// with the comments stripped closed 12. A file nothing could read
+			// was indistinguishable from a file saying nothing had finished.
+			got := invoke(args("--dry-run")...)
+			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
+			Expect(got.stdout).To(MatchRegexp(`1 closed at adoption`))
+			Expect(got.stdout).NotTo(MatchRegexp(`0 closed at adoption`))
+		})
+	})
+
+	Describe("the definitions it seeds", func() {
+		// The defect this pins, measured on the first consumer on 2026-12-11:
+		// run against a checkout 205 commits stale the seed read the working
+		// tree and reported 194 definitions where the ref held 264, with no
+		// error. What is seeded is what every later verb reads definitions
+		// for, so the two have to come out of one tree.
+		const extraPlan = "# Phase 2 unit T: tooling\n\n" +
+			"### Task T-7: one more definition\n\n- **Depends on:** nothing.\n"
+
+		seededCount := func() string {
+			got := invoke(args("--dry-run")...)
+			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
+			return got.stdout
+		}
+
+		It("seeds the three the ref holds", func() {
+			Expect(seededCount()).To(ContainSubstring("3 definitions seeded"))
+		})
+
+		It("seeds a definition the ref holds and the working tree has lost", func() {
+			writeFixture(repo, "plans/T-tooling.md", extraPlan)
+			git(repo, "add", "plans")
+			git(repo, "commit", "-q", "-m", "one more unit")
+			Expect(os.Remove(filepath.Join(repo, "plans", "T-tooling.md"))).To(Succeed())
+
+			Expect(seededCount()).To(ContainSubstring("4 definitions seeded"))
+		})
+
+		It("seeds nothing from a plan file the working tree holds and the ref does not", func() {
+			writeFixture(repo, "plans/T-tooling.md", extraPlan)
+
+			Expect(seededCount()).To(ContainSubstring("3 definitions seeded"))
+			Expect(seededCount()).NotTo(ContainSubstring("T-7"))
 		})
 	})
 
@@ -224,6 +278,28 @@ var _ = Describe("migrate", func() {
 			Expect(got.err.Error()).To(ContainSubstring("merge commit"))
 			Expect(git(repo, "branch", "--list", task.DefaultBranch)).To(BeEmpty(),
 				"a table that does not parse is a refusal to run, not a report")
+		})
+
+		It("refuses a hand record it cannot read, naming the file and the line", func() {
+			// The same rule as the shipment table's, for the same reason: a
+			// record here mints a close in a log nobody can edit afterwards.
+			// Before this, every unreadable line was a warning, so a file of
+			// 142 of them printed 0 closes, 0 errors and exit 0.
+			writeFixture(inputs, "records/bad.txt", "# the header\nS1 done\nS2 done please\n")
+
+			got := invoke(args("--hand", inputs+"/records/bad.txt")...)
+			Expect(got.code).NotTo(Equal(0))
+			Expect(got.err.Error()).To(ContainSubstring(inputs + "/records/bad.txt:3"))
+			Expect(got.err.Error()).To(ContainSubstring("S2 done please"))
+			Expect(git(repo, "branch", "--list", task.DefaultBranch)).To(BeEmpty(),
+				"a hand record that does not parse is a refusal to run, not a report")
+		})
+
+		It("refuses a plan directory the ref does not hold", func() {
+			got := invoke(args("--plans", "no-such-directory")...)
+			Expect(got.code).NotTo(Equal(0))
+			Expect(got.err.Error()).To(ContainSubstring("no-such-directory"))
+			Expect(git(repo, "branch", "--list", task.DefaultBranch)).To(BeEmpty())
 		})
 	})
 })
