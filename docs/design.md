@@ -1373,3 +1373,46 @@ round-4 argument was really for.
 The adoption boundary now comes from a log that already pins one, or from
 `--since`. Nothing in this binary writes an `Adoption` event, and the message
 that used to say "run migrate" says what `--since` means instead.
+
+## Round 12: what the command line looks like once the importer is gone
+
+Round 11 removed a verb. These three say what the remaining twelve read like,
+and they are one change: the shape of the thing a person types.
+
+**`init` is the verb.** The alternative was `add` creating the log branch on
+first use when none exists, which is what every writing verb did — all six
+called `InitLog`. The owner chose `init` (2026-12-14), and the argument for it
+is that a board comes into existence once and deliberately: a write that
+creates what it cannot find turns a mistyped `--branch` into a second, empty
+board beside the real one with nothing to say so. A new repository's first
+five minutes are `pitmaster init`, then the tasks. The cost is one command
+somebody has to know about, which is what the absence now names:
+`ErrRefMissing` says `pitmaster init` creates it.
+
+**`register` became `add`.** "Register" described the implementation — it
+writes a `Registered` event — and "add" is what the person is doing. **The
+event kind is unchanged**, and that is the whole care this rename needed: the
+log is append-only and content-addressed, so renaming what an event spells
+would change every id in it, and rgw-go's 69 registrations would be re-spelled
+for a word in the help. No alias: one name per operation, and nothing depended
+on `register` yet.
+
+**The verbs are grouped in `--help`.** Thirteen in a flat list made a reader
+find the split out by reading all thirteen, and the split is already in the
+argument shape — a verb takes a task id, or it takes none. cobra renders the
+groups directly; its own `help` and `completion` are put in the second group,
+because left ungrouped they print under "Additional Commands", which reads as
+a third kind of verb this tool does not have.
+
+### The `task` noun, considered and rejected
+
+`pitmaster task add`, `pitmaster task close`. Rejected: the program is named
+for its one domain, so the noun says "task" twice, and it would add five
+characters for ever to `claim` and `close`, the two verbs a human types most —
+a real cost under the owner's requirement that a person drive this from a
+terminal. Grouped help buys the same discoverability for nothing.
+
+It is not rejected for all time. If a second noun arrives — `unit` and `plan`
+are both plausible, the board already rendering per unit — then `task` earns
+its place as a sibling and this is revisited. Until one does, it is a prefix
+with nothing to disambiguate.

@@ -19,16 +19,22 @@ declaration reads, how a task id is spelled. [`docs/config.md`](docs/config.md)
 is that format. Without it pitmaster knows nothing about the repository, and
 says so rather than loading nothing.
 
+The verbs split by whether they are about one task, which is also the split in
+what they take: an id, or nothing.
+
 ```
-pitmaster init                      create the event log branch
+Working on a task:
 pitmaster add <id> <title>          put a task on the board
 pitmaster claim <id>                start it, and print its brief
 pitmaster unclaim <id> --reason R   give the claim up
 pitmaster close <id> --evidence E   accept it against its criteria
 pitmaster retract <id> --reason R   withdraw an acceptance
 pitmaster force <claim|close> <id> --reason R --overrides N
-pitmaster status [--format json] [--audit] [--unit U]
 pitmaster show <id>                 print one task's brief, read-only
+
+The board and the record:
+pitmaster init                      create the event log branch
+pitmaster status [--format json] [--audit] [--unit U]
 pitmaster push                      publish the log to the remote
 pitmaster sync --forge owner/repo   record what has merged
 pitmaster reconcile --forge owner/repo

@@ -221,6 +221,36 @@ var _ = Describe("the command tree", func() {
 				"the help lists the verbs")
 		})
 
+		It("groups the verbs in the help by whether they take a task", func() {
+			// A flat list of thirteen made a reader find the split out by
+			// reading all thirteen, and cobra's own two verbs print under a
+			// heading it invents unless they are given a group.
+			got := invoke("--help")
+			Expect(got.stdout).To(ContainSubstring("Working on a task:"))
+			Expect(got.stdout).To(ContainSubstring("The board and the record:"))
+			Expect(got.stdout).NotTo(ContainSubstring("Additional Commands"))
+			Expect(strings.Index(got.stdout, "Working on a task:")).
+				To(BeNumerically("<", strings.Index(got.stdout, "The board and the record:")))
+		})
+
+		It("lists every verb under a heading, cobra's own two included", func() {
+			// An ungrouped verb prints under "Additional Commands", which
+			// reads as a third kind of verb this tool does not have. cobra's
+			// help and completion are the two that get there by default.
+			got := invoke("--help")
+			board := strings.Index(got.stdout, "The board and the record:")
+			for _, verb := range []string{
+				"add", "claim", "unclaim", "close", "retract", "force", "show",
+				"init", "status", "push", "sync", "check", "reconcile", "help", "completion",
+			} {
+				Expect(got.stdout).To(ContainSubstring("\n  "+verb+" "), "the %s verb is listed", verb)
+			}
+			for _, verb := range []string{"help", "completion"} {
+				Expect(strings.Index(got.stdout, "\n  "+verb+" ")).To(BeNumerically(">", board),
+					"cobra's %s verb is in the second group", verb)
+			}
+		})
+
 		It("keeps a failure it could not carry out apart from both of those", func() {
 			// No log on the branch, which is neither a refusal nor a
 			// malformed call: pitmaster could not do the work.
