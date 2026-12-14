@@ -2,6 +2,7 @@ package cli_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -334,6 +335,83 @@ var _ = Describe("the verbs that read the forge", func() {
 			Expect(got.stdout).To(ContainSubstring("unattributed"))
 			Expect(got.stdout).To(ContainSubstring("edited after they merged"))
 			Expect(got.stdout).To(ContainSubstring("merged 2026-12-05T10:00:00Z, edited 2026-12-06T09:00:00Z"))
+		})
+
+		Describe("the reviewed record of what was not task work", func() {
+			// recordedRepo is a tracked repository whose config names a
+			// non-task record and whose tree holds it, committed. The record
+			// is read at --ref, so this fixture is also what shows that an
+			// uncommitted row counts for nothing.
+			recordedRepo := func(record string) (dir string, flags []string) {
+				dir = GinkgoT().TempDir()
+				writeFixture(dir, ".pitmaster.yml", fixtureConfig+"nontask: docs/nontask.yml\n")
+				writeFixture(dir, "plans/S-storage.md", fixturePlan)
+				writeFixture(dir, "criteria/S1.yml", fixtureCriteria)
+				writeFixture(dir, "docs/nontask.yml", record)
+				git(dir, "init", "-q", "-b", "main")
+				git(dir, "add", "-A")
+				git(dir, "commit", "-q", "-m", "the repository pitmaster tracks")
+				return dir, []string{"--repo", dir, "--ref", "main", "--actor", "the specs", "--log-level", "error"}
+			}
+
+			// rowAt is one row of the record, for a pull request of the tracked
+			// repository, carrying a merge commit of the spec's choosing.
+			rowAt := func(number int, commit, reason string) string {
+				return fmt.Sprintf("- pr: jhoblitt/rgw-go#%d\n  merge_commit: %s\n  category: process\n  reason: %s\n",
+					number, commit, reason)
+			}
+
+			// row carries the merge commit stubGH says every pull request
+			// merged as: a reconciliation excuses a merge only where the row's
+			// commit is the one the forge reports.
+			row := func(number int, reason string) string {
+				return rowAt(number, strings.Repeat("b", 40), reason)
+			}
+
+			It("exits 0 on a merge the record accounts for, and says what was recorded", func() {
+				stubGH(mergedPR(77, "2026-12-05T10:00:00Z", "", "a change naming no task\n"))
+				_, flags := recordedRepo(row(77, "moved the task log's tooling into the repository"))
+				Expect(invoke(append(flags, "register", "S1", "a title")...).code).To(Equal(0))
+
+				got := invoke(append(flags,
+					"reconcile", "--forge", "jhoblitt/rgw-go", "--since", "2026-12-01T00:00:00Z")...)
+				Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
+				Expect(got.code).To(Equal(0))
+				Expect(got.stdout).To(ContainSubstring("nontask"))
+				Expect(got.stdout).To(ContainSubstring("moved the task log's tooling into the repository"))
+				Expect(got.stdout).NotTo(ContainSubstring("unattributed"))
+			})
+
+			It("exits 1 on a row whose merge commit is not the one the forge reports, and keeps the merge unattributed", func() {
+				stubGH(mergedPR(77, "2026-12-05T10:00:00Z", "", "a change naming no task\n"))
+				_, flags := recordedRepo(rowAt(77, strings.Repeat("d", 40), "a merge nobody reviewed"))
+				Expect(invoke(append(flags, "register", "S1", "a title")...).code).To(Equal(0))
+
+				got := invoke(append(flags,
+					"reconcile", "--forge", "jhoblitt/rgw-go", "--since", "2026-12-01T00:00:00Z")...)
+				Expect(got.code).To(Equal(1), "error: %v", got.err)
+				Expect(got.stdout).To(ContainSubstring("unchecked"))
+				Expect(got.stdout).To(ContainSubstring(strings.Repeat("d", 40)), "the commit the row attests to")
+				Expect(got.stdout).To(ContainSubstring(strings.Repeat("b", 40)), "the commit the forge reports")
+				Expect(got.stdout).To(ContainSubstring("unattributed"))
+				Expect(got.stdout).To(ContainSubstring("2 findings: 2 error, 0 warn, 0 note"),
+					"the refusal and the omission, and nothing excused")
+			})
+
+			It("reads the record at the ref, so a row nobody has committed retires nothing", func() {
+				stubGH(mergedPR(77, "2026-12-05T10:00:00Z", "", "a change naming no task\n"))
+				dir, flags := recordedRepo(row(76, "a merge from before this one"))
+				// The working tree now accounts for #77 and the tree a reviewer
+				// read does not.
+				writeFixture(dir, "docs/nontask.yml", row(77, "never reviewed"))
+				Expect(invoke(append(flags, "register", "S1", "a title")...).code).To(Equal(0))
+
+				got := invoke(append(flags,
+					"reconcile", "--forge", "jhoblitt/rgw-go", "--since", "2026-12-01T00:00:00Z")...)
+				Expect(got.code).To(Equal(1), "error: %v", got.err)
+				Expect(got.stdout).To(ContainSubstring("unattributed"))
+				Expect(got.stdout).To(ContainSubstring("jhoblitt/rgw-go#77"))
+			})
 		})
 	})
 

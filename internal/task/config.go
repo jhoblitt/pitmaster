@@ -35,6 +35,17 @@ type Config struct {
 	// for the task's id. Empty means the repository keeps no criteria files.
 	CriteriaDir string `yaml:"criteria"`
 
+	// NonTaskFile is the reviewed record of the merges after the adoption
+	// boundary that were not task work, as a path from the repository root.
+	// Empty means the repository records none, as an empty CriteriaDir means
+	// it keeps no criteria files.
+	//
+	// It is named here rather than given to reconcile as a flag because the
+	// record has to be the repository's own, read at the ref: that is the
+	// whole of what makes a row count only once somebody has reviewed it
+	// (reviewed.go, LoadNonTask).
+	NonTaskFile string `yaml:"nontask"`
+
 	Grammar GrammarConfig `yaml:"grammar"`
 }
 
@@ -98,6 +109,15 @@ func (c Config) Validate() error {
 		// out loud rather than read as a directory holding no definitions.
 		if _, err := path.Match(glob, ""); err != nil {
 			return fmt.Errorf("plans pattern %q: %w", glob, err)
+		}
+	}
+	if c.NonTaskFile != "" {
+		// Checked here for the reason the glob above is: a path git cannot read
+		// out of a tree reads at load time as a repository that holds no such
+		// file, and the refusal for THAT is the one that would then be
+		// reported (reviewed.go, LoadNonTask).
+		if err := treePath("nontask", c.NonTaskFile); err != nil {
+			return err
 		}
 	}
 	_, err := NewGrammar(c.Grammar)
