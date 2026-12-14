@@ -245,6 +245,13 @@ func (l *Lookup) fetch() error {
 // The search connection is what takes the merged:>= qualifier; the
 // repository's own pullRequests connection cannot be filtered by merge date,
 // and ordering it by updatedAt would not bound the window either.
+//
+// The author selection asks for __typename as well as the login, and that is
+// not decoration. GraphQL's author is an Actor, and the login it gives
+// for an App's actor is the bare slug -- `dependabot` -- where REST and a
+// workflow event both say `dependabot[bot]`. The exemption is decided from the
+// type (task.DependencyBotActor); asking only for the login exempted no bot
+// through this lookup at all, while the workflow's own path exempted them.
 const searchQuery = `query($q: String!, $cursor: String) {
   search(query: $q, type: ISSUE, first: 100, after: $cursor) {
     pageInfo { hasNextPage endCursor }
@@ -255,7 +262,7 @@ const searchQuery = `query($q: String!, $cursor: String) {
         mergedAt
         lastEditedAt
         mergeCommit { oid }
-        author { login }
+        author { __typename login }
       }
     }
   }
@@ -279,11 +286,31 @@ type listed struct {
 		OID string `json:"oid"`
 	} `json:"mergeCommit"`
 
-	// Author is null for a deleted account, which decodes to the zero value
-	// and is simply not Dependabot.
+	// Author is who the forge says opened it, type and login both: the same
+	// App is `dependabot` here and `dependabot[bot]` in every other GitHub
+	// API, so the login alone does not identify one (searchQuery,
+	// dependencyBot).
+	//
+	// A deleted account is null here, which decodes to the zero value -- no
+	// type and no login -- and is simply not Dependabot.
 	Author struct {
-		Login string `json:"login"`
+		Type  task.AuthorType `json:"__typename"`
+		Login string          `json:"login"`
 	} `json:"author"`
+}
+
+// dependencyBot reports whether this listing's author is a dependency bot
+// whose pull request needs no trailer. The judgment is task's, whole: a second
+// copy of the list is drift waiting for somebody to pass the other spelling of
+// a name (task.DependencyBotActor).
+//
+// A response carrying no __typename is not an error the way one carrying no
+// lastEditedAt is. Without a type the decision falls back to the login rule,
+// which refuses the bare slug, so the cost of a forge that does not answer is
+// a dependency bump reported as unattributed -- a finding somebody reads --
+// and never a pull request waved through.
+func (l listed) dependencyBot() bool {
+	return task.DependencyBotActor(l.Author.Type, l.Author.Login)
 }
 
 // UnmarshalJSON reads one pull request, and reads the presence of
@@ -417,7 +444,7 @@ func (l *Lookup) read(owner, name string, listing listed) error {
 		// what makes a reconciliation say that merged work is unaccounted
 		// for, rather than leaving the task reading as though nobody had
 		// started it.
-		if !task.DependencyBot(listing.Author.Login) {
+		if !listing.dependencyBot() {
 			l.edited = append(l.edited, pr)
 			l.orphans = append(l.orphans, pr)
 		}
@@ -479,7 +506,7 @@ func (l *Lookup) index(pr task.PR, listing listed) {
 	named, categories, err := task.ParseTrailer(listing.Body)
 	switch {
 	case err != nil:
-		if !task.DependencyBot(listing.Author.Login) {
+		if !listing.dependencyBot() {
 			l.orphans = append(l.orphans, pr)
 		}
 		return
@@ -495,7 +522,7 @@ func (l *Lookup) index(pr task.PR, listing listed) {
 		attributed = true
 		l.byTask[id] = append(l.byTask[id], pr)
 	}
-	if !attributed && !task.DependencyBot(listing.Author.Login) {
+	if !attributed && !listing.dependencyBot() {
 		l.orphans = append(l.orphans, pr)
 	}
 }

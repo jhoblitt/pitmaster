@@ -28,7 +28,12 @@ type listed struct {
 	LastEditedAt json.RawMessage `json:"lastEditedAt,omitempty"`
 
 	MergeCommit map[string]any `json:"mergeCommit"`
-	Author      map[string]any `json:"author"`
+
+	// Author is raw so that a spec can seed both halves of what the query
+	// asks for, and either half alone: GraphQL types an App's actor Bot and
+	// prints its login as the bare slug, so a login with no type beside it is
+	// a different answer and task.DependencyBotActor reads it differently.
+	Author map[string]any `json:"author"`
 }
 
 func merged(number int, mergedAt, body string) listed {
@@ -37,7 +42,7 @@ func merged(number int, mergedAt, body string) listed {
 		Body:        body,
 		MergedAt:    mergedAt,
 		MergeCommit: map[string]any{"oid": strings.Repeat("a", 39) + string(rune('0'+number%10))},
-		Author:      map[string]any{"login": "jhoblitt"},
+		Author:      map[string]any{"__typename": "User", "login": "jhoblitt"},
 	}
 }
 
@@ -116,6 +121,22 @@ func (r *runner) run(args ...string) ([]byte, error) {
 	return data, nil
 }
 
+// sentQuery is the GraphQL document the lookup sent gh, which is the only
+// place a spec can read it: searchQuery is unexported, and every spec below
+// answers from this stub, which would happily return a field the real query
+// never asked for.
+func sentQuery(calls [][]string) string {
+	GinkgoHelper()
+	Expect(calls).NotTo(BeEmpty(), "the lookup made no call to gh")
+	for _, arg := range calls[0] {
+		if query, found := strings.CutPrefix(arg, "query="); found {
+			return query
+		}
+	}
+	Fail("the lookup sent gh no query= argument")
+	return ""
+}
+
 // onePage seeds one repository with a single page of results.
 func (r *runner) onePage(repo string, prs ...listed) {
 	r.byRepo[repo] = [][]listed{prs}
@@ -175,6 +196,22 @@ var _ = Describe("the gh-backed lookup", func() {
 			Expect(err).NotTo(HaveOccurred())
 
 			Expect(r.calls).To(HaveLen(2), "one call per repository and no more")
+		})
+
+		It("asks the forge what KIND of account the author is, and not only its name", func() {
+			r.onePage("jhoblitt/rgw-go", merged(4, "2026-12-02T10:00:00Z", "a change\n\nTask: S1\n"))
+			lookup, err := build()
+			Expect(err).NotTo(HaveOccurred())
+			_, err = lookup.MergedWithoutTask()
+			Expect(err).NotTo(HaveOccurred())
+
+			// The DOCUMENT, not the answer. GraphQL prints an App's actor
+			// login as the bare slug, so a query selecting login alone
+			// exempted no dependency bot at all through this lookup while the
+			// workflow's own path exempted them: the exemption is decided
+			// from __typename, and it has to be asked for.
+			Expect(sentQuery(r.calls)).To(MatchRegexp(`author\s*\{[^}]*\b__typename\b[^}]*\}`),
+				"the author selection must ask for __typename")
 		})
 
 		It("reports the failure to every caller rather than reading as an empty forge", func() {
@@ -379,27 +416,65 @@ var _ = Describe("the gh-backed lookup", func() {
 		})
 
 		It("treats a Dependabot pull request as the dependency work it is", func() {
+			// The shape the live API returns, verified against
+			// jhoblitt/rgw-go#733, #745 and #746: typed Bot, and the login is
+			// the bare slug. Dependabot cannot write a trailer, and 32 of its
+			// pull requests merged in the window the first consumer adopts on.
 			bot := merged(30, "2026-12-02T10:00:00Z", "bump something\n")
-			bot.Author = map[string]any{"login": "app/dependabot"}
-			other := merged(31, "2026-12-02T10:00:00Z", "bump something else\n")
-			other.Author = map[string]any{"login": "dependabot[bot]"}
-			r.onePage("jhoblitt/rgw-go", bot, other)
+			bot.Author = map[string]any{"__typename": "Bot", "login": "dependabot"}
+			older := merged(31, "2026-12-02T11:00:00Z", "bump something older\n")
+			older.Author = map[string]any{"__typename": "Bot", "login": "dependabot-preview"}
+			r.onePage("jhoblitt/rgw-go", bot, older)
 			lookup, err := build()
 			Expect(err).NotTo(HaveOccurred())
 
-			// Dependabot cannot write a trailer, and 32 of its pull requests
-			// merged in the window the first consumer adopts on.
 			got, err := lookup.MergedWithoutTask()
 			Expect(err).NotTo(HaveOccurred())
 			Expect(got).To(BeEmpty())
 		})
 
+		It("exempts no other app, whatever the forge types it", func() {
+			// Bot is what makes the bare slug readable as an App at all; it
+			// is not itself the exemption, which is dependabot's and not
+			// every app a repository installs.
+			renovate := merged(33, "2026-12-02T10:00:00Z", "bump something\n")
+			renovate.Author = map[string]any{"__typename": "Bot", "login": "renovate"}
+			r.onePage("jhoblitt/rgw-go", renovate)
+			lookup, err := build()
+			Expect(err).NotTo(HaveOccurred())
+
+			got, err := lookup.MergedWithoutTask()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(got).To(HaveLen(1))
+			Expect(got[0].String()).To(Equal("jhoblitt/rgw-go#33"))
+		})
+
+		It("falls back to the login where the forge states no type at all", func() {
+			// Not a shape GitHub returns, since the query asks for
+			// __typename -- it is what a schema change or an answer from
+			// something that is not GitHub looks like. The fallback accepts
+			// only the spellings a person's account cannot hold, so #35 is
+			// reported and #34 is not.
+			spelled := merged(34, "2026-12-02T10:00:00Z", "bump something\n")
+			spelled.Author = map[string]any{"login": "dependabot[bot]"}
+			bare := merged(35, "2026-12-02T11:00:00Z", "bump something else\n")
+			bare.Author = map[string]any{"login": "dependabot"}
+			r.onePage("jhoblitt/rgw-go", spelled, bare)
+			lookup, err := build()
+			Expect(err).NotTo(HaveOccurred())
+
+			got, err := lookup.MergedWithoutTask()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(got).To(HaveLen(1))
+			Expect(got[0].String()).To(Equal("jhoblitt/rgw-go#35"))
+		})
+
 		It("reports a human account named for the bot, which is not the bot", func() {
-			// The exemption is an App's login, and this is a login anybody
-			// could register: the lookup asks task.DependencyBot, which
-			// compares the whole login and never strips the [bot] suffix.
+			// The name is as available to a person as any other unregistered
+			// one, and the type is what says this is not the App: a human's
+			// author is a User, and the exemption needs a Bot.
 			impostor := merged(32, "2026-12-02T10:00:00Z", "bump something\n")
-			impostor.Author = map[string]any{"login": "dependabot"}
+			impostor.Author = map[string]any{"__typename": "User", "login": "dependabot"}
 			r.onePage("jhoblitt/rgw-go", nullEdit(impostor))
 			lookup, err := build()
 			Expect(err).NotTo(HaveOccurred())
