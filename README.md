@@ -20,6 +20,7 @@ is that format. Without it pitmaster knows nothing about the repository, and
 says so rather than loading nothing.
 
 ```
+pitmaster init                      create the event log branch
 pitmaster register <id> <title>     put a task on the board
 pitmaster claim <id>                start it, and print its brief
 pitmaster unclaim <id> --reason R   give the claim up
@@ -33,6 +34,12 @@ pitmaster sync --forge owner/repo   record what has merged
 pitmaster reconcile --forge owner/repo
 pitmaster check --body <file|-> [--base <ref>]   judge one pull request
 ```
+
+`pitmaster init` creates the branch the log lives on, and is the only verb
+that creates it. Every other verb opens it: an absent log and an empty one are
+different facts, so a verb that created the log it could not find would turn
+the first into the second, and a mistyped `--branch` into a second, empty
+board beside the real one.
 
 `--repo` is the repository, `--ref` the ref its definitions are read from
 (`origin/main`), `--branch` the branch the log lives on, and `--actor` who the

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -14,6 +15,60 @@ import (
 
 	"github.com/jhoblitt/pitmaster/internal/task"
 )
+
+// newInitCmd creates the event log branch.
+//
+// It is the one verb that creates it, and it creates nothing else: no task,
+// no adoption boundary, no file in the tracked repository. A new repository's
+// first five minutes are `pitmaster init`, then the tasks (owner,
+// 2026-12-14).
+//
+// The alternative considered was the first write creating the branch when
+// none exists, which is what the code did. It was rejected: a board comes
+// into existence once and deliberately, and a write that creates what it
+// cannot find turns a mistyped --branch into a second empty board nobody
+// asked for.
+//
+// It is idempotent. A log that already exists is reported as it stands and
+// nothing is written, so running it twice is not a mistake somebody has to
+// undo. Two inits racing is settled in the log layer, whose update-ref
+// compares against an empty old value, so one of them creates the branch and
+// the other is told the ref already exists (task.InitLog).
+func newInitCmd(v *viper.Viper) *cobra.Command {
+	return &cobra.Command{
+		Use:   "init",
+		Short: "create the event log branch this repository's task state lives on",
+		Long: `init creates the branch the event log lives on, and nothing else.
+
+Every other verb opens that branch and none of them creates it: an absent log
+and an empty one are different facts, and a verb that created the log it could
+not find would turn the first into the second.
+
+It writes no task and no file in the tracked repository. What a task waits for
+and what finishing it means come from the repository's own plan files, read
+from a ref; this makes the place the answers about them are recorded.
+
+Running it on a repository that already has a log reports the log and writes
+nothing.`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			repo, branch := v.GetString("repo"), v.GetString("branch")
+			ref := task.BranchRef(branch)
+			if l, err := task.OpenLog(repo, ref); err == nil {
+				fmt.Fprintf(cmd.OutOrStdout(), "the log is already on %s, at %s\n", branch, l.Tip())
+				return nil
+			} else if !errors.Is(err, task.ErrRefMissing) {
+				return err
+			}
+			l, err := task.InitLog(repo, ref)
+			if err != nil {
+				return fmt.Errorf("creating the log on %s: %w", branch, err)
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "created the log on %s, at %s\n", branch, l.Tip())
+			return nil
+		},
+	}
+}
 
 // newRegisterCmd records a task on the board.
 func newRegisterCmd(v *viper.Viper) *cobra.Command {
@@ -43,7 +98,7 @@ for a reader of the log; the title the board renders is the definition's.`,
 			if title == "" {
 				return usagef("a task is registered with a title, and none was given")
 			}
-			l, err := initLog(v)
+			l, err := openLog(v)
 			if err != nil {
 				return err
 			}
@@ -88,7 +143,7 @@ already made.`,
 			if err != nil {
 				return err
 			}
-			l, err := initLog(v)
+			l, err := openLog(v)
 			if err != nil {
 				return err
 			}
@@ -139,7 +194,7 @@ up, and withdrawing an acceptance is the retract verb.`,
 			if err != nil {
 				return err
 			}
-			l, err := initLog(v)
+			l, err := openLog(v)
 			if err != nil {
 				return err
 			}
@@ -198,7 +253,7 @@ reworded from one that was weakened.`,
 			if err != nil {
 				return err
 			}
-			l, err := initLog(v)
+			l, err := openLog(v)
 			if err != nil {
 				return err
 			}
@@ -329,7 +384,7 @@ be taking it.`,
 			if err != nil {
 				return err
 			}
-			l, err := initLog(v)
+			l, err := openLog(v)
 			if err != nil {
 				return err
 			}
@@ -392,7 +447,7 @@ becoming the route.`,
 			if err != nil {
 				return err
 			}
-			l, err := initLog(v)
+			l, err := openLog(v)
 			if err != nil {
 				return err
 			}

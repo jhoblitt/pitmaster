@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -121,22 +122,29 @@ func reportFindings(w io.Writer, findings []task.Finding, full bool) {
 	}
 }
 
-// openLog opens the log for a verb that only reads it.
+// openLog opens the log, for every verb but init.
 //
 // A log the repository does not hold is an error here, never an empty one.
 // An absent log and an empty log are different facts, and the log layer
 // returns a distinct error for the first rather than an empty slice for
 // exactly this reason (log.go, ErrRefMissing).
+//
+// The writing verbs open it too, and do not create it. A board comes into
+// existence once, deliberately, by a verb whose whole job that is: a write
+// that created the branch it could not find would make `pitmaster add` on a
+// mistyped --branch succeed by inventing a second, empty board beside the
+// real one, and nothing would say so (owner, 2026-12-14: init is the verb,
+// not add-creates-on-first-use).
+//
+// The absence names the verb that answers it. A diagnosis that does not say
+// what to run is a dead end with better wording.
 func openLog(v *viper.Viper) (*task.Log, error) {
-	return task.OpenLog(v.GetString("repo"), task.BranchRef(v.GetString("branch")))
-}
-
-// initLog opens the log for a verb that writes to it, creating the branch
-// where the repository has none so that a fresh clone has a write path. It is
-// idempotent, and no read verb calls it: a read that created the log it
-// could not find would turn the absence it has to report into an empty board.
-func initLog(v *viper.Viper) (*task.Log, error) {
-	return task.InitLog(v.GetString("repo"), task.BranchRef(v.GetString("branch")))
+	branch := v.GetString("branch")
+	l, err := task.OpenLog(v.GetString("repo"), task.BranchRef(branch))
+	if errors.Is(err, task.ErrRefMissing) {
+		return nil, fmt.Errorf("%w: pitmaster init creates it", err)
+	}
+	return l, err
 }
 
 // actor is who the events this call writes record.

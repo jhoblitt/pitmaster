@@ -102,6 +102,7 @@ request -- 2 the call was malformed, 3 pitmaster could not carry it out.`,
 	pf.String("actor", "", "who is acting, recorded on every event written (PITMASTER_ACTOR)")
 
 	cmd.AddCommand(
+		newInitCmd(v),
 		newRegisterCmd(v),
 		newClaimCmd(v),
 		newUnclaimCmd(v),

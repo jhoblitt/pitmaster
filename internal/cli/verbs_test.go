@@ -54,9 +54,24 @@ grammar:
 `
 )
 
-// trackedRepo is a repository pitmaster can read: the config, one plan file
-// and one criteria file, committed on main.
+// trackedRepo is a repository pitmaster can read and act on: the config, one
+// plan file and one criteria file, committed on main, and the event log
+// branch created as `init` creates it.
+//
+// The log is part of the fixture because no verb but `init` creates one. A
+// spec about a verb that acts on a board is not a spec about getting the
+// board made, and the specs that ARE about an absent log say so by starting
+// from unopenedRepo.
 func trackedRepo() string {
+	dir := unopenedRepo()
+	_, err := task.InitLog(dir, task.BranchRef(task.DefaultBranch))
+	Expect(err).NotTo(HaveOccurred())
+	return dir
+}
+
+// unopenedRepo is trackedRepo before `init`: a repository pitmaster can read
+// and whose log does not exist yet.
+func unopenedRepo() string {
 	dir := GinkgoT().TempDir()
 	writeFixture(dir, ".pitmaster.yml", fixtureConfig)
 	writeFixture(dir, "plans/S-storage.md", fixturePlan)
@@ -77,6 +92,8 @@ func bareRepo() string {
 	git(dir, "init", "-q", "-b", "main")
 	git(dir, "add", "-A")
 	git(dir, "commit", "-q", "-m", "a repository with no plans")
+	_, err := task.InitLog(dir, task.BranchRef(task.DefaultBranch))
+	Expect(err).NotTo(HaveOccurred())
 	return dir
 }
 
@@ -206,6 +223,8 @@ var _ = Describe("the command tree", func() {
 		It("keeps a failure it could not carry out apart from both of those", func() {
 			// No log on the branch, which is neither a refusal nor a
 			// malformed call: pitmaster could not do the work.
+			at = []string{"--repo", unopenedRepo(), "--ref", "main", "--actor", "the specs", "--log-level", "error"}
+
 			got := invoke(args("status")...)
 			Expect(got.err).To(MatchError(task.ErrRefMissing))
 			Expect(got.code).NotTo(Equal(0))
@@ -215,10 +234,14 @@ var _ = Describe("the command tree", func() {
 	})
 
 	Describe("status", func() {
-		It("refuses to print a board when the log is missing", func() {
+		It("refuses to print a board when the log is missing, and says what makes one", func() {
+			at = []string{"--repo", unopenedRepo(), "--ref", "main", "--actor", "the specs", "--log-level", "error"}
+
 			got := invoke(args("status")...)
 			Expect(got.err).To(MatchError(task.ErrRefMissing))
 			Expect(got.code).NotTo(Equal(0))
+			Expect(got.err.Error()).To(ContainSubstring("pitmaster init"),
+				"a diagnosis that does not say what to run is a dead end with better wording")
 			// An absent log and an empty one are different facts, and a
 			// board printed for the first would be the most convincing lie
 			// this tool could tell.
@@ -226,8 +249,11 @@ var _ = Describe("the command tree", func() {
 		})
 
 		It("creates no log of its own, so a second read reports the same absence", func() {
+			unopened := unopenedRepo()
+			at = []string{"--repo", unopened, "--ref", "main", "--actor", "the specs", "--log-level", "error"}
+
 			Expect(invoke(args("status")...).code).NotTo(Equal(0))
-			Expect(git(repo, "branch", "--list", task.DefaultBranch)).To(BeEmpty())
+			Expect(git(unopened, "branch", "--list", task.DefaultBranch)).To(BeEmpty())
 		})
 
 		It("renders a unit no definition names, rather than losing it", func() {
@@ -272,7 +298,59 @@ var _ = Describe("the command tree", func() {
 		})
 	})
 
+	Describe("init", func() {
+		It("creates the log branch, so a fresh repository has a board to act on", func() {
+			unopened := unopenedRepo()
+			at = []string{"--repo", unopened, "--ref", "main", "--actor", "the specs", "--log-level", "error"}
+
+			got := invoke(args("init")...)
+			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
+			Expect(got.stdout).To(ContainSubstring("created the log"))
+			Expect(git(unopened, "branch", "--list", task.DefaultBranch)).NotTo(BeEmpty())
+			Expect(invoke(args("status")...).code).To(Equal(0), "an empty board is a board")
+		})
+
+		It("writes no file in the tracked repository and no event", func() {
+			unopened := unopenedRepo()
+			at = []string{"--repo", unopened, "--ref", "main", "--actor", "the specs", "--log-level", "error"}
+
+			Expect(invoke(args("init")...).code).To(Equal(0))
+			Expect(git(unopened, "status", "--porcelain")).To(BeEmpty())
+
+			board := invoke(args("status", "--format", "json")...)
+			var b task.Board
+			Expect(json.Unmarshal([]byte(board.stdout), &b)).To(Succeed())
+			Expect(b.Totals.Unregistered).To(Equal(b.Totals.Tasks), "init registers nothing")
+		})
+
+		It("reports an existing log and writes nothing, so running it twice is no mistake", func() {
+			before := git(repo, "rev-parse", task.BranchRef(task.DefaultBranch))
+
+			got := invoke(args("init")...)
+			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
+			Expect(got.stdout).To(ContainSubstring("already"))
+			Expect(git(repo, "rev-parse", task.BranchRef(task.DefaultBranch))).To(Equal(before))
+		})
+
+		It("takes no argument, init being the one verb that is not about a task", func() {
+			Expect(invoke(args("init", "S1")...).code).To(Equal(2))
+		})
+	})
+
 	Describe("register", func() {
+		It("refuses on a repository with no log, naming the verb that makes one", func() {
+			// A write that created the branch it could not find would turn a
+			// mistyped --branch into a second, empty board beside the real
+			// one, with nothing to say so.
+			unopened := unopenedRepo()
+			at = []string{"--repo", unopened, "--ref", "main", "--actor", "the specs", "--log-level", "error"}
+
+			got := invoke(args("register", "S1", "a title")...)
+			Expect(got.err).To(MatchError(task.ErrRefMissing))
+			Expect(got.err.Error()).To(ContainSubstring("pitmaster init"))
+			Expect(git(unopened, "branch", "--list", task.DefaultBranch)).To(BeEmpty())
+		})
+
 		It("writes no file, so capture costs one command and never a pull request", func() {
 			got := invoke(args("register", "V42", "a task nobody has planned yet")...)
 			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
