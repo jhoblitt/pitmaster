@@ -228,6 +228,58 @@ var _ = Describe("the pull-request check", func() {
 		Entry("nobody at all", "", false),
 	)
 
+	// And the answer where the forge states what the account IS, which is
+	// what the login rule above cannot do on its own: GraphQL returns an
+	// App's actor as the bare slug `dependabot`, so the rule that refuses an
+	// account merely NAMED for the bot refuses the bot itself through that
+	// lookup. The type is the part a person cannot register.
+	DescribeTable("lets the forge's own statement of what an author is decide",
+		func(kind task.AuthorType, login string, exempt bool) {
+			Expect(task.DependencyBotActor(kind, login)).To(Equal(exempt),
+				"author %q typed %q", login, kind)
+		},
+		Entry("the login GraphQL prints for the App, with its type",
+			task.AuthorBot, "dependabot", true),
+		Entry("the bot that preceded it, in the same spelling",
+			task.AuthorBot, "dependabot-preview", true),
+		Entry("the same App as REST and a workflow event spell it",
+			task.AuthorBot, "dependabot[bot]", true),
+		Entry("the same App as some of gh's output spells it",
+			task.AuthorBot, "app/dependabot", true),
+		Entry("a Bot the list does not name, since the hole is dependabot's and not every app's",
+			task.AuthorBot, "renovate", false),
+		Entry("a Bot whose slug merely contains the bot's",
+			task.AuthorBot, "notdependabot", false),
+		Entry("a Bot with no login at all",
+			task.AuthorBot, "", false),
+		// An account that is not the App is what the exemption has to refuse,
+		// and with the type it is no longer delicate. The Organization is not
+		// hypothetical: REST users/dependabot is one, id 27347476, so that
+		// login names two accounts and only one of them is the bot.
+		Entry("a person who registered the bot's name",
+			task.AuthorType("User"), "dependabot", false),
+		Entry("the Organization that really does hold that login",
+			task.AuthorType("Organization"), "dependabot", false),
+		Entry("an account that is not an App, whatever its login looks like",
+			task.AuthorType("User"), "dependabot[bot]", false),
+		// A type that is not Bot is the forge answering that this author is
+		// not an App, and a type nothing here recognizes is no reason to
+		// exempt either: refusing it costs a dependency bump reported as
+		// unattributed, which somebody reads, where admitting it would grant
+		// the exemption on a word this code cannot interpret.
+		Entry("a type GitHub's schema does not have",
+			task.AuthorType("DependabotActor"), "dependabot[bot]", false),
+		// No type is the workflow's position: it reads the author out of a
+		// pull_request event and has a login and nothing else, so the login
+		// rule is the whole answer there.
+		Entry("no type, and the login only an App can hold",
+			task.AuthorType(""), "dependabot[bot]", true),
+		Entry("no type, and gh's other spelling of it",
+			task.AuthorType(""), "app/dependabot", true),
+		Entry("no type, and the bare name, which nothing may read as the App",
+			task.AuthorType(""), "dependabot", false),
+	)
+
 	It("asks a human account named for the bot for a trailer like anybody else", func() {
 		// The whole of why the above matters: this body carries no trailer,
 		// and the login comparison is all that stands between it and the

@@ -106,6 +106,10 @@ const (
 // exemption is the one hole in the trailer rule and widening it to every bot
 // would make any app installed on the repository able to merge unrecorded
 // work. A third bot is a deliberate addition here, in a reviewed commit.
+//
+// They are spelled <name>[bot], which is what both normalizers produce:
+// appLogin for gh's app/<name>, and botLogin for the bare slug GraphQL returns
+// once the forge has typed that actor a Bot.
 var dependencyBots = []string{"dependabot[bot]", "dependabot-preview[bot]"}
 
 // dependencyCategory is the category a dependency bot's pull request is
@@ -121,30 +125,100 @@ const dependencyCategory = "dependency"
 // check's, which would have to guess from a path.
 const trailerCategories = "plan, registry, process, dependency, or other with a one-line reason"
 
-// DependencyBot reports whether an author cannot write a trailer.
+// AuthorType is what a forge says an author IS, as against what it is called.
 //
-// It is exported because two callers ask it of two different inputs -- this
-// check of the login a forge event carried, and a lookup of the login a
-// listing returned -- and a second copy of the list is drift waiting for
-// somebody to pass the other spelling of a name.
+// The values are GitHub's own: this is the __typename of the Actor interface
+// that a pull request's author is, and Bot is the implementor an installed
+// App's actor has.
+//
+// A type is the fact a login is not. More than one GitHub account is called
+// `dependabot`: the App's actor, which GraphQL types Bot, and an Organization
+// of that name (REST users/dependabot answers type Organization, id 27347476,
+// fetched 2026-12-14). A rule reading the name alone cannot tell those apart,
+// and a name nobody has registered goes to whoever registers it next -- so
+// where the forge states a type, it is what the exemption is decided from.
+//
+// The empty value is the absence of an answer and not a type of its own: a
+// caller holding only a login passes it, and DependencyBotActor falls back to
+// the login rule for it.
+type AuthorType string
+
+// AuthorBot is the type GitHub gives the actor it attributes an App's work to,
+// and the one type a dependency bot can have.
+//
+// It is the only implementor spelled here. The rest -- User, Organization,
+// Mannequin, EnterpriseUserAccount, which with Bot are the whole of Actor's
+// possibleTypes, introspected 2026-12-14 -- are refused as a class and not by
+// name (DependencyBotActor), so naming them would be a copy of GitHub's schema
+// to keep current for no decision it changes.
+const AuthorBot AuthorType = "Bot"
+
+// botSuffix is how every GitHub API except GraphQL's Bot.login spells an App
+// actor's login.
+const botSuffix = "[bot]"
+
+// DependencyBotActor reports whether an author cannot write a trailer, from
+// the type a forge stated and the login it printed.
+//
+// It exists because one App has three logins. GraphQL's Bot.login is the bare
+// slug -- `dependabot` -- while REST's user.login and a workflow event's are
+// `dependabot[bot]`, and some of gh's output spells the same App
+// `app/dependabot`. A rule reading the login alone must therefore either
+// refuse the bare slug, which exempts no bot at all through a GraphQL lookup,
+// or accept it, which hands the exemption to the Organization of that name and
+// to whoever registers the next one. The type settles it without having to
+// choose: an App's actor is the only author GitHub types Bot, and an App's slug
+// is unique, so the two this list names are registerable by nobody else.
+//
+// The three answers:
+//
+//   - AuthorBot. The author is an App's actor, so all three spellings of its
+//     login name the same account and are read as one. The list still decides
+//     WHICH bot -- a Bot typed `renovate` is not exempt -- because the
+//     exemption is dependabot's and not every app installed on a repository.
+//   - Any other stated type. No exemption, whatever the login says. The forge
+//     has answered what this author is and it is not an App, and a login has
+//     nothing to add to that.
+//   - No type at all. The login rule, DependencyBot, which is what a caller
+//     holding only a login gets and accepts only the two spellings a person's
+//     account cannot hold.
+func DependencyBotActor(kind AuthorType, login string) bool {
+	switch kind {
+	case AuthorBot:
+		return dependencyBot(botLogin(login))
+	case "":
+		return DependencyBot(login)
+	default:
+		return false
+	}
+}
+
+// DependencyBot reports whether an author cannot write a trailer, from a login
+// and nothing else.
+//
+// It is exported because it is what a caller with no type has: the workflow
+// reads the author out of a pull_request event, where a login is the whole of
+// what it is given. Where the forge states a type, DependencyBotActor is the
+// answer and the type decides; this is its fallback, and the comparison below
+// is what makes falling back safe.
 //
 // The comparison is EXACT against logins that end in [bot], and the only
 // thing normalized is gh's other spelling of an App: app/<name> means the App
 // whose login is <name>[bot], so it is rewritten to that and then matched like
-// any other. The suffix is never stripped, from either side. An account named
-// for a bot is not that bot -- <name> and <name>[bot] are two different
-// accounts and only the second can be an App -- so matching a bare login would
-// hand this exemption to whoever registered the name. The exemption is the one
-// hole in the trailer rule and this gate matches on a string the author of a
-// pull request can influence, so the string it matches has to be one only an
-// App can hold.
-//
-// Comparing a login at all is the fallback. A forge event carries the author's
-// type and the App's id, and either beats a name: a workflow holding the
-// payload should test those and leave this as the second answer. Nothing
-// passes them yet, so nothing here reads them.
+// any other. The suffix is never stripped, from either side, and never added:
+// an account named for a bot is not that bot -- <name> and <name>[bot] are two
+// different accounts and only the second can be an App -- so matching a bare
+// login would hand this exemption to whoever registered the name. The
+// exemption is the one hole in the trailer rule and this matches on a string
+// the author of a pull request can influence, so the string it matches has to
+// be one only an App can hold.
 func DependencyBot(author string) bool {
-	login := appLogin(author)
+	return dependencyBot(appLogin(author))
+}
+
+// dependencyBot matches one login, already in the [bot] spelling, against the
+// list. Its two callers normalize differently and the list is read here only.
+func dependencyBot(login string) bool {
 	return slices.ContainsFunc(dependencyBots, func(bot string) bool {
 		return strings.EqualFold(bot, login)
 	})
@@ -157,9 +231,23 @@ func appLogin(author string) string {
 	author = strings.TrimSpace(author)
 	const prefix = "app/"
 	if len(author) >= len(prefix) && strings.EqualFold(author[:len(prefix)], prefix) {
-		return author[len(prefix):] + "[bot]"
+		return author[len(prefix):] + botSuffix
 	}
 	return author
+}
+
+// botLogin is an App actor's login in the one spelling dependencyBots holds,
+// for an author the forge has ALREADY said is an AuthorBot.
+//
+// That answer is the whole reason it may add the suffix where appLogin may
+// not: the bare slug identifies an App here because the type does, and nowhere
+// else.
+func botLogin(login string) string {
+	login = appLogin(login)
+	if strings.HasSuffix(strings.ToLower(login), botSuffix) {
+		return login
+	}
+	return login + botSuffix
 }
 
 // Proposal is one pull request as the check reads it, and the whole of what
