@@ -97,18 +97,6 @@ accepted that the forge says never merged -- and, as warnings, the questions
 for a human: work merged and unaccepted, an override that has not lapsed, a
 withdrawn judgment somebody had already built on.
 
-A merge the repository's reviewed non-task record accounts for is a note and
-not an error: it is what a Task: none (<category>) trailer would have said for
-the pull requests where nobody could write one, and sync refuses to read a
-trailer added to a body after its merge. The record is the file .pitmaster.yml
-names under nontask, read at --ref, one row per pull request, carrying the
-merge commit a reviewer checks it with and the reason it states. That commit
-is compared with the merge the forge reports, so a row excuses nothing unless
-the two agree: matched on the number alone, the one checkable part of a row
-would be decorative. A row naming a pull request this board attributes to a
-task is refused as a contradiction, and a row matching no unattributed merge
-is refused as accounting for nothing.
-
 It exits 1 where any finding is at or above error severity, and also where it
 loaded no definitions or found no headings at all. Finding nothing to check is
 not finding nothing wrong, and a check that cannot fail is this project's
@@ -142,20 +130,12 @@ sync's to record.`,
 			if err != nil {
 				return err
 			}
-			// At --ref, like the config and the definitions above it: a row
-			// read from a working tree would retire an error for whoever ran
-			// the command and for nobody else (task.LoadNonTask).
-			nonTask, err := task.LoadNonTask(s.repo, s.ref, s.cfg)
-			if err != nil {
-				return err
-			}
 
 			found, err := task.Reconcile(task.Records{
 				Defs:     s.defs,
 				Headings: headings,
 				Events:   events,
 				Graph:    s.graph,
-				NonTask:  nonTask,
 			}, prs)
 			if err != nil {
 				return err

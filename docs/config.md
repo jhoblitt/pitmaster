@@ -43,7 +43,6 @@ and reads each definition's `- **Depends on:** …` list item into blockers.
 |---|---|
 | `plans` | A list of `path.Match` patterns, relative to the repository root. Required. |
 | `criteria` | The directory holding criteria files. Optional: with no value, the repository keeps no criteria files and every task loads with none. |
-| `nontask` | The reviewed record of the merges that were not task work, as a file from the repository root. Optional: with no value, the repository records none. |
 | `grammar.name` | The dialect. `markdown-bold-field` is the only one implemented. |
 | `grammar.field` | The field label a dependency declaration lives in, as written, colon included. |
 | `grammar.id` | A regexp a task id matches **in full**. |
@@ -162,61 +161,6 @@ file naming a task no definition declares is reported, because criteria
 nothing reads are criteria no close will ever check. One that does not parse is
 reported too, and the task loads with none — which leaves it short of what a
 claim needs rather than quietly satisfied.
-
-## The non-task record
-
-A pull request binds itself to a task with a `Task:` trailer in its body, and
-`Task: none (<category>)` is the recorded answer for the plan, registry,
-process and dependency work that is not task work. `reconcile` reports every
-merge after the adoption boundary that carries neither as `unattributed`, at
-error severity, because work merging unrecorded is the failure the tool exists
-to end.
-
-Some of those merges can never carry a trailer. The first consumer merged
-twelve during the conversion itself, before the pull-request check existed, and
-adding a trailer to one of those bodies today would be ignored — correctly:
-`sync` refuses to attribute a pull request whose body was edited after its
-merge, because a trailer read later is evidence only of what a body claims now.
-
-So the retroactive answer has its own reviewed channel, the file `nontask`
-names, read at the ref like everything else:
-
-```yaml
-# docs/tasks/nontask.yml
-- pr: jhoblitt/rgw-go#739
-  merge_commit: 70cc2f66d0374a0b3d1fb2fd4bd72a41e9a3a7b6
-  category: dependency
-  reason: bumped golang.org/x/net to v0.64.0
-```
-
-| Key | Meaning |
-|---|---|
-| `pr` | The pull request as `owner/repo#number`, exactly one. Bare numbers collide across the repositories work lands in, and the pattern is anchored, so neither a range nor a glob can be written. |
-| `merge_commit` | The full object name of the merge. It is what a reviewer reads the claim against — `git show` it, and the diff either does task work or it does not — and it is **compared** with the merge the forge reports. A row whose commit is not the pull request's excuses nothing. |
-| `category` | The kind of work it was instead, in `Task: none`'s own vocabulary. Required, because a bare `none` is an error in the live channel. |
-| `reason` | One line saying what the merge did, which is what the reviewer compares the diff against. |
-
-Every defect in a row is an error and no row is skipped, as in the migration's
-shipment table: the file is small, hand-written and reviewed, and a row that
-does not say what it has to say is a refusal to run rather than a line in a
-report. Every document of the file is read, so a `---` hides nothing.
-
-A row answers for a pull request on **two** counts: the name says which pull
-request, and the merge commit says which merge. Matching on the name alone
-would make the one checkable part of a row decorative — the row would excuse
-whatever that number turned out to have merged, including a re-merge or a head
-nobody read.
-
-What a row is otherwise checked against is the merges the reconciliation could
-not attribute, and nothing else, which is what keeps the file from silencing
-anything:
-
-| Finding | What it means |
-|---|---|
-| `nontask` | A note: the merge is recorded as not task work, with the row's category and reason, and the forge agrees it merged as the row's commit. It is a note rather than silence for the reason `adopted` and `exempt` are — what a check is not checking has to be visible. |
-| `unchecked` | An error: the row names the right pull request and the wrong merge, or the lookup cannot say what the pull request merged as. The merge somebody reviewed is not the merge the row accounts for, so the row excuses nothing and the `unattributed` error stands beside it. |
-| `contradicted` | An error: the row says a merge was not task work and the board attributes it to a task. One of the two is wrong about merged work, so the row is refused and the attribution stands. |
-| `unmatched` | An error: the row matches no unattributed merge, so it accounts for nothing. The number may be wrong, the merge may be from before adoption, or the board may already account for it without a row. |
 
 ## What a load reports
 
