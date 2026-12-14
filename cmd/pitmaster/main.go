@@ -19,7 +19,6 @@
 //	pitmaster sync --forge owner/repo   record what has merged
 //	pitmaster reconcile --forge owner/repo
 //	pitmaster check --body <file|->     judge one pull request's body
-//	pitmaster migrate --plans D --hand F --ledgers D --since T [--dry-run]
 //
 // Exit codes: 0 did it, 1 refused -- a gate, a reconciliation that found the
 // records and the repository disagreeing, a check that failed a pull request

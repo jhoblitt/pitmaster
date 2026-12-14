@@ -32,7 +32,6 @@ pitmaster push                      publish the log to the remote
 pitmaster sync --forge owner/repo   record what has merged
 pitmaster reconcile --forge owner/repo
 pitmaster check --body <file|-> [--base <ref>]   judge one pull request
-pitmaster migrate --plans D --hand F --ledgers D --since T [--dry-run]
 ```
 
 `--repo` is the repository, `--ref` the ref its definitions are read from
@@ -43,10 +42,11 @@ events record. Every flag reads `PITMASTER_<FLAG>` from the environment and a
 `sync` and `reconcile` ask GitHub through `gh`, once per `--forge` repository
 however many tasks they are asking about, and both work to the **adoption
 boundary**: the time before which the work was tracked by hand. That is the
-whole of what it means. `migrate` writes it as the log's first event, so
-neither verb has to be told it again; with no boundary either in the log or in
-`--since`, both refuse rather than read every merge the repository has ever had
-for trailers that cannot name a task the board holds.
+whole of what it means. A log whose first event pins one -- the one-shot
+importer wrote it, and that verb is gone -- needs no telling again; otherwise
+`--since` says it, and with no boundary in either place both verbs refuse
+rather than read every merge the repository has ever had for trailers that
+cannot name a task the board holds.
 
 `sync` fails closed. A pull request whose body was edited **after** it merged
 mints no shipment — what the body claims now is not evidence of what it

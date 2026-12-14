@@ -177,10 +177,12 @@ func statusName(s task.Status) string {
 // one. It is not the date a check went live and nothing dates that, because
 // nothing is demanded of a body (task/reconcile.go's head).
 //
-// The log's first event is an Adoption event whose Reason is the boundary as
-// an RFC 3339 time and nothing else -- the kind says what the time means --
-// and the migrate verb is the only thing that writes one. Nothing in the task
-// package reads it: the boundary reaches task.Sync and the forge lookup as an
+// An Adoption event whose Reason is the boundary as an RFC 3339 time and
+// nothing else -- the kind says what the time means -- is what pins it, and
+// nothing in this binary writes one any more: the verb that did was the
+// one-shot importer, which has run its only run. A log that holds one keeps
+// it, and a log that does not takes --since. Nothing in the task package
+// reads it: the boundary reaches task.Sync and the forge lookup as an
 // argument, and this is where that argument comes from when the caller gives
 // none, so that the boundary is reviewed once and not retyped per call.
 func adoptionBoundary(events []task.Event) (string, bool) {
@@ -211,7 +213,7 @@ func boundary(v *viper.Viper, events []task.Event) (string, error) {
 	if at, pinned := adoptionBoundary(events); pinned {
 		return at, nil
 	}
-	return "", usagef("this log pins no adoption boundary, and with none every pull request the repository has ever merged is in scope: pass --since, or run migrate, which writes the boundary as the log's first event")
+	return "", usagef("this log pins no adoption boundary, and with none every pull request the repository has ever merged is in scope: pass --since, the date before which this repository's work was tracked by hand")
 }
 
 // lookup is the forge-backed PRLookup the verbs that ask the forge share.

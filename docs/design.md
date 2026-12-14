@@ -1337,3 +1337,39 @@ board holds. It did catch one edge introduced while the 50 declarations were
 being settled — `V0 to V14`, a range whose endpoint is not a task, rgw-go's V
 unit numbering going `V13d`, `V14a`, `V14b` with no bare `V14` — which is the
 rule doing the one job it exists for.
+## Round 11: the importer has run its only run
+
+Round 4 is forty-odd lines arguing how to pay one repository's migration debt
+in review before the tool ran, and it was right to: that debt was real and it
+was paid. What it never said is what becomes of the importer afterwards.
+
+**The owner's words:** "there is no other repo in existance that was using the
+same task management structure as rgw-go. The `migrate` command is completely
+useless."
+
+It is. `migrate` read a `<id> done|busy` hand file, markdown ledgers in one
+prose style, and a task-to-pull-request table that existed only because that
+repository's pull request bodies never carried trailers — and it refuses a log
+that already holds events, so it has already run its only run. No second
+adopter will have those inputs, and one that did would be better served
+writing a hundred lines against the event API than matching a dead filing
+system.
+
+Removed: `internal/cli/migrate.go`, `internal/task/migrate.go`, and
+`internal/task/reviewed.go`, whose `decodeDocs` had one caller, the shipment
+table. With them went `Backfill`, `SeedDefs`, `Unrecorded`,
+`ParseShipmentTable`, `MigrationActor` and the `unrecorded` finding.
+
+**What stayed, and why.** `Adoption` and `ClosedAtAdoption` are event kinds,
+not importer code: rgw-go's log holds 195 `closed_at_adoption` events and the
+one `adoption` that pins its boundary, the fold reads them, and
+`reconcile` treats a task adopted by hand differently to one accepted under
+the tool. An append-only, content-addressed log cannot have its vocabulary
+retired because the writer of those events is gone. The history stays
+auditable without the tool that consumed it: rgw-go committed its inputs
+(`docs/tasks/pre-adoption-state.txt` and its basis file), which is what the
+round-4 argument was really for.
+
+The adoption boundary now comes from a log that already pins one, or from
+`--since`. Nothing in this binary writes an `Adoption` event, and the message
+that used to say "run migrate" says what `--since` means instead.

@@ -6,9 +6,9 @@
 // then defaults, and every value is read back through viper.
 //
 // The gate verbs are in verbs.go, the three that read the forge in
-// reconcile.go, the migration in migrate.go, and what every one of them loads
-// first in session.go; exit.go owns the exit-code contract, which is the part
-// of this layer a script depends on.
+// reconcile.go, and what every one of them loads first in session.go;
+// exit.go owns the exit-code contract, which is the part of this layer a
+// script depends on.
 //
 // One verb the plan names is not here: graph, whose exporter is the deferred
 // DAG task (plan, round 8). It is a command constructor and one line in
@@ -114,7 +114,6 @@ request -- 2 the call was malformed, 3 pitmaster could not carry it out.`,
 		newSyncCmd(v),
 		newCheckCmd(v),
 		newReconcileCmd(v),
-		newMigrateCmd(v),
 	)
 
 	r.cmd = cmd
