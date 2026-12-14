@@ -167,13 +167,13 @@ var _ = Describe("the command tree", func() {
 
 	Describe("the exit-code contract", func() {
 		It("exits 0 when the verb did what it was asked", func() {
-			got := invoke(args("register", "S1", "criteria and no prerequisite")...)
+			got := invoke(args("add", "S1", "criteria and no prerequisite")...)
 			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
 			Expect(got.code).To(Equal(0))
 		})
 
 		It("exits 1 when a gate refused, and says which refusals it raised", func() {
-			Expect(invoke(args("register", "S0", "no criteria")...).code).To(Equal(0))
+			Expect(invoke(args("add", "S0", "no criteria")...).code).To(Equal(0))
 
 			got := invoke(args("claim", "S0")...)
 			Expect(got.err).To(MatchError(task.ErrRefused))
@@ -192,8 +192,8 @@ var _ = Describe("the command tree", func() {
 			Entry("a verb this binary does not have", "frobnicate", "S1"),
 			Entry("a flag this binary does not have", "status", "--glitter"),
 			Entry("a flag value no rendering implements", "status", "--format", "yaml"),
-			Entry("register with no title", "register", "S1"),
-			Entry("register with more than an id and a title", "register", "S1", "a title", "extra"),
+			Entry("add with no title", "add", "S1"),
+			Entry("add with more than an id and a title", "add", "S1", "a title", "extra"),
 			Entry("claim with no task", "claim"),
 			Entry("a force naming a gate this binary does not have",
 				"force", "frobnicate", "S1", "--reason", "r", "--overrides", "claim:criteria"),
@@ -202,7 +202,7 @@ var _ = Describe("the command tree", func() {
 		)
 
 		It("exits 2 when a verb that writes an event is told no actor", func() {
-			got := invoke("--repo", repo, "--ref", "main", "--log-level", "error", "register", "S1", "a title")
+			got := invoke("--repo", repo, "--ref", "main", "--log-level", "error", "add", "S1", "a title")
 			Expect(got.code).To(Equal(2), "error: %v", got.err)
 			Expect(got.err.Error()).To(ContainSubstring("--actor"))
 		})
@@ -217,7 +217,8 @@ var _ = Describe("the command tree", func() {
 			got := invoke("--help")
 			Expect(got.err).NotTo(HaveOccurred())
 			Expect(got.code).To(Equal(0))
-			Expect(got.stdout).To(ContainSubstring("register"))
+			Expect(got.stdout).To(ContainSubstring("put a task on the board"),
+				"the help lists the verbs")
 		})
 
 		It("keeps a failure it could not carry out apart from both of those", func() {
@@ -257,7 +258,7 @@ var _ = Describe("the command tree", func() {
 		})
 
 		It("renders a unit no definition names, rather than losing it", func() {
-			Expect(invoke(args("register", "S1", "a title")...).code).To(Equal(0))
+			Expect(invoke(args("add", "S1", "a title")...).code).To(Equal(0))
 
 			got := invoke(args("status", "--unit", "Q", "--unit", "S")...)
 			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
@@ -268,8 +269,8 @@ var _ = Describe("the command tree", func() {
 		})
 
 		It("hands the audit view the events, not only the folded states", func() {
-			Expect(invoke(args("register", "S1", "a title")...).code).To(Equal(0))
-			Expect(invoke(args("register", "S2", "another title")...).code).To(Equal(0))
+			Expect(invoke(args("add", "S1", "a title")...).code).To(Equal(0))
+			Expect(invoke(args("add", "S2", "another title")...).code).To(Equal(0))
 			Expect(invoke(args("claim", "S1")...).code).To(Equal(0))
 
 			got := invoke(args("status", "--audit", "--format", "json")...)
@@ -285,7 +286,7 @@ var _ = Describe("the command tree", func() {
 		})
 
 		It("renders the board as JSON a reader parses back", func() {
-			Expect(invoke(args("register", "S1", "a title")...).code).To(Equal(0))
+			Expect(invoke(args("add", "S1", "a title")...).code).To(Equal(0))
 
 			got := invoke(args("status", "--format", "json")...)
 			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
@@ -337,7 +338,7 @@ var _ = Describe("the command tree", func() {
 		})
 	})
 
-	Describe("register", func() {
+	Describe("add", func() {
 		It("refuses on a repository with no log, naming the verb that makes one", func() {
 			// A write that created the branch it could not find would turn a
 			// mistyped --branch into a second, empty board beside the real
@@ -345,14 +346,14 @@ var _ = Describe("the command tree", func() {
 			unopened := unopenedRepo()
 			at = []string{"--repo", unopened, "--ref", "main", "--actor", "the specs", "--log-level", "error"}
 
-			got := invoke(args("register", "S1", "a title")...)
+			got := invoke(args("add", "S1", "a title")...)
 			Expect(got.err).To(MatchError(task.ErrRefMissing))
 			Expect(got.err.Error()).To(ContainSubstring("pitmaster init"))
 			Expect(git(unopened, "branch", "--list", task.DefaultBranch)).To(BeEmpty())
 		})
 
 		It("writes no file, so capture costs one command and never a pull request", func() {
-			got := invoke(args("register", "V42", "a task nobody has planned yet")...)
+			got := invoke(args("add", "V42", "a task nobody has planned yet")...)
 			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
 			Expect(git(repo, "status", "--porcelain")).To(BeEmpty())
 			Expect(git(repo, "rev-parse", "main")).To(Equal(git(repo, "rev-parse", "main")))
@@ -369,8 +370,8 @@ var _ = Describe("the command tree", func() {
 
 	Describe("show", func() {
 		BeforeEach(func() {
-			Expect(invoke(args("register", "S1", "a title")...).code).To(Equal(0))
-			Expect(invoke(args("register", "S2", "another title")...).code).To(Equal(0))
+			Expect(invoke(args("add", "S1", "a title")...).code).To(Equal(0))
+			Expect(invoke(args("add", "S2", "another title")...).code).To(Equal(0))
 		})
 
 		It("prints the criteria, the blockers and the heading the plan declares", func() {
@@ -395,7 +396,7 @@ var _ = Describe("the command tree", func() {
 
 	Describe("claim, close and retract", func() {
 		BeforeEach(func() {
-			Expect(invoke(args("register", "S1", "a title")...).code).To(Equal(0))
+			Expect(invoke(args("add", "S1", "a title")...).code).To(Equal(0))
 		})
 
 		It("claims a task and hands back its brief", func() {
@@ -450,7 +451,7 @@ var _ = Describe("the command tree", func() {
 		})
 
 		It("withdraws a judgment and reports the dependents that had started", func() {
-			Expect(invoke(args("register", "S2", "another title")...).code).To(Equal(0))
+			Expect(invoke(args("add", "S2", "another title")...).code).To(Equal(0))
 			Expect(invoke(args("claim", "S1")...).code).To(Equal(0))
 
 			tree := git(repo, "rev-parse", "main^{tree}")
@@ -469,7 +470,7 @@ var _ = Describe("the command tree", func() {
 
 	Describe("force", func() {
 		BeforeEach(func() {
-			Expect(invoke(args("register", "S0", "no criteria")...).code).To(Equal(0))
+			Expect(invoke(args("add", "S0", "no criteria")...).code).To(Equal(0))
 		})
 
 		DescribeTable("requires a reason and the refusal it overrides",
@@ -522,7 +523,7 @@ var _ = Describe("the command tree", func() {
 			git(parent, "init", "-q", "--bare", "remote.git")
 			remote := filepath.Join(parent, "remote.git")
 			git(repo, "remote", "add", "origin", remote)
-			Expect(invoke(args("register", "S1", "a title")...).code).To(Equal(0))
+			Expect(invoke(args("add", "S1", "a title")...).code).To(Equal(0))
 
 			got := invoke(args("push")...)
 			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)

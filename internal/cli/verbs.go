@@ -70,12 +70,18 @@ nothing.`,
 	}
 }
 
-// newRegisterCmd records a task on the board.
-func newRegisterCmd(v *viper.Viper) *cobra.Command {
+// newAddCmd records a task on the board.
+//
+// The verb is `add` and the event is `Registered`. "Register" described the
+// implementation and "add" is what the person is doing, so the command moved
+// and the log did not: the log is append-only and content-addressed, and
+// renaming what an event spells would change every id in it (owner,
+// 2026-12-14).
+func newAddCmd(v *viper.Viper) *cobra.Command {
 	return &cobra.Command{
-		Use:   "register <id> <title>",
+		Use:   "add <id> <title>",
 		Short: "put a task on the board, with nothing but its id and its title",
-		Long: `register takes an id and a title and nothing else, and writes no file.
+		Long: `add takes an id and a title and nothing else, and writes no file.
 
 Capture costs one command and never a pull request: what the task waits for
 and what finishing it means are a later, reviewed change to the tracked
@@ -93,10 +99,10 @@ for a reader of the log; the title the board renders is the definition's.`,
 			}
 			id, title := strings.TrimSpace(args[0]), strings.TrimSpace(args[1])
 			if id == "" {
-				return usagef("a task is registered under an id, and none was given")
+				return usagef("a task goes on the board under an id, and none was given")
 			}
 			if title == "" {
-				return usagef("a task is registered with a title, and none was given")
+				return usagef("a task goes on the board with a title, and none was given")
 			}
 			l, err := openLog(v)
 			if err != nil {
@@ -104,9 +110,9 @@ for a reader of the log; the title the board renders is the definition's.`,
 			}
 			e := task.Event{Task: id, Kind: task.Registered, Actor: who, Reason: title}
 			if err := l.AppendAt(l.Tip(), e); err != nil {
-				return fmt.Errorf("registering %s: %w", id, err)
+				return fmt.Errorf("adding %s: %w", id, err)
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "registered %s: %s\n", id, title)
+			fmt.Fprintf(cmd.OutOrStdout(), "added %s: %s\n", id, title)
 			return nil
 		},
 	}

@@ -8,7 +8,7 @@
 // Usage:
 //
 //	pitmaster init                      create the event log branch
-//	pitmaster register <id> <title>     put a task on the board
+//	pitmaster add <id> <title>          put a task on the board
 //	pitmaster claim <id>                start it, and print its brief
 //	pitmaster unclaim <id> --reason R   give the claim up
 //	pitmaster close <id> --evidence E   accept it against its criteria

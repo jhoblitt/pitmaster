@@ -103,7 +103,7 @@ request -- 2 the call was malformed, 3 pitmaster could not carry it out.`,
 
 	cmd.AddCommand(
 		newInitCmd(v),
-		newRegisterCmd(v),
+		newAddCmd(v),
 		newClaimCmd(v),
 		newUnclaimCmd(v),
 		newCloseCmd(v),
