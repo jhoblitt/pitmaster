@@ -692,6 +692,42 @@ var _ = Describe("ParseShipmentTable", func() {
 		Entry("something that is not a table", "task: WP-31\n", "parsing the shipment table"),
 	)
 
+	Describe("a table written as more than one YAML document", func() {
+		// The measured defect: one Decode reads the rows before the first ---
+		// and drops every row after it with no error at all, in the function
+		// whose doc promises that no row is skipped. A four-row table split in
+		// two reported two shipped, exit 0, and said nothing.
+		It("reads all four rows of a four-row table split in two", func() {
+			rows, err := task.ParseShipmentTable([]byte(table + "---\n" +
+				"- task: V32\n" +
+				"  pr: jhoblitt/rgw-go#730\n" +
+				"  merge_commit: 1112131415161718191a1b1c1d1e1f2021222324\n" +
+				"  branch: v32-multipart\n" +
+				"- task: WP-36\n" +
+				"  pr: jhoblitt/go-ceph#17\n" +
+				"  merge_commit: 2526272829303132333435363738394041424344\n" +
+				"  branch: wp36-rgw-bindings\n"))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(rows).To(HaveLen(4))
+			Expect(rows[2].Task).To(Equal("V32"))
+			Expect(rows[3].Task).To(Equal("WP-36"))
+		})
+
+		It("checks a later document's rows against the earlier documents' too", func() {
+			_, err := task.ParseShipmentTable([]byte(table + "---\n" +
+				"- task: T-6\n" +
+				"  pr: jhoblitt/ceph#21\n" +
+				"  merge_commit: 0df4523a1b2c3d4e5f60718293a4b5c6d7e8f901\n" +
+				"  branch: t6-s3tests-pin-bump\n"))
+			Expect(err).To(MatchError(ContainSubstring("row 3 repeats row 2")))
+		})
+
+		It("refuses a later document that is not a table, rather than stopping at the one before it", func() {
+			_, err := task.ParseShipmentTable([]byte(table + "---\ntask: WP-31\n"))
+			Expect(err).To(MatchError(ContainSubstring("parsing the shipment table")))
+		})
+	})
+
 	It("refuses a row repeated exactly", func() {
 		// A copy somebody forgot to edit would record one merge twice, in a
 		// log that cannot be edited afterwards.

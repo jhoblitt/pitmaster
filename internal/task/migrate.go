@@ -26,10 +26,8 @@ package task
 // front of, rather than every morning for ever.
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -38,8 +36,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-
-	"go.yaml.in/yaml/v3"
 )
 
 // FindingUnrecorded reports a task the hand records say nothing whatever
@@ -574,18 +570,18 @@ var commitRe = regexp.MustCompile(`\A[0-9a-f]{40}\z`)
 // An unknown key is refused for the reason config.go refuses one: a misspelled
 // `merge_commit` would otherwise leave the field empty, and a row with no
 // merge commit is the unreviewable row this shape exists to forbid.
+//
+// Every document of the file is read, and the row number counts the table's
+// rows rather than one document's: a `---` in the middle of a reviewed record
+// is valid YAML that says what it looks like, and reading only the first
+// document dropped every row after it in silence (reviewed.go, decodeDocs).
 func ParseShipmentTable(data []byte) ([]ShipmentRow, error) {
 	exact, _, err := idPattern(seedGrammar.ID)
 	if err != nil {
 		return nil, err
 	}
-	dec := yaml.NewDecoder(bytes.NewReader(data))
-	dec.KnownFields(true)
-	var rows []ShipmentRow
-	// A document holding nothing but comments decodes as the end of the
-	// input, and it is a table with no row rather than a parse failure: the
-	// refusal below is the one that says what is wrong with it.
-	if err := dec.Decode(&rows); err != nil && !errors.Is(err, io.EOF) {
+	rows, err := decodeDocs[ShipmentRow](data, true)
+	if err != nil {
 		return nil, fmt.Errorf("parsing the shipment table: %w", err)
 	}
 	if len(rows) == 0 {
