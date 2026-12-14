@@ -162,6 +162,36 @@ nothing reads are criteria no close will ever check. One that does not parse is
 reported too, and the task loads with none — which leaves it short of what a
 claim needs rather than quietly satisfied.
 
+## The trailer
+
+A pull request binds itself to a task with a `Task: <id>` trailer in its body,
+and that is an **enrichment, never an obligation**. A pull request that names
+no task is simply a pull request: several independent things go on in one
+repository, and a one-character typo fix is not a defect for having been
+nobody's scheduled task (owner, 2026-12-14). Neither `check` nor `reconcile`
+asks for a trailer, and neither reports a merge that carries none, at any
+severity.
+
+What they read is a trailer somebody chose to write:
+
+| Written | What happens |
+|---|---|
+| nothing | Nothing. `check` passes, `reconcile` says nothing, `sync` has no shipment to record. |
+| `Task: <id>` naming a task on the board | `check` tests that task's claim and blockers; `sync` records the shipment when it merges. |
+| `Task: <id>` naming a task on no board | `absent`, an error in both: the body asserts a task the board says does not exist, which is a mistyped id nearly every time. |
+| `Task: none (<category>)` | Nothing further. It says in the body what silence says by default, and the category says what the work was instead. |
+| `Task: none` alone | `trailer`, an error in `check`: alone the word says the merge was not task work and nothing about what it was. |
+
+A body a machine composed is read for nothing at all. Dependabot's changelogs
+are not claims its author made, and a line of one that happens to begin `task:`
+is a release note; `check` reports that as `exempt`, a note, so that a reader
+can see which bodies went unread.
+
+A task is completable with **no pull request at all**. Reconfiguring a
+repository's settings and changing a kernel's command line are work that merges
+nothing: `close` judges a task's criteria and has never asked for a merge, and
+`reconcile` does not report a task that was accepted without one.
+
 ## What a load reports
 
 A load returns the definitions, a list of findings, and an error only when the

@@ -279,13 +279,30 @@ var _ = Describe("the verbs that read the forge", func() {
 		})
 
 		It("exits 1 on a finding at error severity, naming it", func() {
-			stubGH(mergedPR(77, "2026-12-05T10:00:00Z", "", "a change naming no task\n"))
+			// A trailer naming a task on no board. A merge naming NO task is
+			// not a finding at all -- see the spec below it -- so the body a
+			// reconciliation is made red by is one that asserts something.
+			stubGH(mergedPR(77, "2026-12-05T10:00:00Z", "", "a change\n\nTask: V99\n"))
 			Expect(invoke(args("register", "S1", "a title")...).code).To(Equal(0))
 
 			got := invoke(append(forgeArgs(), "reconcile")...)
 			Expect(got.code).To(Equal(1), "error: %v", got.err)
-			Expect(got.stdout).To(ContainSubstring("unattributed"))
+			Expect(got.stdout).To(ContainSubstring("absent"))
+			Expect(got.stdout).To(ContainSubstring("V99"))
 			Expect(got.stdout).To(ContainSubstring("jhoblitt/rgw-go#77"))
+		})
+
+		It("exits 0 on a merge that names no task, with no exception file anywhere", func() {
+			// The owner's ruling of 2026-12-14, end to end and with the real
+			// verb: eleven of the first consumer's merges are exactly this,
+			// and every one of them used to be an error.
+			stubGH(mergedPR(77, "2026-12-05T10:00:00Z", "", "a one-character typo fix\n"))
+			Expect(invoke(args("register", "S1", "a title")...).code).To(Equal(0))
+
+			got := invoke(append(forgeArgs(), "reconcile")...)
+			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
+			Expect(got.code).To(Equal(0))
+			Expect(got.stdout).To(ContainSubstring("agree"))
 		})
 
 		It("exits 1 where it had nothing to check at all", func() {
@@ -320,18 +337,18 @@ var _ = Describe("the verbs that read the forge", func() {
 			Expect(git(repo, "rev-parse", task.BranchRef(task.DefaultBranch))).To(Equal(before))
 		})
 
-		It("reports a body edited after its merge as merged work nobody can account for", func() {
+		It("reports a body edited after its merge as a skip, and not as a finding", func() {
 			stubGH(mergedPR(88, "2026-12-05T10:00:00Z", "2026-12-06T09:00:00Z",
 				"a change\n\nTask: S1\n"))
 			Expect(invoke(args("register", "S1", "a title")...).code).To(Equal(0))
 
 			got := invoke(append(forgeArgs(), "reconcile")...)
-			// sync skips it rather than failing, so this is where it has to
-			// stand as a finding: the shipment nobody can attribute would
-			// otherwise leave the task reading as though nobody had started
-			// it, with nothing anywhere saying why.
-			Expect(got.code).To(Equal(1), "error: %v", got.err)
-			Expect(got.stdout).To(ContainSubstring("unattributed"))
+			// It used to be an error: merged work nobody could account for.
+			// That whole class of finding is gone -- a merge nobody attributed
+			// is not a defect -- so what is left is the skip itself, reported
+			// as the line of output it always was.
+			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
+			Expect(got.code).To(Equal(0))
 			Expect(got.stdout).To(ContainSubstring("edited after they merged"))
 			Expect(got.stdout).To(ContainSubstring("merged 2026-12-05T10:00:00Z, edited 2026-12-06T09:00:00Z"))
 		})
@@ -367,25 +384,30 @@ var _ = Describe("the verbs that read the forge", func() {
 		// One list, one rule: task.DependencyBot is the only statement of it,
 		// and both of the forge's spellings of a login answer the same. Two
 		// lists was drift waiting for somebody to pass the other spelling.
-		DescribeTable("passes a dependency bot's pull request, which cannot write a trailer",
+		DescribeTable("reads nothing out of a dependency bot's body, a machine having composed it",
 			func(author string) {
-				got := invoke(args("check", "--author", author, "--body", body("bump a module\n"))...)
+				got := invoke(args("check", "--author", author, "--body", body("bump a module\n\nTask: V99\n"))...)
 				Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
 				Expect(got.code).To(Equal(0))
+				Expect(got.stdout).To(ContainSubstring("exempt"))
 			},
 			Entry("as the forge's event spells it", "dependabot[bot]"),
 			Entry("as some of gh's output spells it", "app/dependabot"),
 			Entry("the account that preceded it", "dependabot-preview[bot]"),
 		)
 
-		// The exemption is the one hole in the trailer rule, so it is two
-		// named App logins: not a pattern over [bot], which any app installed
-		// on the repository would merge unrecorded work behind, and not a
-		// bare name, which whoever registers it would.
-		DescribeTable("refuses an author the list does not name, however much it looks like one",
+		// Leaving a body unread is a hole in every rule this check has, so it
+		// is two named App logins: not a pattern over [bot], which any app
+		// installed on the repository could assert anything unread behind, and
+		// not a bare name, which whoever registers it could.
+		//
+		// The body names a task on no board, because an unread body and a read
+		// one that names nothing are otherwise the same answer: both pass.
+		DescribeTable("reads an author's body where the list does not name it, however much it looks like one",
 			func(author string) {
-				got := invoke(args("check", "--author", author, "--body", body("bump a module\n"))...)
+				got := invoke(args("check", "--author", author, "--body", body("bump a module\n\nTask: V99\n"))...)
 				Expect(got.code).To(Equal(1), "error: %v", got.err)
+				Expect(got.stdout).To(ContainSubstring("is on this board"))
 			},
 			Entry("another app", "renovate[bot]"),
 			Entry("a human account named for the bot", "dependabot"),
@@ -402,9 +424,7 @@ var _ = Describe("the verbs that read the forge", func() {
 				Expect(got.code).To(Equal(1), "error: %v", got.err)
 				Expect(got.stdout).To(ContainSubstring(expect))
 			},
-			Entry("a body naming no task at all",
-				"a change with no trailer\n", "names no task"),
-			Entry("a bare none, which is the one-call fix for any red check",
+			Entry("a bare none, which says the merge was not task work and nothing about what it was",
 				"a change\n\nTask: none\n", "category"),
 			Entry("a body naming an id nothing declares and nobody registered",
 				"a change\n\nTask: V99\n", "is on this board"),

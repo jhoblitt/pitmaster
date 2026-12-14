@@ -172,6 +172,11 @@ func statusName(s task.Status) string {
 
 // adoptionBoundary is the boundary the log pins, where it holds one.
 //
+// It marks ONE thing and has only ever had one job: before it, the work was
+// tracked by hand, so none of the board's ids existed and no body could name
+// one. It is not the date a check went live and nothing dates that, because
+// nothing is demanded of a body (task/reconcile.go's head).
+//
 // The log's first event is an Adoption event whose Reason is the boundary as
 // an RFC 3339 time and nothing else -- the kind says what the time means --
 // and the migrate verb is the only thing that writes one. Nothing in the task
@@ -195,10 +200,10 @@ func adoptionBoundary(events []task.Event) (string, bool) {
 // neither.
 //
 // Neither is refused rather than taken to mean "every merge there has ever
-// been". That default reports all 717 of the first consumer's merged pull
-// requests as work the records cannot account for on the day the tool lands,
-// and a report whose findings are mostly history is the shape of report that
-// gets a check switched off (plan, Task 13).
+// been". A window with no start reads all 717 of the first consumer's merged
+// pull requests looking for trailers, and the 700-odd from before adoption
+// cannot name a task the board holds because the board's ids did not exist
+// when they merged.
 func boundary(v *viper.Viper, events []task.Event) (string, error) {
 	if since := strings.TrimSpace(v.GetString("since")); since != "" {
 		return since, nil
@@ -211,15 +216,17 @@ func boundary(v *viper.Viper, events []task.Event) (string, error) {
 
 // lookup is the forge-backed PRLookup the verbs that ask the forge share.
 //
-// The ids the board declares go in because a pull request naming an id no
-// definition declares is one this board cannot attribute, and the lookup is
-// what answers for that (forge.MergedWithoutTask).
+// The ids the board holds go in, both halves of them: what the plans declare
+// and what the log has registered. A trailer naming an id from neither names a
+// task nothing holds, which is the one thing the lookup reports about a body
+// (forge.MergedNamingUnknown), and leaving the log's half out would report
+// every pull request of a task registered in the log and declared in no plan.
 //
 // The concrete type comes back rather than the interface: the lookup answers
-// one question task.PRLookup does not ask -- which merged pull requests it
-// refused to read a trailer from, their bodies having been edited after they
-// merged -- and reportEdited is what makes that refusal visible.
-func lookup(ctx context.Context, v *viper.Viper, s session, since string) (*forge.Lookup, error) {
+// one question task.PRLookup does not ask -- which merged pull requests had
+// their bodies edited after they merged, so that no shipment is written from
+// one -- and reportEdited is what makes that skip visible.
+func lookup(ctx context.Context, v *viper.Viper, s session, events []task.Event, since string) (*forge.Lookup, error) {
 	repos := v.GetStringSlice("forge")
 	if len(repos) == 0 {
 		return nil, usagef("--forge names a repository to ask about, as owner/repo, and may be given more than once: work lands in more than one, and numbers collide across them")
@@ -231,7 +238,7 @@ func lookup(ctx context.Context, v *viper.Viper, s session, since string) (*forg
 	l, err := forge.New(forge.Options{
 		Repos: repos,
 		Since: at,
-		Known: s.ids(),
+		Known: held(s, events),
 		Run:   forge.GH(ctx),
 	})
 	if err != nil {
@@ -239,6 +246,23 @@ func lookup(ctx context.Context, v *viper.Viper, s session, since string) (*forg
 		return nil, usageError{err: err}
 	}
 	return l, nil
+}
+
+// held is every task id this board holds: the ones the plans declare and the
+// ones the log has registered, once each and in order.
+//
+// The two sets overlap almost entirely and neither contains the other. A task
+// registered from a review finding has no plan heading (design, "What is left
+// to the builder"), and a task the plans declare has no event until somebody
+// touches it.
+func held(s session, events []task.Event) []string {
+	ids := s.ids()
+	for i := range events {
+		if id := events[i].Task; id != "" && !slices.Contains(ids, id) {
+			ids = append(ids, id)
+		}
+	}
+	return ids
 }
 
 // reportEdited names the merged pull requests whose bodies were edited after

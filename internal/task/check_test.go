@@ -73,20 +73,22 @@ var _ = Describe("the pull-request check", func() {
 		Expect(checkProposal(chkBody("Task: V23"), "jhoblitt", chkClaimed())).To(BeEmpty())
 	})
 
-	It("fails a pull request whose body names no task at all", func() {
+	// The owner's ruling of 2026-12-14. A pull request naming no task is
+	// simply a pull request: several independent things go on in one
+	// repository, and a one-character typo fix is not a defect for having been
+	// nobody's scheduled task. This check reads a trailer that is there and
+	// demands none that is not.
+	It("passes a pull request whose body names no task at all", func() {
 		findings := checkProposal("What this pull request does, and no trailer.", "jhoblitt", chkClaimed())
-		found := chkOne(findings)
-		Expect(found.Kind).To(Equal(task.FindingUnnamed))
-		Expect(found.Loc).To(Equal(chkLoc))
-		Expect(found.Msg).To(ContainSubstring("none"))
-		Expect(task.ExitCode(findings)).To(Equal(1))
+		Expect(findings).To(BeEmpty())
+		Expect(task.ExitCode(findings)).To(Equal(0))
 	})
 
-	It("fails an empty body, which is the body a pull request opened by a script has", func() {
-		Expect(chkKinds(checkProposal("", "jhoblitt", chkClaimed()))).To(Equal([]task.FindingKind{task.FindingUnnamed}))
+	It("passes an empty body, which is the body a pull request opened by a script has", func() {
+		Expect(checkProposal("", "jhoblitt", chkClaimed())).To(BeEmpty())
 	})
 
-	It("fails a bare none, which is the one-call fix for any red check and so the predicted bypass", func() {
+	It("fails a bare none, which asserts that the merge was not task work and nothing about what it was", func() {
 		found := chkOne(checkProposal(chkBody("Task: none"), "jhoblitt", chkClaimed()))
 		Expect(found.Kind).To(Equal(task.FindingTrailer))
 		Expect(found.Msg).To(ContainSubstring("category"))
@@ -199,9 +201,15 @@ var _ = Describe("the pull-request check", func() {
 			To(Equal([]task.FindingKind{task.FindingExempt}))
 	})
 
-	It("exempts no other bot: the hole is dependabot's two logins and not every app", func() {
-		Expect(chkKinds(checkProposal("", "renovate[bot]", chkClaimed()))).
-			To(Equal([]task.FindingKind{task.FindingUnnamed}))
+	It("reads every other bot's body: the hole is dependabot's two logins and not every app", func() {
+		// An empty body passes for everybody now, so the spec needs a body
+		// whose reading is visible: this one names a task on no board, which
+		// is reported for an author whose body is read and reported for
+		// nobody whose body is not.
+		Expect(chkKinds(checkProposal(chkBody("Task: V99"), "renovate[bot]", chkClaimed()))).
+			To(Equal([]task.FindingKind{task.FindingAbsent}))
+		Expect(chkKinds(checkProposal(chkBody("Task: V99"), "dependabot[bot]", chkClaimed()))).
+			To(Equal([]task.FindingKind{task.FindingExempt}))
 	})
 
 	// The exemption matches a string the author of a pull request can
@@ -264,9 +272,10 @@ var _ = Describe("the pull-request check", func() {
 			task.AuthorType("User"), "dependabot[bot]", false),
 		// A type that is not Bot is the forge answering that this author is
 		// not an App, and a type nothing here recognizes is no reason to
-		// exempt either: refusing it costs a dependency bump reported as
-		// unattributed, which somebody reads, where admitting it would grant
-		// the exemption on a word this code cannot interpret.
+		// leave a body unread either: refusing it costs a dependency bump's
+		// changelog read for a trailer it does not have, which finds none,
+		// where admitting it would leave a body unread on a word this code
+		// cannot interpret.
 		Entry("a type GitHub's schema does not have",
 			task.AuthorType("DependabotActor"), "dependabot[bot]", false),
 		// No type is the workflow's position: it reads the author out of a
@@ -280,12 +289,12 @@ var _ = Describe("the pull-request check", func() {
 			task.AuthorType(""), "dependabot", false),
 	)
 
-	It("asks a human account named for the bot for a trailer like anybody else", func() {
-		// The whole of why the above matters: this body carries no trailer,
-		// and the login comparison is all that stands between it and the
-		// exemption.
-		Expect(chkKinds(checkProposal("Bumps something.", "dependabot", chkClaimed()))).
-			To(Equal([]task.FindingKind{task.FindingUnnamed}))
+	It("reads the body of a human account named for the bot, like anybody else's", func() {
+		// The whole of why the above matters: a body nobody reads can assert
+		// whatever it likes, and the login comparison is all that stands
+		// between this account and that.
+		Expect(chkKinds(checkProposal(chkBody("Task: V99"), "dependabot", chkClaimed()))).
+			To(Equal([]task.FindingKind{task.FindingAbsent}))
 	})
 })
 

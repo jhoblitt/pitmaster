@@ -192,7 +192,7 @@ var _ = Describe("the gh-backed lookup", func() {
 				_, second := lookup.MergedFor("S2")
 				Expect(second).NotTo(HaveOccurred())
 			}
-			_, err = lookup.MergedWithoutTask()
+			_, err = lookup.MergedNamingUnknown()
 			Expect(err).NotTo(HaveOccurred())
 
 			Expect(r.calls).To(HaveLen(2), "one call per repository and no more")
@@ -202,14 +202,15 @@ var _ = Describe("the gh-backed lookup", func() {
 			r.onePage("jhoblitt/rgw-go", merged(4, "2026-12-02T10:00:00Z", "a change\n\nTask: S1\n"))
 			lookup, err := build()
 			Expect(err).NotTo(HaveOccurred())
-			_, err = lookup.MergedWithoutTask()
+			_, err = lookup.MergedNamingUnknown()
 			Expect(err).NotTo(HaveOccurred())
 
 			// The DOCUMENT, not the answer. GraphQL prints an App's actor
 			// login as the bare slug, so a query selecting login alone
-			// exempted no dependency bot at all through this lookup while the
-			// workflow's own path exempted them: the exemption is decided
-			// from __typename, and it has to be asked for.
+			// matched no dependency bot at all through this lookup while the
+			// workflow's own path matched them: whether a body was composed by
+			// a machine is decided from __typename, and it has to be asked
+			// for.
 			Expect(sentQuery(r.calls)).To(MatchRegexp(`author\s*\{[^}]*\b__typename\b[^}]*\}`),
 				"the author selection must ask for __typename")
 		})
@@ -221,7 +222,7 @@ var _ = Describe("the gh-backed lookup", func() {
 
 			_, first := lookup.MergedFor("S1")
 			Expect(first).To(MatchError(ContainSubstring("not authenticated")))
-			_, second := lookup.MergedWithoutTask()
+			_, second := lookup.MergedNamingUnknown()
 			Expect(second).To(MatchError(ContainSubstring("not authenticated")))
 		})
 	})
@@ -331,21 +332,25 @@ var _ = Describe("the gh-backed lookup", func() {
 			Expect(err).To(MatchError(ContainSubstring("last Tuesday")))
 		})
 
-		It("reports a body edited after its merge as one this board cannot attribute", func() {
+		It("keeps a body edited after its merge out of the misnaming list, and carries it for Sync", func() {
 			r.onePage("jhoblitt/rgw-go",
 				editedAt(merged(69, "2026-12-02T10:00:00Z", "a change\n\nTask: S1\n"),
 					"2026-12-02T11:00:00Z"))
 			lookup, err := build()
 			Expect(err).NotTo(HaveOccurred())
 
-			// The body it would be attributed from is not the body that
-			// merged, which is exactly the question this list answers. The
-			// shipment is still Sync's to skip, and MergedFor still carries
-			// it so that Sync can.
-			unattributed, err := lookup.MergedWithoutTask()
+			// It used to be reported as a merge this board could not
+			// attribute. That finding is gone, and with it the reason: "the
+			// body moved" contradicts nothing the board asserts. The skip is
+			// still Sync's and the signal is EditedAfterMerge's.
+			misnamed, err := lookup.MergedNamingUnknown()
 			Expect(err).NotTo(HaveOccurred())
-			Expect(unattributed).To(HaveLen(1))
-			Expect(unattributed[0].String()).To(Equal("jhoblitt/rgw-go#69"))
+			Expect(misnamed).To(BeEmpty())
+
+			edited, err := lookup.EditedAfterMerge()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(edited).To(HaveLen(1))
+			Expect(edited[0].String()).To(Equal("jhoblitt/rgw-go#69"))
 
 			attributed, err := lookup.MergedFor("S1")
 			Expect(err).NotTo(HaveOccurred())
@@ -391,113 +396,137 @@ var _ = Describe("the gh-backed lookup", func() {
 		})
 	})
 
-	Describe("MergedWithoutTask", func() {
-		It("is every merged pull request this board cannot attribute", func() {
+	Describe("MergedNamingUnknown", func() {
+		It("is every merged pull request whose trailer names only ids this board does not hold", func() {
 			r.onePage("jhoblitt/rgw-go",
 				merged(20, "2026-12-02T10:00:00Z", "a change\n\nTask: S1\n"),
 				merged(21, "2026-12-02T11:00:00Z", "no trailer at all\n"),
 				merged(22, "2026-12-02T12:00:00Z", "an id nothing declares\n\nTask: V99\n"),
 				merged(23, "2026-12-02T13:00:00Z", "an answer\n\nTask: none (plan)\n"),
 				merged(24, "2026-12-02T14:00:00Z", "a trailer that will not parse\n\nTask: none\n"),
+				merged(25, "2026-12-02T15:00:00Z", "one real and one typo\n\nTask: S1, V99\n"),
 			)
 			lookup, err := build()
 			Expect(err).NotTo(HaveOccurred())
 
-			got, err := lookup.MergedWithoutTask()
+			got, err := lookup.MergedNamingUnknown()
 			Expect(err).NotTo(HaveOccurred())
 			var names []string
-			for _, pr := range got {
-				names = append(names, pr.String())
+			for _, m := range got {
+				names = append(names, m.PR.String())
 			}
-			// 20 names a task, and 23 answers none with the category of the
-			// work it did, which is a recorded answer and not an omission.
-			Expect(names).To(ConsistOf(
-				"jhoblitt/rgw-go#21", "jhoblitt/rgw-go#22", "jhoblitt/rgw-go#24"))
+			// Only #22. The rest assert nothing this board can disagree with:
+			// 20 names a task it holds; 21 names nothing, which is ordinary
+			// and not a finding (owner, 2026-12-14); 23 says outright that it
+			// was not task work; 24's trailer does not read, which the
+			// pull-request check reports where the author can answer it and
+			// which names no task here; and 25 names one task the board holds,
+			// so the board already accounts for that merge.
+			Expect(names).To(ConsistOf("jhoblitt/rgw-go#22"))
+			Expect(got[0].Named).To(Equal([]string{"V99"}), "the ids a reader can act on")
 		})
 
-		It("treats a Dependabot pull request as the dependency work it is", func() {
+		It("reports no merge that names no task, which is the whole of the 2026-12-14 ruling", func() {
+			// Eleven of the first consumer's merges are these -- the ones that
+			// landed during the conversion itself -- and every one of them
+			// used to be an error demanding evidence that could not exist.
+			r.onePage("jhoblitt/rgw-go",
+				merged(21, "2026-12-02T11:00:00Z", "a one-character typo fix\n"),
+				merged(26, "2026-12-02T12:00:00Z", ""),
+				merged(27, "2026-12-02T13:00:00Z", "reconfigure the repository's settings\n"),
+			)
+			lookup, err := build()
+			Expect(err).NotTo(HaveOccurred())
+
+			got, err := lookup.MergedNamingUnknown()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(got).To(BeEmpty())
+		})
+
+		It("reads nothing out of a Dependabot body, a machine having composed it", func() {
 			// The shape the live API returns, verified against
 			// jhoblitt/rgw-go#733, #745 and #746: typed Bot, and the login is
-			// the bare slug. Dependabot cannot write a trailer, and 32 of its
-			// pull requests merged in the window the first consumer adopts on.
-			bot := merged(30, "2026-12-02T10:00:00Z", "bump something\n")
+			// the bare slug. A changelog line that begins `task:` is a release
+			// note and not a claim, and 32 of these merged in the window the
+			// first consumer adopts on.
+			bot := merged(30, "2026-12-02T10:00:00Z", "bump something\n\nTask: V99\n")
 			bot.Author = map[string]any{"__typename": "Bot", "login": "dependabot"}
-			older := merged(31, "2026-12-02T11:00:00Z", "bump something older\n")
+			older := merged(31, "2026-12-02T11:00:00Z", "bump something older\n\nTask: V99\n")
 			older.Author = map[string]any{"__typename": "Bot", "login": "dependabot-preview"}
 			r.onePage("jhoblitt/rgw-go", bot, older)
 			lookup, err := build()
 			Expect(err).NotTo(HaveOccurred())
 
-			got, err := lookup.MergedWithoutTask()
+			got, err := lookup.MergedNamingUnknown()
 			Expect(err).NotTo(HaveOccurred())
 			Expect(got).To(BeEmpty())
 		})
 
-		It("exempts no other app, whatever the forge types it", func() {
+		It("reads every other app's body, whatever the forge types it", func() {
 			// Bot is what makes the bare slug readable as an App at all; it
-			// is not itself the exemption, which is dependabot's and not
-			// every app a repository installs.
-			renovate := merged(33, "2026-12-02T10:00:00Z", "bump something\n")
+			// is not itself a reason to leave a body unread, which is
+			// dependabot's and not every app a repository installs.
+			renovate := merged(33, "2026-12-02T10:00:00Z", "bump something\n\nTask: V99\n")
 			renovate.Author = map[string]any{"__typename": "Bot", "login": "renovate"}
 			r.onePage("jhoblitt/rgw-go", renovate)
 			lookup, err := build()
 			Expect(err).NotTo(HaveOccurred())
 
-			got, err := lookup.MergedWithoutTask()
+			got, err := lookup.MergedNamingUnknown()
 			Expect(err).NotTo(HaveOccurred())
 			Expect(got).To(HaveLen(1))
-			Expect(got[0].String()).To(Equal("jhoblitt/rgw-go#33"))
+			Expect(got[0].PR.String()).To(Equal("jhoblitt/rgw-go#33"))
 		})
 
 		It("falls back to the login where the forge states no type at all", func() {
 			// Not a shape GitHub returns, since the query asks for
 			// __typename -- it is what a schema change or an answer from
 			// something that is not GitHub looks like. The fallback accepts
-			// only the spellings a person's account cannot hold, so #35 is
-			// reported and #34 is not.
-			spelled := merged(34, "2026-12-02T10:00:00Z", "bump something\n")
+			// only the spellings a person's account cannot hold, so #35's body
+			// goes unread and #34's is read.
+			spelled := merged(34, "2026-12-02T10:00:00Z", "bump something\n\nTask: V99\n")
 			spelled.Author = map[string]any{"login": "dependabot[bot]"}
-			bare := merged(35, "2026-12-02T11:00:00Z", "bump something else\n")
+			bare := merged(35, "2026-12-02T11:00:00Z", "bump something else\n\nTask: V99\n")
 			bare.Author = map[string]any{"login": "dependabot"}
 			r.onePage("jhoblitt/rgw-go", spelled, bare)
 			lookup, err := build()
 			Expect(err).NotTo(HaveOccurred())
 
-			got, err := lookup.MergedWithoutTask()
+			got, err := lookup.MergedNamingUnknown()
 			Expect(err).NotTo(HaveOccurred())
 			Expect(got).To(HaveLen(1))
-			Expect(got[0].String()).To(Equal("jhoblitt/rgw-go#35"))
+			Expect(got[0].PR.String()).To(Equal("jhoblitt/rgw-go#35"))
 		})
 
-		It("reports a human account named for the bot, which is not the bot", func() {
+		It("reads the body of a human account named for the bot, which is not the bot", func() {
 			// The name is as available to a person as any other unregistered
 			// one, and the type is what says this is not the App: a human's
-			// author is a User, and the exemption needs a Bot.
-			impostor := merged(32, "2026-12-02T10:00:00Z", "bump something\n")
+			// author is a User, and leaving a body unread needs a Bot.
+			impostor := merged(32, "2026-12-02T10:00:00Z", "bump something\n\nTask: V99\n")
 			impostor.Author = map[string]any{"__typename": "User", "login": "dependabot"}
 			r.onePage("jhoblitt/rgw-go", nullEdit(impostor))
 			lookup, err := build()
 			Expect(err).NotTo(HaveOccurred())
 
-			got, err := lookup.MergedWithoutTask()
+			got, err := lookup.MergedNamingUnknown()
 			Expect(err).NotTo(HaveOccurred())
 			Expect(got).To(HaveLen(1))
-			Expect(got[0].String()).To(Equal("jhoblitt/rgw-go#32"))
+			Expect(got[0].PR.String()).To(Equal("jhoblitt/rgw-go#32"))
 		})
 
 		It("leaves out a pull request that merged at or before the boundary", func() {
 			r.onePage("jhoblitt/rgw-go",
-				merged(40, boundary, "exactly at the boundary\n"),
-				merged(41, "2026-11-30T10:00:00Z", "before it\n"),
-				merged(42, "2026-12-02T10:00:00Z", "after it\n"),
+				merged(40, boundary, "exactly at the boundary\n\nTask: V99\n"),
+				merged(41, "2026-11-30T10:00:00Z", "before it\n\nTask: V99\n"),
+				merged(42, "2026-12-02T10:00:00Z", "after it\n\nTask: V99\n"),
 			)
 			lookup, err := build()
 			Expect(err).NotTo(HaveOccurred())
 
-			got, err := lookup.MergedWithoutTask()
+			got, err := lookup.MergedNamingUnknown()
 			Expect(err).NotTo(HaveOccurred())
 			Expect(got).To(HaveLen(1))
-			Expect(got[0].String()).To(Equal("jhoblitt/rgw-go#42"))
+			Expect(got[0].PR.String()).To(Equal("jhoblitt/rgw-go#42"))
 		})
 	})
 
@@ -513,7 +542,7 @@ var _ = Describe("the gh-backed lookup", func() {
 
 			// A list read as complete when it is not is the silent pass the
 			// whole reconciliation exists to prevent.
-			_, err = lookup.MergedWithoutTask()
+			_, err = lookup.MergedNamingUnknown()
 			Expect(err).To(MatchError(ContainSubstring("truncated")))
 		})
 
@@ -522,7 +551,7 @@ var _ = Describe("the gh-backed lookup", func() {
 			lookup, err := build()
 			Expect(err).NotTo(HaveOccurred())
 
-			_, err = lookup.MergedWithoutTask()
+			_, err = lookup.MergedNamingUnknown()
 			Expect(err).To(MatchError(ContainSubstring("when")))
 		})
 

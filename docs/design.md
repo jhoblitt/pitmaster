@@ -1173,3 +1173,97 @@ what gets built, so they are recorded rather than left implicit.
 - Whether the orphan branch is protected, and how its loss would be detected.
 - The flood bar reads this tool rather than its own state file; the hand file
   is deleted.
+
+## Round 9, the owner's correction: there is no trailer requirement
+
+Eight rounds argued about how much a check should demand of a pull request's
+body and never asked whether it should demand anything. The owner settled it
+on 2026-12-14, and the ruling invalidates a premise every round above shares.
+
+**His words:** a one-off single-character typo fix "should not derail the
+entire pitmaster task management strategy because that PR wasn't part of a
+pre-scheduled task — that's madness. We don't want every PR to have to be part
+of a task."
+
+Multiple independent things go on in one repository, and that is normal rather
+than a defect to be reported. So the `unattributed` finding — the one every
+round above called the whole reason the tool exists — was wrong-headed from the
+first draft. **A pull request naming no task is not a finding of any severity.**
+Not an error, not a warning, and not an exception a reviewed file has to excuse.
+A trailer is an enrichment somebody opted into: where one is present `sync`
+records the shipment it names, and where none is, there is nothing to
+reconcile.
+
+### What the measurement said, read correctly
+
+Measured on the first consumer, `reconcile` was red by **eleven** out of the
+box: eleven merges that landed during the conversion itself, between the
+adoption boundary and the day the check went live, each reported as "work the
+records do not account for". The design's own answer to that had been a
+reviewed file of exceptions.
+
+That file was paperwork for a design error, and the earlier diagnosis — that
+the adoption boundary was doing two jobs, marking where the hand-kept history
+stops AND where the trailer requirement starts — was also wrong, or rather
+beside the point. Dating when a demand begins does not fix a demand that should
+never have existed; it only postpones it. **The adoption boundary keeps the one
+meaning it should always have had: before it, the work was tracked by hand.**
+No second boundary, and no event dating an enforcement start, because there is
+nothing to date.
+
+### A task is completable with no pull request at all
+
+The owner's second ruling, and his examples are reconfiguring GitHub
+repository settings and updating kernel command-line flags: real work that
+merges nothing. Verified against the code — `CloseRefusals` asks what the
+board says and `closingRefusals` asks what the evidence covers, and neither
+reads a shipment, a merge commit or the forge, so `close` already allowed it.
+What did not allow it was `reconcile`, which reported a task accepted with no
+merged pull request at error severity, and then needed a second finding at note
+severity to exempt the 195 tasks the migration closed by hand from the first —
+195 lines of report whose whole content was that a check was not checking
+something. Both are gone.
+
+### What survives, and why
+
+Reconciliation reports where two assertions disagree, and never an absence:
+
+- A merged body naming a task no board holds. The body asserts a task the board
+  says does not exist, which is a mistyped id nearly every time.
+- A heading the plans hold that no definition declares, and a definition
+  claiming a heading the plans dropped.
+- Criteria that moved after the acceptance pinned them, an override that should
+  have lapsed, a withdrawn judgment somebody had already built on, work merged
+  and unaccepted.
+
+One thing the owner named does **not** survive: a task the log records shipped
+whose pull request the forge says never merged. The lookup cannot answer it. It
+reports which pull requests it found merged in its window, so one missing from
+that answer may have failed to merge, may have merged before the boundary, or
+may have merged with a body naming nothing — which is every shipment the
+migration wrote from its reviewed table. A check that cannot tell those apart
+would manufacture exactly the errors this round removes, so it is recorded here
+as needing a per-pull-request query the lookup does not make, rather than built
+on a guess.
+
+### The bot exemption keeps its machinery and changes its job
+
+With nothing demanded of a body, Dependabot needs no exemption from a demand.
+What it still needs is for its body not to be READ: a changelog line beginning
+`task:` is a release note, not a claim its author made, and a finding raised
+against one is a finding nobody can answer. So the type-based rule stays and
+says that instead.
+
+### Measured, before and after
+
+`reconcile --repo <rgw-go> --forge jhoblitt/rgw-go`, against the real
+repository, on the day of the ruling:
+
+| | errors | warnings | notes |
+|---|---|---|---|
+| before | **11** (`unattributed`) | 51 | 195 (`adopted`) |
+| after | **0** | 51 | 0 |
+
+The 51 warnings are identical in both, nothing new is reported, and there is no
+exception file and no enforcement record anywhere. The 195 notes went with the
+finding they were an exemption from.

@@ -30,9 +30,12 @@ again, so running it on a timer and again on a merge notification is safe.
 Nothing un-ships. A shipment whose pull request was reverted stays, and the
 revert's own pull request is the next event.
 
+A trailer is an enrichment, never an obligation: a pull request that names no
+task is simply a pull request, and sync has nothing to record for one.
+
 Only tasks the log already holds events for are looked up. A merged pull
 request naming a task nobody registered is not a registration this verb may
-invent; it is what reconcile reports as unattributed.`,
+invent; it is what reconcile reports as naming a task on no board.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			s, err := load(v)
@@ -51,7 +54,7 @@ invent; it is what reconcile reports as unattributed.`,
 			if err != nil {
 				return err
 			}
-			prs, err := lookup(cmd.Context(), v, s, since)
+			prs, err := lookup(cmd.Context(), v, s, events, since)
 			if err != nil {
 				return err
 			}
@@ -88,14 +91,28 @@ invent; it is what reconcile reports as unattributed.`,
 func newReconcileCmd(v *viper.Viper) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "reconcile",
-		Short: "report every contradiction and every omission between the records and the forge",
+		Short: "report where two assertions about the same work disagree",
 		Long: `reconcile is the check that must be able to fail, and it exits non-zero when it does.
 
-It reports the records and the repository disagreeing about what exists -- a
-merged pull request this board cannot attribute, a task nobody tracks, a task
-accepted that the forge says never merged -- and, as warnings, the questions
-for a human: work merged and unaccepted, an override that has not lapsed, a
+It reports DISAGREEMENT and never absence. A merged pull request whose trailer
+names a task on no board is an error, because the body asserts a task the
+board says does not exist -- a mistyped id, usually. A heading the plans hold
+that no definition declares is an error for the same reason. As warnings it
+reports the questions for a human: work merged and unaccepted, criteria that
+moved since the acceptance pinned them, an override that has not lapsed, a
 withdrawn judgment somebody had already built on.
+
+What it does NOT report, and will not:
+
+  - A pull request that names no task. Several independent things go on in one
+    repository, and a typo fix is not a defect for having been nobody's
+    scheduled task. A trailer is an enrichment somebody opted into, and the
+    absence of an assertion disagrees with nothing.
+  - A task completed with no pull request at all. Reconfiguring a repository's
+    settings and changing a kernel's command line merge nothing, and the close
+    gate has never asked for a merge.
+  - A body a machine composed. A changelog line that begins "task:" is a
+    release note, not a claim.
 
 It exits 1 where any finding is at or above error severity, and also where it
 loaded no definitions or found no headings at all. Finding nothing to check is
@@ -122,7 +139,7 @@ sync's to record.`,
 			if err != nil {
 				return err
 			}
-			prs, err := lookup(cmd.Context(), v, s, since)
+			prs, err := lookup(cmd.Context(), v, s, events, since)
 			if err != nil {
 				return err
 			}
@@ -194,22 +211,27 @@ func countBySeverity(findings []task.Finding) string {
 func newCheckCmd(v *viper.Viper) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "check",
-		Short: "judge one pull request's body: does it name a task, and is that task claimed",
+		Short: "judge the trailer one pull request carries, where it carries one",
 		Long: `check tests ONE pull request and nothing else.
 
-The judgment is task.CheckProposal's: the body names a task, the task is on
-the board, its claim is live, and its prerequisites have reached their
-release. A shipment or an acceptance satisfies the claim test as well as a
-live claim does, since a follow-up naming a task that finished before the log
-existed must pass or honesty fails a check that Task: none passes.
+It checks a trailer that is PRESENT and demands none that is not. A pull
+request naming no task passes with nothing reported: it is simply a pull
+request, and nothing obliges one to be task work.
 
-Task: none is a recorded answer and passes, and it carries the category of the
-work it did instead: as a bare word it is the one-call fix for any red check,
-which makes it the predicted bypass. Whether the category matches what the
-pull request touched is not asked here -- that needs the pull request's file
-list, which this verb is not given.
+The judgment is task.CheckProposal's: a trailer that is there parses, every
+task it names is on the board, each one's claim is live, and each one's
+prerequisites have reached their release. A shipment or an acceptance
+satisfies the claim test as well as a live claim does, since a follow-up
+naming a task that finished before the log existed must pass.
 
-A dependency bot's pull request passes: it cannot write a trailer at all.
+Task: none passes and carries the category of the work it did instead: alone
+the word says nothing about what the merge was. Whether the category matches
+what the pull request touched is not asked here -- that needs the pull
+request's file list, which this verb is not given.
+
+A dependency bot's pull request passes with a note, and its body is read for
+nothing: a machine composed it, so a changelog line beginning "task:" is a
+release note rather than a claim.
 
 It does NOT run the repository-wide reconciliation. A required check that
 depended on every unrelated finding would make every merge wait on all of
@@ -280,12 +302,12 @@ It reads only, and never writes the log.`,
 			if task.ExitCode(found) == 0 {
 				return nil
 			}
-			return refusalf("this pull request does not record the work it is: %s", countBySeverity(found))
+			return refusalf("the trailer this pull request carries does not read against this board: %s", countBySeverity(found))
 		},
 	}
 	flags := cmd.Flags()
 	flags.String("body", "", "the file holding the pull request's body, or - for standard input")
-	flags.String("author", "", "the pull request's author, so that a bot which cannot write a trailer passes")
+	flags.String("author", "", "the pull request's author, so that a machine-composed body is read for nothing")
 	flags.String("pr", "", "the pull request this is, as owner/repo#number, which every finding names")
 	flags.String("base", "", "the pull request's merge base; with it, the dependency lines the head introduces are linted too")
 	return cmd

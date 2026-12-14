@@ -310,6 +310,15 @@ The fold's table is **total over every (state, kind) pair**, written out rather 
 
 ### Task 10: Reconciliation, including omission
 
+> **Superseded 2026-12-14, Tasks 10 and 13.** The owner ruled that nothing is
+> demanded of a pull request's body: a pull request naming no task is simply a
+> pull request, and the `unattributed` finding this plan calls the tool's whole
+> reason is deleted (design, "Round 9"). Wherever a step below says the check
+> fails a body with no trailer, or that `reconcile` reports a merge nobody
+> attributed, read it as the history of a premise that no longer holds. What
+> was built reads a trailer that is present and demands none that is not.
+
+
 **Files:** Create `reconcile.go`, `reconcile_test.go`
 
 **Interfaces:** Produces `func ParseTrailer(body string) ([]string, []string, error)` — the task ids and the `none` categories a pull-request body names; `func Sync(l *Log, prs PRLookup, since string) ([]Event, error)` — idempotent, derives `Shipped` from merged pull requests carrying a trailer, and is the only writer of that kind. **A pull request is identified as `owner/repo#number`, never a bare integer**: work lands in `jhoblitt/ceph` (54) and the go-ceph fork (17) as well as here, and bare numbers collide across all three. **`sync` reads the body as it stood at merge**, not as it stands now, or editing a merged pull request's body retroactively mints a shipment; **`sync` runs on a timer and on a merge notification**, and `status` prints its last-run age, because a board whose freshness is invisible is trusted exactly when it is wrong. **Nothing un-ships**: a `Shipped` for a pull request later reverted stays, and the revert's own pull request is the next event; `type Severity int`; `type Finding struct { Task, Kind, Detail string; Severity Severity }`; `func Reconcile(...) []Finding`; `type PRLookup interface { MergedFor(task string) ([]int, error); MergedWithoutTask() ([]int, error) }`.
@@ -350,6 +359,15 @@ The fold's table is **total over every (state, kind) pair**, written out rather 
 
 ### Task 13: Put recording where GitHub enforces it
 
+> **Superseded 2026-12-14, Tasks 10 and 13.** The owner ruled that nothing is
+> demanded of a pull request's body: a pull request naming no task is simply a
+> pull request, and the `unattributed` finding this plan calls the tool's whole
+> reason is deleted (design, "Round 9"). Wherever a step below says the check
+> fails a body with no trailer, or that `reconcile` reports a merge nobody
+> attributed, read it as the history of a premise that no longer holds. What
+> was built reads a trailer that is present and demands none that is not.
+
+
 **Files:** Create `.github/workflows/tasks.yml`; create `internal/task/trailer.go`, `trailer_test.go`; modify `Makefile`; retire `phase2-state.txt`; point `phase2_bar.py` and `ready.py` at the tool.
 
 **A required check is the strongest lever here, and it is weaker than it sounds.** Measured 2026-12-09: every `pull_request_target` run of `ledgers.yml` since 12-05 ends in `startup_failure`, nothing has merged since 12-01, and pull request #734 satisfied the required context with **its own copy of the workflow** — a required context is a string, and a branch that edits the workflow supplies it. So the check catches forgetting, not evasion, and `task reconcile` therefore **also runs on `main` after merge**, where a branch cannot have edited what judges it.
@@ -388,6 +406,15 @@ Tasks 1 and 3 are independent. Tasks 7 and 8 both modify `gate.go` and must not 
 > **Cut from this plan.** Requiring the check is a phase-gate decision taken
 > on measured trailer compliance, not a task here. The entry condition below
 > was also written against counts the owner's rulings changed.
+>
+> **And its premise is gone (2026-12-14).** "A pull request with no trailer
+> merges exactly as before, which is the status quo the whole design exists to
+> end" is the sentence the owner overruled: that status quo is correct, and a
+> trailerless pull request merging is not a defect. Steps 2 and 4 below ask for
+> a negative test and a block that nothing may now implement. Requiring the
+> check is still a decision someone may take -- what it would then enforce is a
+> trailer that is PRESENT reading against the board, never a trailer's
+> presence.
 
 **Why this is a task and not a sentence.** Every earlier round moved
 enforcement somewhere better and left *switching it on* as a clause. A check
