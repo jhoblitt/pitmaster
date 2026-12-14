@@ -169,6 +169,17 @@ func severityOf(kind FindingKind) Severity {
 	switch kind {
 	case FindingUntracked, FindingVacuous:
 		return SeverityError
+	// A name that resolves to no definition: a prerequisite, a range endpoint
+	// or a criteria file. A dependency must name a task that is defined, and
+	// anything else is an error (owner, 2026-12-14). It was a warning, on the
+	// reasoning that nothing can be wrongly released behind an edge that never
+	// opens -- true, and useless for diagnosis: a BC-99 typed for BC-9 was
+	// accepted in silence, the task blocked for ever, and one warning among
+	// fifty was the whole signal. The way past a dangling edge somebody means
+	// to keep for now is a force, named and recorded, which is the hatch the
+	// owner asked for (gate.go, RefusalUndeclared).
+	case FindingUnknown:
+		return SeverityError
 	// The pull-request check's kinds (check.go). They are errors for a reason
 	// of their own, stated there: each one is answerable in one line of the
 	// pull request's body, by the author who is looking at it. FindingAbsent

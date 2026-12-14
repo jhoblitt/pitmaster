@@ -306,6 +306,20 @@ var _ = Describe("ExitCode", func() {
 		Expect(task.ExitCode(load)).To(Equal(0))
 	})
 
+	It("is 1 for a prerequisite no definition declares, which is an error and not a worklist entry", func() {
+		// The owner's ruling of 2026-12-14: a dependency must name a task that
+		// is defined, and anything else is an error. It was a warning, and a
+		// BC-99 typed for BC-9 was accepted in silence behind an edge that can
+		// never open.
+		f := task.Finding{
+			Kind: task.FindingUnknown, Task: "V22", Loc: "plans/V.md:7",
+			Msg: "the prerequisite BC-99 names a task no definition declares",
+		}
+		Expect(f.Severity).To(Equal(task.SeverityUnset))
+		Expect(f.Level()).To(Equal(task.SeverityError))
+		Expect(task.ExitCode([]task.Finding{f})).To(Equal(1))
+	})
+
 	It("is 1 for a finding whose producer set no severity and whose kind is an error", func() {
 		f := task.Finding{Kind: task.FindingAbsent, Loc: "jhoblitt/rgw-go#669"}
 		Expect(f.Severity).To(Equal(task.SeverityUnset))

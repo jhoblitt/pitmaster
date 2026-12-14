@@ -1267,3 +1267,73 @@ repository, on the day of the ruling:
 The 51 warnings are identical in both, nothing new is reported, and there is no
 exception file and no enforcement record anywhere. The 195 notes went with the
 finding they were an exemption from.
+
+## Round 10, the owner's correction: a dependency must name a task that exists
+
+Every round above treated a prerequisite naming an id no definition declares as
+a worklist entry. The reasoning was a safety argument and it was sound: such an
+edge never opens, `released` answers false for a prerequisite the graph has no
+node for whatever the log says about that id, so nothing can be wrongly
+released behind one. `graph.go` said so outright — "that edge WAS read; its
+target is merely missing, and a missing prerequisite is already unresolved".
+
+**The owner's words:** "It should not be possible to add a task with a depends
+on that points to an undefined task without some sort of force flag", and then,
+sharper: "I want depends on to have to reference the ID of an already defined
+task. Anything else is an error."
+
+The safety argument answered the wrong question. Nothing is wrongly released,
+true — and a `BC-99` typed for `BC-9` was accepted in silence, the task blocked
+for ever, and the whole signal was one warning among fifty on a board whose
+findings are a list people scroll past. Safe and undiagnosable is not a state
+this design gets to be satisfied with.
+
+### What changed
+
+- **`unknown` is an error.** `severityOf` returns `SeverityError` for it, so a
+  reconciliation is red while a dangling edge stands, and `check` was already
+  reporting one a pull request introduces. The kind has a second producer, a
+  criteria file naming a task no definition declares, and that is the same
+  mistake with the same silent consequence, so it is an error too.
+- **The gates name it: `undeclared:<id>`.** It was reported as
+  `blocked:<id>`, which sent its reader to look up the progress of a task that
+  does not exist. The two call for different work — one is a task to wait for,
+  the other a line to correct — so they are different refusals, and only one of
+  them names an id that is missing.
+- **`force` is the hatch, unchanged.** The owner asked for "some sort of force
+  flag" and pitmaster has exactly one escape mechanism; a second would be a
+  second way to do one thing. A force over `claim:undeclared:BC-99` lets the
+  claim through and lapses the moment a definition declares `BC-99`, at which
+  point the ordinary `blocked:BC-99` takes over uncovered, because an override
+  names one refusal and no other.
+
+### What did not change, and why
+
+**It is not incompleteness.** Making it one would hold the task at `Draft` and
+raise `claim:incomplete` — the same refusal an unparsed declaration raises — so
+a typo would be indistinguishable from a line nobody could parse, and the id
+that is missing would not be named anywhere a gate reports. The edge was read;
+what is wrong is where it points, which a reading cannot be incomplete about.
+So the comment in `graph.go` still concludes that `unknown` is not
+incompleteness, for an opposite reason: not because it does not matter, but
+because incompleteness would say less about it than its own refusal does.
+
+**The error is a severity, not a returned `error`.** A load that failed outright
+on a dangling edge would take `status`, `show` and `force` itself down with it —
+and `force` is the hatch the owner required, which has to be reachable on
+exactly the board that has the problem. `error` in this codebase means
+`SeverityError`: the thing `ExitCode` is red for.
+
+**"Already defined" means the set, not the order.** Definitions are read from
+globs into a map; there is no file order to be earlier in, and a rule that made
+a declaration's validity depend on which file its prerequisite happens to live
+in would be a rule about filing rather than about the graph.
+
+### Measured
+
+`status --findings` against rgw-go, at `origin/main` on the day of the ruling:
+36 `flagged`, 14 `unparsed`, **0 `unknown`**. The rule changes no state that
+board holds. It did catch one edge introduced while the 50 declarations were
+being settled — `V0 to V14`, a range whose endpoint is not a task, rgw-go's V
+unit numbering going `V13d`, `V14a`, `V14b` with no bare `V14` — which is the
+rule doing the one job it exists for.

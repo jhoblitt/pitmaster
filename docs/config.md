@@ -202,7 +202,7 @@ a finding:
 |---|---|
 | `flagged` | The declaration was read but not settled: its rationale names an id the list does not, or the definition carries no declaration at all. |
 | `unparsed` | The declaration, or a criteria file, could not be read. |
-| `unknown` | A prerequisite, a range endpoint, or a criteria file names an id no definition declares. |
+| `unknown` | A prerequisite, a range endpoint, or a criteria file names an id no definition declares. **An error**, not a worklist entry. |
 | `duplicate` | Two definitions claim one id. The one in the earlier path is loaded, so a load is reproducible, and the other is reported. |
 
 **`flagged` and `unparsed` both mean the blocker list is incomplete**, so a
@@ -210,9 +210,25 @@ task carrying either must never be reported startable. A load cannot say that
 on the definition itself, so whatever derives startability reads the findings
 beside the definitions.
 
+**A dependency must name a task that is defined, and anything else is an
+error** (owner, 2026-12-14). "Defined" is a question about the set of
+definitions the `plans` globs load, not about file order: a declaration's
+validity cannot depend on which file its prerequisite happens to live in.
+
 An `unknown` prerequisite keeps its blocker. A blocker whose task has no
 definition is unresolved, which holds the task; dropping it would release one
-whose prerequisite nobody can find.
+whose prerequisite nobody can find. Because such an edge can never open, the
+gates raise `undeclared:<id>` for it and not `blocked:<id>`: one is a line to
+correct, the other is a task to wait for, and only the first names an id that
+does not exist. A dangling edge somebody means to keep for now is passed with
+a `force` over that name, which lapses the moment a definition declares the
+id.
+
+It is not incompleteness. A flagged or unparsed declaration holds its task at
+`Draft`, because nobody read what the task waits for; here the edge WAS read
+and what is wrong is where it points, so the task reports `blocked` and the
+refusal names the missing id -- which is the one thing somebody settling it
+needs.
 
 ## Adding a dialect
 
