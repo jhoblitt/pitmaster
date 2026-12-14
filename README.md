@@ -42,17 +42,25 @@ events record. Every flag reads `PITMASTER_<FLAG>` from the environment and a
 
 `sync` and `reconcile` ask GitHub through `gh`, once per `--forge` repository
 however many tasks they are asking about, and both work to the **adoption
-boundary**: the time after which a merged pull request is expected to name a
-task. `migrate` writes that boundary as the log's first event, so neither verb
-has to be told it again; with no boundary either in the log or in `--since`,
-both refuse rather than treat every merge the repository has ever had as
-unaccounted-for work.
+boundary**: the time before which the work was tracked by hand. That is the
+whole of what it means. `migrate` writes it as the log's first event, so
+neither verb has to be told it again; with no boundary either in the log or in
+`--since`, both refuse rather than read every merge the repository has ever had
+for trailers that cannot name a task the board holds.
 
 `sync` fails closed. A pull request whose body was edited **after** it merged
 mints no shipment — what the body claims now is not evidence of what it
 claimed then, and a shipment releases every dependent waiting on that task
 having merged — and neither does one the forge will not answer the question
 about. An edit before the merge is the ordinary flow and ships.
+
+A `Task: <id>` trailer is an **enrichment, never an obligation**. A pull
+request that names no task is simply a pull request: several independent things
+go on in one repository, and nothing here reports a merge that carries no
+trailer, at any severity. What `check` and `reconcile` read is a trailer
+somebody chose to write — one that does not parse, or one naming a task on no
+board. A task is likewise completable with no pull request at all: `close`
+judges a task's criteria and has never asked for a merge.
 
 `check` judges one pull request and runs no repository-wide reconciliation.
 With `--base <ref>` it also lints the dependency declarations the pull request

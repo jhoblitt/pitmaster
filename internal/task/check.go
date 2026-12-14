@@ -3,15 +3,26 @@ package task
 // The pull-request check is the one gate in this design that sits where
 // nobody can choose not to take it, and this file is its judgment.
 //
+// It checks a trailer that is PRESENT and never demands one. A pull request
+// naming no task passes, because a pull request naming no task is simply a
+// pull request: several independent things go on in one repository, and a
+// one-character typo fix is not a defect for having been nobody's scheduled
+// task (owner, 2026-12-14 -- see reconcile.go's head for the ruling). What
+// this reads is what an author chose to write: a trailer that does not parse,
+// a trailer naming a task on no board, a trailer naming a task nobody claimed.
+// Every one of those is answerable in one line of the body by the author who
+// is looking at it, which is why every one of them is an error here while a
+// reconciliation grades its findings.
+//
 // What it catches is FORGETTING. It does not catch evasion, and saying so is
 // part of the design rather than an admission: a required context is a
 // string, and the workflow that answers for that string can be edited by the
 // branch it judges -- the first consumer's pull request #734 satisfied its own
 // required context with its own copy of the workflow. Every rule below is
-// written against the honest mistake: a pull request nobody wrote a trailer
-// for, a task nobody claimed, a dependency line somebody added that nothing
-// can read. An author who means to get round them has a one-line edit
-// available, and no check this package could write closes that.
+// written against the honest mistake: a mistyped id, a task nobody claimed, a
+// dependency line somebody added that nothing can read. An author who means to
+// get round them has a one-line edit available, and no check this package
+// could write closes that.
 //
 // Two things this check deliberately does not do, and they are what keep it
 // usable:
@@ -44,14 +55,6 @@ import (
 // and it has nothing to say that the author cannot answer in one line of its
 // body.
 const (
-	// FindingUnnamed reports a pull request whose body names no task at all.
-	// It is the answer the practice this tool replaces did not have: 248 of
-	// the 460 pull requests merged since the first consumer's phase 2 began
-	// are plan, registry, process or dependency work, so a scheme with no
-	// answer for them is bypassed on its first day. `Task: none` with a
-	// category is that answer, and silence is not one of the answers.
-	FindingUnnamed FindingKind = "unnamed"
-
 	// FindingTrailer reports a trailer that does not read: a bare `none`
 	// carrying no category, a `Task:` line naming nothing, a body that both
 	// names a task and says none. The message is ParseTrailer's, which says
@@ -61,6 +64,13 @@ const (
 	// FindingAbsent reports a trailer naming a task on no board: no
 	// definition declares it and the log has never registered it. A typo is
 	// the ordinary cause, and a trailer nobody can look up records nothing.
+	//
+	// A reconciliation produces it too, for a MERGED body that named such an
+	// id (reconcile.go, reconcileMisnamed). It is the one thing left of the
+	// check that used to report every merge naming no task, and the one thing
+	// that survived for a reason: a body naming nothing asserts nothing, while
+	// a body naming an id nothing declares asserts that a task exists which the
+	// board says does not.
 	FindingAbsent FindingKind = "absent"
 
 	// FindingUnclaimed reports a trailer naming a task whose claim is not
@@ -91,39 +101,39 @@ const (
 	// visible.
 	FindingUnread FindingKind = "unread"
 
-	// FindingExempt reports a pull request this check never asked for a
-	// trailer. Dependabot's 32 pull requests cannot write one -- the forge
-	// composes the body -- so a dependency bot's pull request is read as
-	// `none: dependency` automatically. The exemption is a note rather than
-	// silence, so that a reader can see that it was applied and to what.
+	// FindingExempt reports a pull request whose body this check read nothing
+	// out of, because a machine composed it.
+	//
+	// Nothing demands a trailer any more, so this is no longer an exemption
+	// from a demand. What it is instead is the statement that a machine-written
+	// body asserts nothing its author meant: Dependabot's 32 pull requests in
+	// the first consumer's window carry a changelog nobody typed, and a line of
+	// one that happens to begin `task:` is not a claim about a task -- it is a
+	// release note. Reading one would produce a finding whose author cannot
+	// answer it in any number of lines.
+	//
+	// It is a note rather than silence, so that a reader can see that a body
+	// went unread and whose.
 	FindingExempt FindingKind = "exempt"
 )
 
-// dependencyBots are the authors whose pull requests are read as
-// `none: dependency` with no trailer.
+// dependencyBots are the authors whose bodies are composed by a machine and so
+// read for no trailer at all.
 //
-// It is a list of two logins and not a pattern over `[bot]`, because the
-// exemption is the one hole in the trailer rule and widening it to every bot
-// would make any app installed on the repository able to merge unrecorded
-// work. A third bot is a deliberate addition here, in a reviewed commit.
+// It is a list of two logins and not a pattern over `[bot]`, because reading
+// nothing out of a body is a hole in every rule this file has, and widening it
+// to every bot would make any app installed on the repository able to assert
+// anything unread. A third bot is a deliberate addition here, in a reviewed
+// commit.
 //
 // They are spelled <name>[bot], which is what both normalizers produce:
 // appLogin for gh's app/<name>, and botLogin for the bare slug GraphQL returns
 // once the forge has typed that actor a Bot.
 var dependencyBots = []string{"dependabot[bot]", "dependabot-preview[bot]"}
 
-// dependencyCategory is the category a dependency bot's pull request is
-// recorded under, and is the word a human would have written.
+// dependencyCategory is the kind of work a dependency bot's pull request is
+// reported as, and is the word a human would have written.
 const dependencyCategory = "dependency"
-
-// trailerCategories is what the message of an unnamed pull request suggests.
-// It is guidance and not a vocabulary this check enforces: four categories
-// fit about two thirds of the honest cases, so `other` with a stated reason
-// is legal and validating the word would only force the rest into a wrong
-// one. Which `none` answers deserve a second look is a reconciliation's
-// question -- it lists the ones that touched product code -- and not this
-// check's, which would have to guess from a path.
-const trailerCategories = "plan, registry, process, dependency, or other with a one-line reason"
 
 // AuthorType is what a forge says an author IS, as against what it is called.
 //
@@ -157,8 +167,8 @@ const AuthorBot AuthorType = "Bot"
 // actor's login.
 const botSuffix = "[bot]"
 
-// DependencyBotActor reports whether an author cannot write a trailer, from
-// the type a forge stated and the login it printed.
+// DependencyBotActor reports whether an author's body was composed by a
+// machine, from the type a forge stated and the login it printed.
 //
 // It exists because one App has three logins. GraphQL's Bot.login is the bare
 // slug -- `dependabot` -- while REST's user.login and a workflow event's are
@@ -174,14 +184,17 @@ const botSuffix = "[bot]"
 //
 //   - AuthorBot. The author is an App's actor, so all three spellings of its
 //     login name the same account and are read as one. The list still decides
-//     WHICH bot -- a Bot typed `renovate` is not exempt -- because the
-//     exemption is dependabot's and not every app installed on a repository.
+//     WHICH bot -- a Bot typed `renovate` is not one -- because leaving a body
+//     unread is dependabot's and not every app installed on a repository.
 //   - Any other stated type. No exemption, whatever the login says. The forge
 //     has answered what this author is and it is not an App, and a login has
 //     nothing to add to that.
 //   - No type at all. The login rule, DependencyBot, which is what a caller
 //     holding only a login gets and accepts only the two spellings a person's
 //     account cannot hold.
+//
+// Falling back wrongly costs one unread body read, which is a finding somebody
+// can look at, and never a body left unread that a person wrote.
 func DependencyBotActor(kind AuthorType, login string) bool {
 	switch kind {
 	case AuthorBot:
@@ -193,8 +206,8 @@ func DependencyBotActor(kind AuthorType, login string) bool {
 	}
 }
 
-// DependencyBot reports whether an author cannot write a trailer, from a login
-// and nothing else.
+// DependencyBot reports whether an author's body was composed by a machine,
+// from a login and nothing else.
 //
 // It is exported because it is what a caller with no type has: the workflow
 // reads the author out of a pull_request event, where a login is the whole of
@@ -208,10 +221,10 @@ func DependencyBotActor(kind AuthorType, login string) bool {
 // any other. The suffix is never stripped, from either side, and never added:
 // an account named for a bot is not that bot -- <name> and <name>[bot] are two
 // different accounts and only the second can be an App -- so matching a bare
-// login would hand this exemption to whoever registered the name. The
-// exemption is the one hole in the trailer rule and this matches on a string
-// the author of a pull request can influence, so the string it matches has to
-// be one only an App can hold.
+// login would let whoever registered the name have their body go unread.
+// Leaving a body unread is a hole in every rule this file has and this matches
+// on a string the author of a pull request can influence, so the string it
+// matches has to be one only an App can hold.
 func DependencyBot(author string) bool {
 	return dependencyBot(appLogin(author))
 }
@@ -265,21 +278,24 @@ type Proposal struct {
 	Body string
 
 	// Author is the forge login that opened the pull request, read for one
-	// reason: a dependency bot cannot write a trailer, and failing 32 pull
-	// requests nobody can fix is how a check gets switched off.
+	// reason: a machine-composed body asserts nothing its author meant, so
+	// nothing is read out of one (FindingExempt).
 	Author string
 }
 
 // CheckProposal is every reason this check refuses one pull request. An empty
 // list is a pull request it passes.
 //
-// The tests are: the body names a task, the task is on the board, its claim
-// is live, and its prerequisites have reached their release. A shipment or an
-// acceptance satisfies the claim test as well as a live claim does -- see
-// taskFindings, where that rule's reason is -- and nothing here compares the
-// claimant with the author: the sanctioned handoff has the implementer claim
-// and the controller ship, so caring who shipped would make the handoff
-// illegal.
+// It tests a trailer that is there and asks for none that is not. A body
+// naming no task passes with no finding at all: that is the owner's ruling of
+// 2026-12-14, and the reason is in this file's head. So the tests are: a
+// trailer that is present parses, every task it names is on the board, each
+// one's claim is live, and each one's prerequisites have reached their
+// release. A shipment or an acceptance satisfies the claim test as well as a
+// live claim does -- see taskFindings, where that rule's reason is -- and
+// nothing here compares the claimant with the author: the sanctioned handoff
+// has the implementer claim and the controller ship, so caring who shipped
+// would make the handoff illegal.
 //
 // Several tasks are accepted, because work does not come one task to a pull
 // request: 4 of the first consumer's merged pull requests carried two tasks
@@ -289,21 +305,21 @@ type Proposal struct {
 func CheckProposal(p Proposal, g Graph, defs map[string]Def, st map[string]State) []Finding {
 	loc := p.PR.String()
 	if DependencyBot(p.Author) {
-		return []Finding{report(FindingExempt, "", loc, p.Author+
-			" cannot write a trailer, so this pull request is recorded as none: "+dependencyCategory+" and no task is asked for")}
+		return []Finding{report(FindingExempt, "", loc, "a machine composed the body of this "+
+			dependencyCategory+" pull request, so "+p.Author+
+			" asserted nothing in it and nothing was read out of it")}
 	}
 
-	named, categories, err := ParseTrailer(p.Body)
+	named, _, err := ParseTrailer(p.Body)
 	switch {
 	case err != nil:
 		return []Finding{report(FindingTrailer, "", loc, err.Error())}
-	case len(named) == 0 && len(categories) == 0:
-		return []Finding{report(FindingUnnamed, "", loc,
-			"this pull request names no task: a "+trailerLabel+" <id> line names the task it is work on, or "+
-				trailerLabel+" "+noneWord+" (<category>) records that it is not task work -- "+trailerCategories)}
 	case len(named) == 0:
-		// A recorded none. The category is the record; this check does not
-		// read it, and nothing below applies.
+		// A body that names no task, and a body that says `none` with the
+		// category of the work it did instead. Neither names a task, and
+		// nothing below applies to either: the first asserts nothing, and the
+		// second asserts that it is not task work, which is not a claim about
+		// a task that this could check.
 		return nil
 	}
 

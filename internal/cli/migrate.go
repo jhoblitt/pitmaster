@@ -34,11 +34,13 @@ and a task with no line at all is waiting.
 
 Four kinds of event, in this order:
 
-  adoption            the boundary after which a merged pull request is
-                      expected to name a task. It is the log's FIRST event,
-                      and without it nothing bounds the omission check: every
-                      pull request the repository ever merged would be work
-                      the records cannot account for.
+  adoption            the boundary before which the work was tracked by
+                      hand. It is the log's FIRST event, and that is the whole
+                      of what it means: nothing demands a trailer of a pull
+                      request, so nothing dates a demand. What it bounds is
+                      the window the forge is read in -- a body from before it
+                      cannot name a task the board holds, because the board's
+                      ids did not exist yet.
   registered          one per seeded task that the hand records do not close.
                       A task with no event has no status at all, so without
                       these the board would show the open work as
@@ -74,7 +76,7 @@ adoption boundary and a second close for every finished task.`,
 	flags.String("hand", "", "the hand-kept record of what is done and what is under way")
 	flags.String("ledgers", "", "the directory of ledgers that corroborate a merge")
 	flags.String("shipments", "", "the reviewed task-to-pull-request table, YAML; omit where there is no history to recover")
-	flags.String("since", "", "the adoption boundary, RFC 3339: merges after it are expected to name a task")
+	flags.String("since", "", "the adoption boundary, RFC 3339: before it the work was tracked by hand")
 	flags.Bool("dry-run", false, "print what would be written and write nothing")
 	return cmd
 }
@@ -116,7 +118,7 @@ func migration(v *viper.Viper) (plan, error) {
 		return plan{}, err
 	}
 	since, err := required(v, "since",
-		"the adoption boundary is the log's first event, and the omission check has no scope without it")
+		"the adoption boundary is the log's first event, and the window the forge is read in starts there")
 	if err != nil {
 		return plan{}, err
 	}
@@ -315,15 +317,15 @@ func trailerFor(id string) string {
 
 func (t table) MergedFor(id string) ([]task.PR, error) { return t.byTask[id], nil }
 
-// MergedWithoutTask is empty, and that is "the table does not answer this"
+// MergedNamingUnknown is empty, and that is "the table does not answer this"
 // rather than "there are none" -- a difference this type cannot express,
 // because task.PRLookup has one arm here and not two.
 //
 // So this lookup goes to task.Sync and must never go to task.Reconcile, which
-// would read the silence as a window holding no unattributed merge and report
-// nothing wrong. The forge lookup is what answers that question; recover is
-// the only caller here, and it calls Sync.
-func (t table) MergedWithoutTask() ([]task.PR, error) { return nil, nil }
+// would read the silence as a window in which no body named an id the board
+// cannot place and report nothing wrong. The forge lookup is what answers that
+// question; recover is the only caller here, and it calls Sync.
+func (t table) MergedNamingUnknown() ([]task.Misnamed, error) { return nil, nil }
 
 // report prints the migration, in the tense the caller is in.
 func (p plan) report(w io.Writer, tense string) {

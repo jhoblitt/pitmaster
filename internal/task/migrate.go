@@ -277,10 +277,10 @@ const commentMark = "#"
 // writer of that kind, and the history it cannot derive is the committed
 // task-to-pull-request table (ParseShipmentTable). No Registered: a
 // ClosedAtAdoption event folds a task the log never registered straight to
-// done (fold.go). And no Adoption: the log's first event pins the commit after
-// which a merged pull request is expected to name a task (event.go, Adoption),
-// and neither a hand file nor a ledger names a commit, so the command that
-// runs the migration appends it from the boundary it is given.
+// done (fold.go). And no Adoption: the log's first event pins the boundary
+// before which the work was tracked by hand (event.go, Adoption), and neither
+// a hand file nor a ledger names a time, so the command that runs the
+// migration appends it from the boundary it is given.
 //
 // The events are in their task ids' order, so that two runs over one hand file
 // produce one log and a dry run can be diffed against what was appended. The

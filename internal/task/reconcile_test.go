@@ -48,19 +48,20 @@ var (
 )
 
 // recLookup is the forge the specs answer for: merged pull requests by task,
-// the ones no task claims, and the questions it was asked -- which is how a
-// spec shows that an exempt task was never looked up at all.
+// the ones whose trailers named a task no board holds, and the questions it
+// was asked -- which is how a spec shows that a task was never looked up at
+// all.
 //
 // It is written by hand rather than generated: this task creates two files,
 // and what the specs need of a lookup is a seeded answer and an error, not a
 // record of call arguments (plan.md, Task 10, "PRLookup is an interface").
 type recLookup struct {
-	byTask  map[string][]task.PR
-	without []task.PR
-	err     error
+	byTask   map[string][]task.PR
+	misnamed []task.Misnamed
+	err      error
 
 	asked   []string
-	orphans int
+	unknown int
 }
 
 func (l *recLookup) MergedFor(id string) ([]task.PR, error) {
@@ -71,17 +72,17 @@ func (l *recLookup) MergedFor(id string) ([]task.PR, error) {
 	return l.byTask[id], nil
 }
 
-func (l *recLookup) MergedWithoutTask() ([]task.PR, error) {
-	l.orphans++
+func (l *recLookup) MergedNamingUnknown() ([]task.Misnamed, error) {
+	l.unknown++
 	if l.err != nil {
 		return nil, l.err
 	}
-	return l.without, nil
+	return l.misnamed, nil
 }
 
 // recQuiet is a lookup that reports a merged pull request for every task the
-// specs' definitions declare and no unattributed one, so that a spec asserting
-// a finding is the only thing that produces one.
+// specs' definitions declare and no misnaming body, so that a spec asserting a
+// finding is the only thing that produces one.
 func recQuiet() *recLookup {
 	return &recLookup{byTask: map[string][]task.PR{
 		"V22": {recPR(669)},
@@ -278,7 +279,7 @@ var _ = Describe("task.PR", func() {
 var _ = Describe("ExitCode", func() {
 	It("is 1 when a finding is at or above error severity, which is the code a check that cannot fail would never return", func() {
 		Expect(task.ExitCode([]task.Finding{
-			{Kind: task.FindingUnattributed, Severity: task.SeverityError},
+			{Kind: task.FindingUntracked, Severity: task.SeverityError},
 		})).To(Equal(1))
 	})
 
@@ -289,7 +290,7 @@ var _ = Describe("ExitCode", func() {
 	It("is 0 over warnings and notes, so a board with work awaiting acceptance is not red", func() {
 		Expect(task.ExitCode([]task.Finding{
 			{Kind: task.FindingUnaccepted, Severity: task.SeverityWarn},
-			{Kind: task.FindingAdopted, Severity: task.SeverityNote},
+			{Kind: task.FindingExempt, Severity: task.SeverityNote},
 		})).To(Equal(0))
 	})
 
@@ -306,14 +307,14 @@ var _ = Describe("ExitCode", func() {
 	})
 
 	It("is 1 for a finding whose producer set no severity and whose kind is an error", func() {
-		f := task.Finding{Kind: task.FindingUnattributed, Loc: "jhoblitt/rgw-go#669"}
+		f := task.Finding{Kind: task.FindingAbsent, Loc: "jhoblitt/rgw-go#669"}
 		Expect(f.Severity).To(Equal(task.SeverityUnset))
 		Expect(f.Level()).To(Equal(task.SeverityError))
 		Expect(task.ExitCode([]task.Finding{f})).To(Equal(1))
 	})
 
 	It("reads the producer's severity where it set one", func() {
-		f := task.Finding{Kind: task.FindingAdopted, Severity: task.SeverityError}
+		f := task.Finding{Kind: task.FindingExempt, Severity: task.SeverityError}
 		Expect(f.Level()).To(Equal(task.SeverityError))
 	})
 })
@@ -630,13 +631,16 @@ var _ = Describe("Reconcile", func() {
 		Expect(task.ExitCode(findings)).To(Equal(0))
 	})
 
-	Describe("the omission", func() {
-		It("reports a merged pull request naming no task, at error severity", func() {
-			lk.without = []task.PR{recPR(800), recPR(799)}
+	Describe("a trailer naming a task on no board", func() {
+		It("reports it at error severity, because the body asserts a task the board says does not exist", func() {
+			lk.misnamed = []task.Misnamed{
+				{PR: recPR(800), Named: []string{"V99"}},
+				{PR: recPR(799), Named: []string{"F41x"}},
+			}
 			findings := recReconcile(recRecords(recDefs(), nil), lk)
 
 			Expect(recKinds(findings)).To(Equal([]task.FindingKind{
-				task.FindingUnattributed, task.FindingUnattributed,
+				task.FindingAbsent, task.FindingAbsent,
 			}))
 			Expect(findings[0].Level()).To(Equal(task.SeverityError))
 			Expect(findings[0].Loc).To(Equal("jhoblitt/rgw-go#799"), "the pull requests in a fixed order")
@@ -644,164 +648,44 @@ var _ = Describe("Reconcile", func() {
 			Expect(task.ExitCode(findings)).To(Equal(1))
 		})
 
+		It("names the ids the trailer named, which is the part a reader can act on", func() {
+			lk.misnamed = []task.Misnamed{{PR: recPR(800), Named: []string{"F41x"}}}
+			f := recOne(recReconcile(recRecords(recDefs(), nil), lk), task.FindingAbsent)
+			Expect(f.Msg).To(ContainSubstring("F41x"))
+		})
+
 		It("names the repository a pull request merged in, so three repositories' numbers cannot be confused", func() {
-			lk.without = []task.PR{{Owner: recOwner, Repo: recThere, Number: 669, MergedAt: recMerged}}
-			Expect(recOne(recReconcile(recRecords(recDefs(), nil), lk), task.FindingUnattributed).Loc).
+			lk.misnamed = []task.Misnamed{
+				{PR: task.PR{Owner: recOwner, Repo: recThere, Number: 669, MergedAt: recMerged}, Named: []string{"V99"}},
+			}
+			Expect(recOne(recReconcile(recRecords(recDefs(), nil), lk), task.FindingAbsent).Loc).
 				To(Equal("jhoblitt/ceph#669"))
 		})
 	})
 
-	Describe("the reviewed record of what was not task work", func() {
-		It("reports a recorded merge as a note and not an error, so the check goes green on it", func() {
-			lk.without = []task.PR{ntPR(731)}
-			r := recRecords(recDefs(), nil)
-			r.NonTask = ntRecordFor(ntPR(731))
-
-			findings := recReconcile(r, lk)
-			Expect(recKinds(findings)).To(Equal([]task.FindingKind{task.FindingNontask}))
-			Expect(findings[0].Level()).To(Equal(task.SeverityNote))
-			Expect(findings[0].Loc).To(Equal("jhoblitt/rgw-go#731"))
+	Describe("a merge that names no task", func() {
+		// The owner's ruling of 2026-12-14, and the reason this change exists:
+		// several independent things go on in one repository, and a pull
+		// request that is nobody's scheduled task is not a defect. The lookup
+		// reports no such merge at all, and a reconciliation over a lookup
+		// reporting none is green.
+		It("is not a finding of any severity", func() {
+			findings := recReconcile(recRecords(recDefs(), nil), lk)
+			Expect(findings).To(BeEmpty())
 			Expect(task.ExitCode(findings)).To(Equal(0))
 		})
 
-		It("says in the note what was recorded and where, so a reader is told more than that something was", func() {
-			lk.without = []task.PR{ntPR(731)}
-			r := recRecords(recDefs(), nil)
-			r.NonTask = ntRecordFor(ntPR(731))
-
-			note := recOne(recReconcile(r, lk), task.FindingNontask)
-			Expect(note.Msg).To(ContainSubstring("process"), "the category a Task: none trailer would have carried")
-			Expect(note.Msg).To(ContainSubstring("the conversion's own tooling"), "the row's stated reason")
-			Expect(note.Msg).To(ContainSubstring(ntCommitFor(731)), "the merge the row was checked against")
-			Expect(note.Msg).To(ContainSubstring("docs/tasks/nontask.yml:1"), "the row a reviewer reads")
-		})
-
-		It("leaves every merge the record does not name an error", func() {
-			lk.without = []task.PR{ntPR(731), ntPR(732)}
-			r := recRecords(recDefs(), nil)
-			r.NonTask = ntRecordFor(ntPR(731))
-
-			findings := recReconcile(r, lk)
-			Expect(recOne(findings, task.FindingNontask).Loc).To(Equal("jhoblitt/rgw-go#731"))
-			Expect(recOne(findings, task.FindingUnattributed).Loc).To(Equal("jhoblitt/rgw-go#732"))
-			Expect(task.ExitCode(findings)).To(Equal(1))
-		})
-
-		It("refuses a row whose merge commit is not the pull request's, naming both, and leaves the merge unattributed", func() {
-			// The commit is the one part of a row a reviewer can check without
-			// taking anybody's word. Matched on the number alone it would be
-			// decorative, and the row would excuse whatever that number turned
-			// out to have merged.
-			lk.without = []task.PR{ntPR(731)}
-			r := recRecords(recDefs(), nil)
-			r.NonTask = ntRecordFor(ntPR(731))
-			r.NonTask[0].Commit = ntCommitFor(999)
-
-			findings := recReconcile(r, lk)
-			unchecked := recOne(findings, task.FindingUnchecked)
-			Expect(unchecked.Level()).To(Equal(task.SeverityError))
-			Expect(unchecked.Loc).To(Equal("docs/tasks/nontask.yml:1"), "the row somebody has to go and fix")
-			Expect(unchecked.Msg).To(ContainSubstring(ntCommitFor(999)), "the commit the row attests to")
-			Expect(unchecked.Msg).To(ContainSubstring(ntCommitFor(731)), "the commit the forge says it merged as")
-
-			Expect(recOne(findings, task.FindingUnattributed).Loc).To(Equal("jhoblitt/rgw-go#731"),
-				"a row that does not match is not a row that excuses anything")
-			Expect(recOf(findings, task.FindingNontask)).To(BeEmpty())
-			Expect(task.ExitCode(findings)).To(Equal(1))
-		})
-
-		It("refuses a row where the lookup does not say what merged, rather than letting the silence excuse it", func() {
-			// "the commits differ" and "nobody said what merged" are the pair
-			// this package already keeps for an edited body, and neither of
-			// them is an answer that excuses a merge.
-			undated := ntPR(731)
-			undated.MergeCommit = ""
-			lk.without = []task.PR{undated}
-			r := recRecords(recDefs(), nil)
-			r.NonTask = ntRecordFor(ntPR(731))
-
-			findings := recReconcile(r, lk)
-			unchecked := recOne(findings, task.FindingUnchecked)
-			Expect(unchecked.Msg).To(ContainSubstring("does not say what jhoblitt/rgw-go#731 merged as"))
-			Expect(recOne(findings, task.FindingUnattributed).Loc).To(Equal("jhoblitt/rgw-go#731"))
-			Expect(recOf(findings, task.FindingNontask)).To(BeEmpty())
-			Expect(task.ExitCode(findings)).To(Equal(1))
-		})
-
-		It("takes a lookup's merge commit in either case, the spelling being nobody's assertion", func() {
-			upper := ntPR(731)
-			upper.MergeCommit = strings.ToUpper(upper.MergeCommit)
-			lk.without = []task.PR{upper}
-			r := recRecords(recDefs(), nil)
-			r.NonTask = ntRecordFor(ntPR(731))
-
-			Expect(recKinds(recReconcile(r, lk))).To(Equal([]task.FindingKind{task.FindingNontask}))
-		})
-
-		It("reports a row whose commit does not match once, and not again as a row that matched nothing", func() {
-			lk.without = []task.PR{ntPR(731)}
-			r := recRecords(recDefs(), nil)
-			r.NonTask = ntRecordFor(ntPR(731))
-			r.NonTask[0].Commit = ntCommitFor(999)
-
-			findings := recReconcile(r, lk)
-			Expect(recOf(findings, task.FindingUnmatched)).To(BeEmpty())
-			Expect(recOf(findings, task.FindingContradicted)).To(BeEmpty())
-		})
-
-		It("refuses a row naming a pull request this board attributes to a task, which is a contradiction and not a no-op", func() {
-			// recQuiet attributes #671 to S13, so the row and the board say two
-			// different things about one merge.
-			r := recRecords(recDefs(), nil)
-			r.NonTask = ntRecordFor(recPR(671))
-
-			finding := recOne(recReconcile(r, lk), task.FindingContradicted)
-			Expect(finding.Level()).To(Equal(task.SeverityError))
-			Expect(finding.Loc).To(Equal("docs/tasks/nontask.yml:1"), "the row somebody has to go and fix")
-			Expect(finding.Msg).To(ContainSubstring("jhoblitt/rgw-go#671"))
-			Expect(finding.Msg).To(ContainSubstring("S13"), "the task the board attributes it to")
-		})
-
-		It("refuses a row naming a pull request no merge in this window answers for", func() {
-			r := recRecords(recDefs(), nil)
-			r.NonTask = ntRecordFor(task.PR{Owner: recOwner, Repo: recHere, Number: 9999})
-
-			finding := recOne(recReconcile(r, lk), task.FindingUnmatched)
-			Expect(finding.Level()).To(Equal(task.SeverityError))
-			Expect(finding.Loc).To(Equal("docs/tasks/nontask.yml:1"))
-			Expect(finding.Msg).To(ContainSubstring("jhoblitt/rgw-go#9999"))
-			Expect(finding.Msg).To(ContainSubstring("accounts for nothing"))
-		})
-
-		It("matches a row on the repository as well as the number, so one repository's row cannot retire another's finding", func() {
-			lk.without = []task.PR{{Owner: recOwner, Repo: recThere, Number: 731, MergedAt: recMerged, MergeCommit: ntCommitFor(731)}}
-			r := recRecords(recDefs(), nil)
-			r.NonTask = ntRecordFor(ntPR(731))
-
-			findings := recReconcile(r, lk)
-			Expect(recOne(findings, task.FindingUnattributed).Loc).To(Equal("jhoblitt/ceph#731"))
-			Expect(recOf(findings, task.FindingNontask)).To(BeEmpty())
-			Expect(recOne(findings, task.FindingUnmatched).Msg).To(ContainSubstring("jhoblitt/rgw-go#731"))
-		})
-
-		It("asks the forge nothing extra while every row matches, so the ordinary reconciliation pays nothing for the record", func() {
-			lk.without = []task.PR{ntPR(731)}
-			r := recRecords(recDefs(), nil)
-			r.NonTask = ntRecordFor(ntPR(731))
-
-			recReconcile(r, lk)
-			Expect(lk.asked).To(BeEmpty(), "no task was looked up to answer for a row that matched")
-		})
-
-		It("refuses a row whose pull request does not read, wherever the records were built", func() {
-			// Records is a caller's to build, so a row assembled by hand rather
-			// than parsed out of the file is checked here or nowhere.
-			r := recRecords(recDefs(), nil)
-			r.NonTask = []task.NonTaskRow{{PR: "731", Loc: "docs/tasks/nontask.yml:1"}}
-
-			_, err := task.Reconcile(r, lk)
-			Expect(err).To(MatchError(ContainSubstring("docs/tasks/nontask.yml:1")))
-			Expect(err).To(MatchError(ContainSubstring("owner/repo#number")))
+		It("has no finding kind left to report it under", func() {
+			// The kinds a reconciliation can produce, so that reinstating the
+			// demand takes adding one back rather than setting a severity.
+			for _, kind := range []task.FindingKind{
+				task.FindingUnaccepted, task.FindingStale, task.FindingUntracked,
+				task.FindingDrift, task.FindingForced, task.FindingDependent,
+				task.FindingVacuous, task.FindingAbsent,
+			} {
+				Expect(string(kind)).NotTo(Equal("unattributed"))
+				Expect(string(kind)).NotTo(Equal("nontask"))
+			}
 		})
 	})
 
@@ -810,7 +694,7 @@ var _ = Describe("Reconcile", func() {
 			defs := recDefs()
 			r := recRecords(defs, nil)
 			r.Defs = nil
-			lk.without = []task.PR{recPR(800)}
+			lk.misnamed = []task.Misnamed{{PR: recPR(800), Named: []string{"V99"}}}
 
 			findings := recReconcile(r, lk)
 			Expect(recKinds(findings)).To(Equal([]task.FindingKind{task.FindingVacuous}))
@@ -829,10 +713,10 @@ var _ = Describe("Reconcile", func() {
 		It("asks the forge nothing and reports nothing else, so the one thing it has to say is not buried", func() {
 			r := recRecords(recDefs(), nil)
 			r.Defs = nil
-			lk.without = []task.PR{recPR(800)}
+			lk.misnamed = []task.Misnamed{{PR: recPR(800), Named: []string{"V99"}}}
 
 			Expect(recReconcile(r, lk)).To(HaveLen(1))
-			Expect(lk.orphans).To(Equal(0))
+			Expect(lk.unknown).To(Equal(0))
 			Expect(lk.asked).To(BeEmpty())
 		})
 	})
@@ -863,36 +747,29 @@ var _ = Describe("Reconcile", func() {
 		})
 	})
 
-	Describe("an acceptance nothing merged", func() {
-		It("reports a done task whose lookup reports no merged pull request, at error severity", func() {
+	Describe("a task completed with no pull request at all", func() {
+		// The owner's second ruling of 2026-12-14. Reconfiguring a repository's
+		// settings and changing a kernel's command line are real work that
+		// merges nothing, and the close gate has never asked for a merge
+		// (gate.go, CloseRefusals), so nothing here may ask for one either.
+		It("is not a finding, and the forge is not asked about it", func() {
 			delete(lk.byTask, "V22")
 			findings := recReconcile(recRecords(recDefs(), recClosed("V22", checked())), lk)
 
-			f := recOne(findings, task.FindingUnmerged)
-			Expect(f.Task).To(Equal("V22"))
-			Expect(f.Level()).To(Equal(task.SeverityError))
-			Expect(task.ExitCode(findings)).To(Equal(1))
+			Expect(findings).To(BeEmpty())
+			Expect(task.ExitCode(findings)).To(Equal(0))
+			Expect(lk.asked).NotTo(ContainElement("V22"),
+				"the forge has nothing to say about a task that merged nothing")
 		})
 
-		It("exempts a task closed at adoption, reports it under its own kind, and never asks the forge about it", func() {
+		It("is not a finding for a task the migration closed by hand either, and needs no exemption to say so", func() {
+			// 195 of the first consumer's tasks are these, and each of them used
+			// to cost a note saying the check was not checking something.
 			events := []task.Event{{Task: "V22", Kind: task.ClosedAtAdoption, Actor: "the migration"}}
 			findings := recReconcile(recRecords(recDefs(), events), lk)
 
-			f := recOne(findings, task.FindingAdopted)
-			Expect(f.Task).To(Equal("V22"))
-			Expect(f.Level()).To(Equal(task.SeverityNote))
-			Expect(task.ExitCode(findings)).To(Equal(0), "the day the migration lands is not a red day")
-			Expect(lk.asked).NotTo(ContainElement("V22"))
-		})
-
-		It("stops exempting a task the owner later accepted for real", func() {
-			delete(lk.byTask, "V22")
-			events := append([]task.Event{
-				{Task: "V22", Kind: task.ClosedAtAdoption, Actor: "the migration"},
-			}, recClosed("V22", checked())...)
-
-			findings := recReconcile(recRecords(recDefs(), events), lk)
-			Expect(recKinds(findings)).To(Equal([]task.FindingKind{task.FindingUnmerged}))
+			Expect(findings).To(BeEmpty())
+			Expect(task.ExitCode(findings)).To(Equal(0))
 		})
 	})
 
@@ -1048,7 +925,7 @@ var _ = Describe("Reconcile", func() {
 	It("reports the same findings in the same order however often it runs", func() {
 		defs := recDefs()
 		delete(lk.byTask, "V22")
-		lk.without = []task.PR{recPR(800), recPR(799)}
+		lk.misnamed = []task.Misnamed{{PR: recPR(800), Named: []string{"V99"}}, {PR: recPR(799), Named: []string{"F41x"}}}
 		r := recRecords(defs, append(recClosed("V22", checked()), task.Event{
 			Task: "S13", Kind: task.Registered, Actor: "the owner",
 		}, task.Event{
@@ -1065,7 +942,7 @@ var _ = Describe("Reconcile", func() {
 // recQuietLike is a second lookup seeded exactly as another one was, so that
 // a spec about two runs is not reading the first run's recorded questions.
 func recQuietLike(lk *recLookup) *recLookup {
-	return &recLookup{byTask: lk.byTask, without: lk.without}
+	return &recLookup{byTask: lk.byTask, misnamed: lk.misnamed}
 }
 
 // recPlanRepo is a repository holding the plan files given, committed,

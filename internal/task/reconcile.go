@@ -1,24 +1,41 @@
 package task
 
-// Reconciliation is the half of this tool that reads the records against the
-// world, and the reason it exists is the half of that which reads the world
-// against the records.
+// Reconciliation reports where two assertions about the same work disagree:
+// what a pull request's body claims, what the plans declare, what the log
+// records, and what the forge says happened.
 //
-// Every other check in this package fires on something somebody wrote: a
-// definition contradicting a plan, a judgment pinned to criteria that have
-// since moved, an override that should have lapsed. MergedWithoutTask fires
-// on NOTHING being written, which is the failure that produced this tool --
-// nine days of hand-kept records drifting to 32% compliance because work
-// merged and nobody recorded that it had. A check that only validates what
-// exists cannot see that, and the first draft of this design, whose every
-// finding fired on a record, produced zero findings for it.
+// It fires on an assertion and never on the ABSENCE of one, and that is the
+// whole of what it is for. Earlier drafts had it report every merged pull
+// request whose body named no task, at error severity -- a pull request was
+// task work or it was a defect. The owner settled it against that (2026-12-14):
+// "we don't want every PR to have to be part of a task", and a one-character
+// typo fix "should not derail the entire pitmaster task management strategy
+// because that PR wasn't part of a pre-scheduled task". Several independent
+// things go on in one repository and that is ordinary. A pull request naming
+// no task is simply a pull request, so nothing here reports one -- not as an
+// error, not as a warning, and not as an exception a reviewed file has to
+// excuse. A trailer is an enrichment somebody opted into: where one is
+// present, Sync records the shipment it names, and where none is, there is
+// nothing to reconcile.
 //
-// The two exit rules come from the same history. A reconciliation that loaded
-// no definitions, or no headings, exits non-zero rather than reporting a clean
-// board, because finding nothing to check is not finding nothing wrong. And a
-// finding at error severity exits non-zero, because this repository spent nine
-// days unable to merge anything behind a required check that never reported at
-// all: it failed to start, produced no check run, and so could never fail.
+// A task is likewise completable with no pull request at all. Reconfiguring a
+// repository's settings and changing a kernel's command line are work that
+// merges nothing, and the close gate has never asked for a merge (gate.go,
+// CloseRefusals): nothing here may ask for one either.
+//
+// What that leaves is disagreement. A body names a task no board holds; the
+// plans hold a heading no definition declares; a definition claims a heading
+// the plans dropped; a judgment is pinned to criteria that have since moved;
+// an override that should have lapsed has not. Each of those is two claims
+// that cannot both be right.
+//
+// The two exit rules are older than any of this and stand. A reconciliation
+// that loaded no definitions, or no headings, exits non-zero rather than
+// reporting a clean board, because finding nothing to check is not finding
+// nothing wrong. And a finding at error severity exits non-zero, because this
+// repository spent nine days unable to merge anything behind a required check
+// that never reported at all: it failed to start, produced no check run, and
+// so could never fail.
 //
 // Sync is the writing half: it derives Shipped from merged pull requests and
 // is the only writer of that kind. Nothing here un-ships anything.
@@ -97,78 +114,11 @@ func (f Finding) Level() Severity {
 // own kinds (see FindingKind), which a reconciliation does not repeat: a
 // caller reports both lists and ExitCode reads either.
 const (
-	// FindingUnattributed reports a merged pull request this board cannot
-	// attribute to a task. It is the finding the first draft of this design
-	// lacked and the whole reason the tool exists: every other check fires on
-	// a record, and this one fires on the absence of one.
-	FindingUnattributed FindingKind = "unattributed"
-
-	// FindingNontask reports a merged pull request the repository's reviewed
-	// record accounts for as not task work (reviewed.go, NonTaskRow). It is
-	// what a `Task: none (<category>)` trailer would have said, written for the
-	// merges where nobody could write one -- the first consumer's twelve,
-	// merged during the conversion before the pull-request check existed.
-	//
-	// It is reported only where the forge says the pull request merged as the
-	// row's own merge commit (FindingUnchecked), so a note here says that a
-	// reviewed row and the repository agree about which merge this is.
-	//
-	// It is a note and not silence, which is the ruling FindingAdopted and
-	// FindingExempt have already made twice over: what a check is NOT checking
-	// has to be visible, and an exemption nothing reports is how a record of
-	// exemptions becomes the place to park what nobody re-reads. The row's own
-	// reason is in the message, so a reader is told what was recorded rather
-	// than merely that something was.
-	FindingNontask FindingKind = "nontask"
-
-	// FindingContradicted reports a row of that record naming a pull request
-	// this board DOES attribute to a task. The row says the merge was not task
-	// work and the board says which task it was; they cannot both be right,
-	// and whichever is wrong is wrong about merged work. So it is an error and
-	// not a no-op: the row is refused rather than passed over, and the merge
-	// keeps whatever attribution the board has.
-	FindingContradicted FindingKind = "contradicted"
-
-	// FindingUnmatched reports a row of that record naming a merge the
-	// lookup's window does not hold: a pull request that does not exist, one
-	// never merged, or one that merged at or before adoption and so was never
-	// expected to name a task. A mistyped number is the ordinary cause, and it
-	// costs twice -- the row accounts for nothing, and the merge it meant is
-	// still being reported as unattributed.
-	FindingUnmatched FindingKind = "unmatched"
-
-	// FindingUnchecked reports a row of that record naming the right pull
-	// request and the wrong merge: its merge commit is not the one the forge
-	// says the pull request merged as, or the lookup cannot say what it merged
-	// as at all.
-	//
-	// The commit is the one part of a row a reviewer can check without taking
-	// anybody's word, so a row matched on its pull request's NAME alone would
-	// make that field decorative -- it would excuse whatever that number turned
-	// out to have merged, including a re-merge or a head nobody read. The
-	// unattributed error stands beside this one: a row that does not match is
-	// not a row that excuses anything.
-	FindingUnchecked FindingKind = "unchecked"
-
 	// FindingUnaccepted reports a task whose work merged and whom nobody has
 	// accepted. It is a warning and not an error on purpose: eighteen of them
 	// are true on the day the migration lands, and a check that is red for
 	// the ordinary state of the board is a check people learn to ignore.
 	FindingUnaccepted FindingKind = "unaccepted"
-
-	// FindingUnmerged reports a task accepted against criteria whose lookup
-	// reports no merged pull request at all. The records say the work landed
-	// and the forge does not.
-	FindingUnmerged FindingKind = "unmerged"
-
-	// FindingAdopted reports a task accepted by the migration rather than by
-	// a close, and so exempt from FindingUnmerged. It predates the trailer:
-	// no pull request body of this repository has ever carried one, so asking
-	// the forge about such a task could only ever report every one of them as
-	// unmerged and make the check red on the day it lands. It is reported
-	// rather than passed over in silence, so that what the check is NOT
-	// checking is visible.
-	FindingAdopted FindingKind = "adopted"
 
 	// FindingStale reports a definition claiming a heading the plans no
 	// longer hold, naming both. A definition with no heading at all yields
@@ -217,20 +167,18 @@ const (
 // branch already holds would otherwise make every reconciliation red.
 func severityOf(kind FindingKind) Severity {
 	switch kind {
-	case FindingUnattributed, FindingUnmerged, FindingUntracked, FindingVacuous:
-		return SeverityError
-	// The reviewed non-task record's own refusals (reviewed.go). They are
-	// errors for the reason its rows are refused rather than reported: a row
-	// retires the one finding that fires on nothing being written, so a row
-	// nobody can match is a record the board cannot stand behind.
-	case FindingContradicted, FindingUnmatched, FindingUnchecked:
+	case FindingUntracked, FindingVacuous:
 		return SeverityError
 	// The pull-request check's kinds (check.go). They are errors for a reason
 	// of their own, stated there: each one is answerable in one line of the
-	// pull request's body, by the author who is looking at it.
-	case FindingUnnamed, FindingTrailer, FindingAbsent, FindingUnclaimed, FindingHeld:
+	// pull request's body, by the author who is looking at it. FindingAbsent
+	// is also a reconciliation's, for a merged body that named a task no board
+	// holds, and it is an error there for the same reason it is an error for
+	// every other kind here: the records and the world disagree about whether
+	// a task exists at all.
+	case FindingTrailer, FindingAbsent, FindingUnclaimed, FindingHeld:
 		return SeverityError
-	case FindingAdopted, FindingExempt, FindingNontask:
+	case FindingExempt:
 		return SeverityNote
 	default:
 		return SeverityWarn
@@ -424,12 +372,37 @@ type PRLookup interface {
 	// task.
 	MergedFor(task string) ([]PR, error)
 
-	// MergedWithoutTask is every merged pull request in the lookup's window
-	// that this board cannot attribute to a task: one naming no task at all,
-	// and one naming an id nothing on the board declares. The window is the
-	// lookup's own, and the adoption boundary is where it starts -- nothing
-	// that merged before adoption was expected to name a task.
-	MergedWithoutTask() ([]PR, error)
+	// MergedNamingUnknown is every merged pull request in the lookup's window
+	// whose trailer named task ids and none of them is an id the board holds.
+	//
+	// A pull request naming NO task is not one of these and is not a finding of
+	// any kind. Demanding a trailer of every merge was this design's own
+	// mistake (see this file's head): several independent things go on in one
+	// repository, and a merge that is not task work is ordinary rather than
+	// unaccounted for. What is left here is a claim somebody made that nothing
+	// can be matched to -- almost always a mistyped id.
+	//
+	// The window is the lookup's own, and the adoption boundary is where it
+	// starts: before it, work was tracked by hand and the board holds none of
+	// its ids.
+	MergedNamingUnknown() ([]Misnamed, error)
+}
+
+// Misnamed is one merged pull request whose trailer named task ids this board
+// does not hold.
+//
+// The ids travel with the pull request because they are the actionable part. A
+// reader told only that a body "names a task this board does not hold" has to
+// open the pull request to find out which; told that it names F41x, they can
+// see the typo from the report.
+type Misnamed struct {
+	// PR is the pull request, which is the Loc of the finding.
+	PR PR
+
+	// Named are the ids its trailer named. Every one of them is an id the
+	// board does not hold -- a lookup that could place any of them attributed
+	// the pull request and did not report it here.
+	Named []string
 }
 
 // The trailer's vocabulary. A pull request binds itself to a task with a
@@ -442,26 +415,32 @@ const (
 	// produce both spellings.
 	trailerLabel = "task:"
 
-	// noneWord is the honest answer for the plan, registry, process and
-	// dependency work that is not task work -- measured, 248 of the 460 pull
-	// requests merged since phase 2 began -- and so a scheme with no answer
-	// for it would be bypassed on its first day.
+	// noneWord says in the body what silence now says by default: this merge
+	// was not task work.
+	//
+	// It earns its place by being OPTIONAL and explicit. Nothing demands a
+	// trailer any more, so `none` no longer buys a pull request anything --
+	// what it buys a READER is the difference between an author who considered
+	// the question and one who did not, on the 248 of 460 merges since phase 2
+	// began that are plan, registry, process or dependency work. It is also
+	// already written in bodies and in the first consumer's workflow
+	// instructions, and taking it out would read those as naming a task called
+	// "none".
 	noneWord = "none"
 )
 
 // ParseTrailer reads a pull-request body for the tasks it names and the
 // categories its none answers carry.
 //
-// A body naming nothing is not an error. What a body says is this function's
-// answer; whether naming nothing is allowed is the merge gate's judgment, and
-// a reconciliation's.
+// A body naming nothing is not an error, and no caller of this makes one of
+// it: a pull request is not obliged to be task work (see this file's head).
 //
-// A bare none IS an error. As a single word it is also the one-call fix for
-// any red check, which makes it the predicted bypass, so it carries a category
-// that a reconciliation can compare with what the pull request touched
-// (design, "Task: none must carry a category"). Which categories a repository
-// uses is that repository's business and not this parser's: nothing here
-// validates the word.
+// A bare none IS an error, and that is not a demand for a trailer -- it is a
+// demand of a trailer somebody chose to write. `none` alone says the work was
+// not task work and nothing about what it was instead, so it carries a
+// category (design, "Task: none must carry a category"). Which categories a
+// repository uses is that repository's business and not this parser's:
+// nothing here validates the word.
 //
 // An id is returned as written. This package does not know how a repository
 // spells an id -- that is its config's answer (config.go, GrammarConfig) -- so
@@ -585,7 +564,7 @@ const SyncActor = "pitmaster sync"
 // Only the tasks the log holds events for are looked up. A merged pull request
 // naming a task nobody registered is not a registration this verb may invent
 // -- the fold reports no status for such a task (fold.go, Status) -- and it is
-// not lost either: it is what MergedWithoutTask answers for.
+// not lost either: it is what MergedNamingUnknown answers for.
 //
 // The events returned are the ones appended, which on an error is what was
 // appended before it. There is no rollback: every one of them is in the log.
@@ -926,16 +905,9 @@ type Records struct {
 	// a task whose dependency line nobody could read as complete (graph.go,
 	// BuildGraph).
 	Graph Graph
-
-	// NonTask is the repository's reviewed record of the merges that were not
-	// task work, read at the same ref as everything else here (reviewed.go,
-	// LoadNonTask). Empty is a repository that records none, and every merged
-	// pull request this board cannot attribute is then an error as before.
-	NonTask []NonTaskRow
 }
 
-// Reconcile is every contradiction and every omission the records and the
-// forge hold between them.
+// Reconcile is every disagreement the records and the forge hold between them.
 //
 // The load's own findings are not repeated here. A caller reports them beside
 // these, and ExitCode reads either list.
@@ -951,23 +923,16 @@ func Reconcile(r Records, prs PRLookup) ([]Finding, error) {
 		return []Finding{vacuity(r)}, nil
 	}
 
-	unattributed, err := prs.MergedWithoutTask()
+	misnamed, err := prs.MergedNamingUnknown()
 	if err != nil {
-		return nil, fmt.Errorf("reading the merged pull requests that name no task: %w", err)
+		return nil, fmt.Errorf("reading the merged pull requests that name a task this board does not hold: %w", err)
 	}
-	findings, err := reconcileUnattributed(r, prs, unattributed)
-	if err != nil {
-		return nil, err
-	}
+	findings := reconcileMisnamed(misnamed)
 
 	states := Fold(r.Events)
 	history := historyOf(r.Events)
 	for _, id := range slices.Sorted(maps.Keys(states)) {
-		taskFindings, taskErr := reconcileTask(r, states, history[id], prs, id)
-		if taskErr != nil {
-			return nil, taskErr
-		}
-		findings = append(findings, taskFindings...)
+		findings = append(findings, reconcileTask(r, states, history[id], id)...)
 	}
 	return append(findings, reconcileHeadings(r)...), nil
 }
@@ -986,206 +951,59 @@ func vacuity(r Records) Finding {
 	return report(FindingVacuous, "", "", msg+"; finding nothing to check is not finding nothing wrong")
 }
 
-// nonTask is one row of the reviewed record with its pull request parsed, so
-// that the two readings below compare one spelling of a name.
-type nonTask struct {
-	pr  PR
-	row NonTaskRow
-}
-
-// reconcileUnattributed judges the merged pull requests this board cannot
-// attribute against the repository's reviewed non-task record.
+// reconcileMisnamed reports the merged pull requests whose trailers named a
+// task no board holds.
 //
-// A merge the record accounts for is a NOTE rather than the error it would
-// otherwise be, carrying the row's own reason so that a reader is told what
-// was recorded and not merely that something was.
+// It is the one thing left of the check that used to report every merge naming
+// no task (see this file's head). The difference is the whole point: a body
+// that names nothing asserts nothing, and a body that names F41x asserts that
+// a task called F41x exists. The second disagrees with the board, which is what
+// a reconciliation is for; the first disagrees with nobody.
 //
-// A row answers for a pull request on TWO counts, and the second is what makes
-// the record a reviewed channel rather than a flag with extra steps. The name
-// says which pull request the row is about; the merge commit says which merge,
-// and it is the one part of a row a reviewer can check without taking anybody's
-// word -- `git show` it, and the diff either does task work or it does not.
-// Matching on the name alone would make that field decorative: a row would then
-// excuse owner/repo#731 whatever #731 turned out to have merged, and a pull
-// request re-merged, or merged from a head other than the one the reviewer
-// read, would still be excused by a row attesting to something nobody looked
-// at. So the commits are compared, and a row whose commit is not the pull
-// request's excuses nothing (FindingUnchecked).
-//
-// What a row is otherwise checked against is the unattributed list itself, and
-// nothing else. That is what keeps the record from silencing anything: a row
-// can only ever retire a finding that was there to retire, so a file full of
-// rows for merges nobody questioned retires nothing and says so. The two ways
-// a row matches no such merge are different mistakes and are reported as two
-// findings -- see FindingContradicted and FindingUnmatched -- and the lookup is
-// asked which only when a row has failed to match, so the ordinary
-// reconciliation, whose record accounts for every unattributed merge or holds
-// no row at all, asks the forge nothing it did not ask before.
-func reconcileUnattributed(r Records, prs PRLookup, unattributed []PR) ([]Finding, error) {
-	rows := make([]nonTask, 0, len(r.NonTask))
-	held := make(map[string]int, len(r.NonTask))
-	for _, row := range r.NonTask {
-		// A row whose pull request does not read is ParseNonTaskTable's
-		// refusal, and this is not that path twice: Records is a caller's to
-		// build, and a row assembled by hand is checked here or nowhere.
-		pr, err := ParsePR(row.PR)
-		if err != nil {
-			return nil, fmt.Errorf("the non-task record's row at %s: %w", row.Loc, err)
-		}
-		held[pr.String()] = len(rows)
-		rows = append(rows, nonTask{pr: pr, row: row})
+// A mistyped id is the ordinary cause, and it costs twice -- the trailer
+// records nothing, and the shipment the author meant to record was never
+// written.
+func reconcileMisnamed(misnamed []Misnamed) []Finding {
+	slices.SortFunc(misnamed, func(a, b Misnamed) int { return comparePR(a.PR, b.PR) })
+	findings := make([]Finding, 0, len(misnamed))
+	for i := range misnamed {
+		m := &misnamed[i]
+		findings = append(findings, report(FindingAbsent, "", m.PR.String(), fmt.Sprintf(
+			"%s names %s, and no task of that name is on this board: no definition pitmaster read declares it and the log has never registered it, so the trailer records nothing and the shipment it meant was never written",
+			m.PR, trailerNames(m.Named))))
 	}
-
-	slices.SortFunc(unattributed, comparePR)
-	findings := make([]Finding, 0, len(unattributed)+len(rows))
-	matched := make([]bool, len(rows))
-	for i := range unattributed {
-		pr := &unattributed[i]
-		at, recorded := held[pr.String()]
-		if !recorded {
-			findings = append(findings, report(FindingUnattributed, "", pr.String(), fmt.Sprintf(
-				"%s merged naming no task this board holds, so whatever it shipped is work the records do not account for", pr)))
-			continue
-		}
-		// The row named this pull request, so it is not a row that matched
-		// nothing whatever the commits say: its own defect is reported here,
-		// once, rather than again below as a row nobody could place.
-		matched[at] = true
-		if unvouched, ok := vouches(*pr, rows[at].row); !ok {
-			// Two findings, and the unattributed one STAYS. A row that does not
-			// match is not a row that excuses anything, and dropping the
-			// omission here would let a wrong commit do exactly what a right
-			// one does.
-			findings = append(findings, unvouched, report(FindingUnattributed, "", pr.String(), fmt.Sprintf(
-				"%s merged naming no task this board holds, so whatever it shipped is work the records do not account for", pr)))
-			continue
-		}
-		findings = append(findings, report(FindingNontask, "", pr.String(), fmt.Sprintf(
-			"%s merged as %s is recorded as not task work, %s: %s (%s)", pr, rows[at].row.Commit,
-			strings.TrimSpace(rows[at].row.Category), strings.TrimSpace(rows[at].row.Reason), rows[at].row.Loc)))
-	}
-	if slices.Contains(matched, false) {
-		unmatched, err := refusedRows(r, prs, rows, matched)
-		if err != nil {
-			return nil, err
-		}
-		findings = append(findings, unmatched...)
-	}
-	return findings, nil
-}
-
-// vouches answers whether one row's merge commit is the merge the pull request
-// actually had, which is the whole of what a reviewer checked when they read
-// the row.
-//
-// Two arms, and they are the pair this package already keeps for an edited body
-// (Edit): "the commits differ" and "the lookup did not say what merged" are
-// different answers and neither of them excuses anything. A lookup that cannot
-// say what a pull request merged as cannot be used to confirm that the right
-// thing merged, so the silent arm refuses too -- collapsing it onto the
-// excusing side would make every row pass for any lookup that answered less
-// than it should.
-//
-// The comparison ignores case. A row's own pattern admits only lowercase hex
-// (reviewed.go, NonTaskRow), but how a lookup spells an object name is not this
-// package's to assume, and the spelling is not what either side is asserting.
-func vouches(pr PR, row NonTaskRow) (Finding, bool) {
-	switch {
-	case pr.MergeCommit == "":
-		return report(FindingUnchecked, "", row.Loc, fmt.Sprintf(
-			"this row records %s as not task work on the word of the merge commit %s, and the lookup does not say what %s merged as: nothing here confirms that the merge the row was reviewed against is the one that landed, so the row excuses nothing",
-			pr, row.Commit, pr)), false
-	case !strings.EqualFold(pr.MergeCommit, row.Commit):
-		return report(FindingUnchecked, "", row.Loc, fmt.Sprintf(
-			"this row records %s as not task work as merged at %s and the forge says it merged as %s, so the merge somebody reviewed is not the merge this accounts for and the row excuses nothing",
-			pr, row.Commit, pr.MergeCommit)), false
-	}
-	return Finding{}, true
-}
-
-// refusedRows reports the rows that matched no unattributed merge, in the
-// record's own order, so that somebody fixing the file meets its rows the way
-// they are written.
-//
-// Which of the two refusals a row gets turns on whether this board attributes
-// its pull request to a task, which is what the attributions below answer. A
-// row for a merge the board attributes is a CONTRADICTION: it says no task and
-// the board names one. A row that matches neither is an UNMATCHED row, and the
-// message names the three honest causes rather than picking one, because this
-// cannot tell them apart and each sends the reader somewhere different: a
-// mistyped number, a merge from before adoption, or a pull request this board
-// already accounts for without a row -- a body that said `Task: none`, or an
-// author who cannot write a trailer at all.
-func refusedRows(r Records, prs PRLookup, rows []nonTask, matched []bool) ([]Finding, error) {
-	attributed, err := attributions(r, prs)
-	if err != nil {
-		return nil, err
-	}
-	var findings []Finding
-	for i := range rows {
-		if matched[i] {
-			continue
-		}
-		pr, loc := rows[i].pr, rows[i].row.Loc
-		named, isAttributed := attributed[pr.String()]
-		if isAttributed {
-			findings = append(findings, report(FindingContradicted, "", loc, fmt.Sprintf(
-				"this row records %s as not task work and this board attributes it to %s, so one of the two is wrong about what merged; the row is refused and the attribution stands",
-				pr, strings.Join(named, ", "))))
-			continue
-		}
-		findings = append(findings, report(FindingUnmatched, "", loc, fmt.Sprintf(
-			"this row records %s as not task work and this reconciliation reports no unattributed merge of it, so it accounts for nothing: the number may be wrong, the merge may be from before adoption, or this board may already account for it without a row",
-			pr)))
-	}
-	return findings, nil
-}
-
-// attributions is the tasks this board attributes each merged pull request to,
-// by the pull request's name.
-//
-// It asks the lookup once per declared task, which is how the lookup is seeded
-// in the first place (session.go, lookup) and therefore the whole of what it
-// can attribute. It is built only when a row of the non-task record matched
-// nothing: a reconciliation whose record is right asks nothing extra, and a
-// fetch-backed lookup answers all of these from the one fetch it already made
-// (forge.go, Lookup).
-func attributions(r Records, prs PRLookup) (map[string][]string, error) {
-	out := make(map[string][]string)
-	for _, id := range slices.Sorted(maps.Keys(r.Defs)) {
-		merged, err := prs.MergedFor(id)
-		if err != nil {
-			return nil, fmt.Errorf("reading the merged pull requests of %s: %w", id, err)
-		}
-		for i := range merged {
-			name := merged[i].String()
-			out[name] = append(out[name], id)
-		}
-	}
-	return out, nil
+	return findings
 }
 
 // reconcileTask is everything the records and the forge say about one task.
-func reconcileTask(r Records, states map[string]State, h judgment, prs PRLookup, id string) ([]Finding, error) {
+//
+// A task accepted with NO merged pull request is deliberately not among them,
+// and the omission is the owner's ruling (2026-12-14): a task must be
+// completable with no pull request at all. Reconfiguring a repository's
+// settings and changing a kernel's command line are his examples, and they
+// merge nothing. Earlier drafts reported such a task at error severity, and
+// then needed a second finding at note severity to exempt the 195 tasks the
+// migration closed by hand from it -- 195 lines of report whose whole content
+// was that a check was not checking something. Both are gone: the close gate
+// has never asked for a merge (gate.go, CloseRefusals) and nothing here asks
+// for one either.
+//
+// What that drops with them is the sharper check the owner did name -- a task
+// the log records SHIPPED whose pull request the forge says never merged.
+// Nothing here can ask it: a lookup answers which pull requests it found
+// merged in its window, so a pull request missing from that answer may have
+// failed to merge, may have merged before the boundary, or may have merged
+// with a body naming nothing -- which is every shipment the migration wrote
+// from its reviewed table. A check that cannot tell those apart would
+// manufacture exactly the errors this change removes. Asking it takes a
+// per-pull-request query the lookup does not make.
+func reconcileTask(r Records, states map[string]State, h judgment, id string) []Finding {
 	var findings []Finding
 	st := states[id]
 
-	switch {
-	case st.Status == StatusShipped:
+	if st.Status == StatusShipped {
 		findings = append(findings, report(FindingUnaccepted, id, "", fmt.Sprintf(
 			"%s merged in %s and nobody has accepted it", id, prList(h.shipped))))
-	case st.Status == StatusDone && h.closed == ClosedAtAdoption:
-		findings = append(findings, report(FindingAdopted, id, "", id+
-			" was closed by hand before the log existed, so no pull request of it was ever expected to name it and the merged-pull-request check exempts it"))
-	case st.Status == StatusDone:
-		merged, err := prs.MergedFor(id)
-		if err != nil {
-			return nil, fmt.Errorf("reading the merged pull requests of %s: %w", id, err)
-		}
-		if len(merged) == 0 {
-			findings = append(findings, report(FindingUnmerged, id, "", id+
-				" is accepted and no merged pull request names it, so the records say work landed that the forge does not"))
-		}
 	}
 
 	// A judgment that pinned nothing has nothing to compare: an adoption
@@ -1208,7 +1026,7 @@ func reconcileTask(r Records, states map[string]State, h judgment, prs PRLookup,
 				"%s is %s and waits on %s, whose judgment was withdrawn and not reached again", d.Task, statusName(d.Status), id)))
 		}
 	}
-	return findings, nil
+	return findings
 }
 
 // forcedReason is the reason a force recorded, for a message. A force this

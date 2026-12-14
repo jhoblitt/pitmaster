@@ -43,7 +43,6 @@ and reads each definition's `- **Depends on:** …` list item into blockers.
 |---|---|
 | `plans` | A list of `path.Match` patterns, relative to the repository root. Required. |
 | `criteria` | The directory holding criteria files. Optional: with no value, the repository keeps no criteria files and every task loads with none. |
-| `nontask` | The reviewed record of the merges that were not task work, as a file from the repository root. Optional: with no value, the repository records none. |
 | `grammar.name` | The dialect. `markdown-bold-field` is the only one implemented. |
 | `grammar.field` | The field label a dependency declaration lives in, as written, colon included. |
 | `grammar.id` | A regexp a task id matches **in full**. |
@@ -163,60 +162,35 @@ nothing reads are criteria no close will ever check. One that does not parse is
 reported too, and the task loads with none — which leaves it short of what a
 claim needs rather than quietly satisfied.
 
-## The non-task record
+## The trailer
 
-A pull request binds itself to a task with a `Task:` trailer in its body, and
-`Task: none (<category>)` is the recorded answer for the plan, registry,
-process and dependency work that is not task work. `reconcile` reports every
-merge after the adoption boundary that carries neither as `unattributed`, at
-error severity, because work merging unrecorded is the failure the tool exists
-to end.
+A pull request binds itself to a task with a `Task: <id>` trailer in its body,
+and that is an **enrichment, never an obligation**. A pull request that names
+no task is simply a pull request: several independent things go on in one
+repository, and a one-character typo fix is not a defect for having been
+nobody's scheduled task (owner, 2026-12-14). Neither `check` nor `reconcile`
+asks for a trailer, and neither reports a merge that carries none, at any
+severity.
 
-Some of those merges can never carry a trailer. The first consumer merged
-twelve during the conversion itself, before the pull-request check existed, and
-adding a trailer to one of those bodies today would be ignored — correctly:
-`sync` refuses to attribute a pull request whose body was edited after its
-merge, because a trailer read later is evidence only of what a body claims now.
+What they read is a trailer somebody chose to write:
 
-So the retroactive answer has its own reviewed channel, the file `nontask`
-names, read at the ref like everything else:
-
-```yaml
-# docs/tasks/nontask.yml
-- pr: jhoblitt/rgw-go#739
-  merge_commit: 70cc2f66d0374a0b3d1fb2fd4bd72a41e9a3a7b6
-  category: dependency
-  reason: bumped golang.org/x/net to v0.64.0
-```
-
-| Key | Meaning |
+| Written | What happens |
 |---|---|
-| `pr` | The pull request as `owner/repo#number`, exactly one. Bare numbers collide across the repositories work lands in, and the pattern is anchored, so neither a range nor a glob can be written. |
-| `merge_commit` | The full object name of the merge. It is what a reviewer reads the claim against — `git show` it, and the diff either does task work or it does not — and it is **compared** with the merge the forge reports. A row whose commit is not the pull request's excuses nothing. |
-| `category` | The kind of work it was instead, in `Task: none`'s own vocabulary. Required, because a bare `none` is an error in the live channel. |
-| `reason` | One line saying what the merge did, which is what the reviewer compares the diff against. |
+| nothing | Nothing. `check` passes, `reconcile` says nothing, `sync` has no shipment to record. |
+| `Task: <id>` naming a task on the board | `check` tests that task's claim and blockers; `sync` records the shipment when it merges. |
+| `Task: <id>` naming a task on no board | `absent`, an error in both: the body asserts a task the board says does not exist, which is a mistyped id nearly every time. |
+| `Task: none (<category>)` | Nothing further. It says in the body what silence says by default, and the category says what the work was instead. |
+| `Task: none` alone | `trailer`, an error in `check`: alone the word says the merge was not task work and nothing about what it was. |
 
-Every defect in a row is an error and no row is skipped, as in the migration's
-shipment table: the file is small, hand-written and reviewed, and a row that
-does not say what it has to say is a refusal to run rather than a line in a
-report. Every document of the file is read, so a `---` hides nothing.
+A body a machine composed is read for nothing at all. Dependabot's changelogs
+are not claims its author made, and a line of one that happens to begin `task:`
+is a release note; `check` reports that as `exempt`, a note, so that a reader
+can see which bodies went unread.
 
-A row answers for a pull request on **two** counts: the name says which pull
-request, and the merge commit says which merge. Matching on the name alone
-would make the one checkable part of a row decorative — the row would excuse
-whatever that number turned out to have merged, including a re-merge or a head
-nobody read.
-
-What a row is otherwise checked against is the merges the reconciliation could
-not attribute, and nothing else, which is what keeps the file from silencing
-anything:
-
-| Finding | What it means |
-|---|---|
-| `nontask` | A note: the merge is recorded as not task work, with the row's category and reason, and the forge agrees it merged as the row's commit. It is a note rather than silence for the reason `adopted` and `exempt` are — what a check is not checking has to be visible. |
-| `unchecked` | An error: the row names the right pull request and the wrong merge, or the lookup cannot say what the pull request merged as. The merge somebody reviewed is not the merge the row accounts for, so the row excuses nothing and the `unattributed` error stands beside it. |
-| `contradicted` | An error: the row says a merge was not task work and the board attributes it to a task. One of the two is wrong about merged work, so the row is refused and the attribution stands. |
-| `unmatched` | An error: the row matches no unattributed merge, so it accounts for nothing. The number may be wrong, the merge may be from before adoption, or the board may already account for it without a row. |
+A task is completable with **no pull request at all**. Reconfiguring a
+repository's settings and changing a kernel's command line are work that merges
+nothing: `close` judges a task's criteria and has never asked for a merge, and
+`reconcile` does not report a task that was accepted without one.
 
 ## What a load reports
 

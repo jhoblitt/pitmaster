@@ -71,8 +71,15 @@ const (
 	// the log existed.
 	ClosedAtAdoption EventKind = "closed_at_adoption"
 
-	// Adoption is the log's first event: the boundary after which a merged
-	// pull request is expected to name a task.
+	// Adoption is the log's first event: the boundary before which the work
+	// was tracked by hand.
+	//
+	// That is the whole of what it marks, and it marks nothing else. It is not
+	// the date a check went live and no event records one, because nothing is
+	// demanded of a pull request's body: the owner settled that on 2026-12-14
+	// (reconcile.go's head). What the boundary bounds is the window the forge
+	// is read in -- a body from before it cannot name a task the board holds,
+	// the board's ids not having existed yet.
 	Adoption EventKind = "adoption"
 )
 

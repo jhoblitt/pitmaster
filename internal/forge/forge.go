@@ -77,18 +77,29 @@ func GH(ctx context.Context) Runner {
 type Options struct {
 	// Repos are the repositories to ask about, each owner/repo. Work lands in
 	// more than one -- the first consumer's in three -- and a lookup that
-	// asked about one would report every pull request of the others as
-	// unattributed.
+	// asked about one would find no shipment of any task that landed in
+	// another.
 	Repos []string
 
-	// Since is the adoption boundary: the window starts after it. It is
-	// required, because a lookup with no boundary answers for every merge the
-	// repository has ever had, which on the first consumer's day one is 717
-	// pull requests none of which was expected to name a task.
+	// Since is the adoption boundary: before it, work was tracked by hand, and
+	// the window starts after it. That is the whole of what the boundary means
+	// and the only job it has.
+	//
+	// It is required, because a lookup with no boundary reads every merge the
+	// repository has ever had -- 717 on the first consumer's day one -- for
+	// trailers that cannot name a task the board holds, since the board's ids
+	// did not exist yet.
 	Since time.Time
 
-	// Known are the ids the board declares. A pull request naming an id that
-	// is not one of these is a pull request this board cannot attribute.
+	// Known are the ids the board holds: every id a definition declares and
+	// every id the log has registered. A trailer naming an id that is not one
+	// of these names a task nothing on the board holds.
+	//
+	// Both halves, because the two readers disagree otherwise. task.Sync looks
+	// up the tasks the LOG holds events for, so a lookup knowing only the
+	// definitions would answer nothing for a task registered in the log and
+	// declared in no plan -- and MergedNamingUnknown would then report its
+	// pull requests as naming an id nobody holds, which the log does.
 	Known []string
 
 	// Run is how gh is run. Empty is GH with a background context, which is
@@ -114,16 +125,14 @@ type Lookup struct {
 	// the forge. The error is kept too: a failure that answered the first
 	// caller and an empty forge the second would be a lookup that reports
 	// nothing wrong once it has been asked twice.
-	fetched bool
-	err     error
-	byTask  map[string][]task.PR
-	orphans []task.PR
+	fetched  bool
+	err      error
+	byTask   map[string][]task.PR
+	misnamed []task.Misnamed
 
 	// edited is every pull request whose body was edited after it merged, and
-	// so whose trailer was never read. They are among the orphans, and they
-	// are kept apart as well so that a caller can say WHY one of them is
-	// unattributed: a reader meeting it in the unattributed list would
-	// otherwise look for a trailer that is right there in the body.
+	// so whose trailer is not the trailer that merged. It is a signal a caller
+	// reports and not a finding: see EditedAfterMerge.
 	edited []task.PR
 }
 
@@ -166,51 +175,58 @@ func (l *Lookup) MergedFor(id string) ([]task.PR, error) {
 	return slices.Clone(l.byTask[id]), nil
 }
 
-// MergedWithoutTask is every merged pull request in the window this board
-// cannot attribute to a task.
+// MergedNamingUnknown is every merged pull request in the window whose trailer
+// named task ids and none of them is an id the board holds.
 //
-// Three shapes are unattributed: a body with no trailer at all, a body whose
-// trailer names only ids no definition declares, and a body whose trailer will
-// not parse -- a bare none, or one that both names a task and says none. The
-// last is unattributed rather than an error, because one unreadable body must
-// not cost the whole reconciliation.
+// ONE shape qualifies, and the list of shapes that no longer do is the whole
+// of what this package changed when the trailer requirement went:
 //
-// A none answer carrying the category of the work is NOT unattributed. It is a
-// recorded answer, and 248 of the first consumer's 460 pull requests since
-// phase 2 began are the plan, registry, process and dependency work it is the
-// answer for: reporting those would make the check red for the ordinary state
-// of the repository. Whether a category matches what the pull request touched
-// is the per-pull-request check's question, and it needs a file list this
-// interface does not carry.
+//   - A body with NO trailer is not here. Nothing obliges a pull request to be
+//     task work, so a body that says nothing about a task says nothing this
+//     can disagree with (owner, 2026-12-14; task/reconcile.go's head).
+//   - A `none` answer carrying the category of the work is not here, for the
+//     same reason and more plainly: it says outright that the merge was not
+//     task work.
+//   - A trailer that will not PARSE is not here either. Somebody did try to
+//     assert something and got it wrong, and that is worth reporting where it
+//     is fixable -- the pull-request check reports it at error severity, with
+//     the author looking at the body (task.CheckProposal). After the merge the
+//     body cannot be corrected into a shipment at all, because a trailer read
+//     later is evidence only of what a body claims now (task.Sync, unedited),
+//     so a reconciliation reporting one would be reporting an unanswerable
+//     finding for ever.
+//   - A machine-composed body is not read at all, so it cannot be here: a
+//     changelog line beginning `task:` is a release note and not a claim
+//     (task.DependencyBotActor).
+//   - A body EDITED after its merge is not here. Earlier it was, on the
+//     grounds that the body it would be attributed from is not the body that
+//     merged -- but that was a way of saying "unattributed", and the finding
+//     it fed is gone. EditedAfterMerge is where those are reported now, as the
+//     signal they always were.
 //
-// A Dependabot pull request is not unattributed either. It cannot write a
-// trailer at all, and 32 of them merged in the first consumer's window.
-//
-// A body edited after its merge is here too, and for this list's own reason
-// rather than as a second judgment of the shipment: the body such a pull
-// request would be attributed from is not the body that merged, so this board
-// cannot attribute it. Whether it ships is task.Sync's call from
-// task.PR.Edited, and it still appears under MergedFor for Sync to make it.
-func (l *Lookup) MergedWithoutTask() ([]task.PR, error) {
+// What is left is a claim that disagrees with the board: a trailer naming
+// F41x where no definition declares F41x and no event has registered it.
+func (l *Lookup) MergedNamingUnknown() ([]task.Misnamed, error) {
 	if err := l.fetch(); err != nil {
 		return nil, err
 	}
-	return slices.Clone(l.orphans), nil
+	return slices.Clone(l.misnamed), nil
 }
 
 // EditedAfterMerge is every merged pull request in the window whose body was
 // edited after it merged, as the forge dates both.
 //
-// It is the signal and not the rule. task.Sync is what refuses the shipment
-// such a pull request would mint, and it refuses one at a time -- the first it
-// meets stops the run. This answers the question that leaves: which of them
-// there are. It is not part of task.PRLookup because that interface asks what
-// merged, and this is about what the forge said rather than about the board.
+// It is the signal and not the rule. task.Sync is what skips the shipment such
+// a pull request would mint, one at a time. This answers the question that
+// leaves: which of them there are. It is not part of task.PRLookup because
+// that interface asks what merged, and this is about what the forge said
+// rather than about the board.
 //
-// It names nothing a caller may act on beyond reporting it. A pull request
-// here may still be attributed, because an edit after a merge is not proof of
-// anything about the edit's content -- only proof that the body is no longer
-// the one that merged.
+// It names nothing a caller may act on beyond reporting it, and it is reported
+// as a line of output rather than as a finding. An edit after a merge is not
+// proof of anything about the edit's content -- only proof that the body is no
+// longer the one that merged -- and the pull request may well be attributed,
+// from a trailer that was there before the edit.
 func (l *Lookup) EditedAfterMerge() ([]task.PR, error) {
 	if err := l.fetch(); err != nil {
 		return nil, err
@@ -228,7 +244,7 @@ func (l *Lookup) fetch() error {
 	for _, repo := range l.repos {
 		if err := l.fetchRepo(repo); err != nil {
 			l.err = err
-			l.byTask, l.orphans, l.edited = nil, nil, nil
+			l.byTask, l.misnamed, l.edited = nil, nil, nil
 			return l.err
 		}
 	}
@@ -249,9 +265,10 @@ func (l *Lookup) fetch() error {
 // The author selection asks for __typename as well as the login, and that is
 // not decoration. GraphQL's author is an Actor, and the login it gives
 // for an App's actor is the bare slug -- `dependabot` -- where REST and a
-// workflow event both say `dependabot[bot]`. The exemption is decided from the
-// type (task.DependencyBotActor); asking only for the login exempted no bot
-// through this lookup at all, while the workflow's own path exempted them.
+// workflow event both say `dependabot[bot]`. Whether a body was composed by a
+// machine is decided from the type (task.DependencyBotActor); asking only for
+// the login matched no bot through this lookup at all, while the workflow's own
+// path matched them.
 const searchQuery = `query($q: String!, $cursor: String) {
   search(query: $q, type: ISSUE, first: 100, after: $cursor) {
     pageInfo { hasNextPage endCursor }
@@ -299,16 +316,17 @@ type listed struct {
 	} `json:"author"`
 }
 
-// dependencyBot reports whether this listing's author is a dependency bot
-// whose pull request needs no trailer. The judgment is task's, whole: a second
-// copy of the list is drift waiting for somebody to pass the other spelling of
-// a name (task.DependencyBotActor).
+// dependencyBot reports whether a machine composed this listing's body, so
+// that nothing is read out of it. The judgment is task's, whole: a second copy
+// of the list is drift waiting for somebody to pass the other spelling of a
+// name (task.DependencyBotActor).
 //
 // A response carrying no __typename is not an error the way one carrying no
 // lastEditedAt is. Without a type the decision falls back to the login rule,
 // which refuses the bare slug, so the cost of a forge that does not answer is
-// a dependency bump reported as unattributed -- a finding somebody reads --
-// and never a pull request waved through.
+// a dependency bump's changelog read for a trailer it does not have -- which
+// finds none and indexes nothing -- and never a body a person wrote left
+// unread.
 func (l listed) dependencyBot() bool {
 	return task.DependencyBotActor(l.Author.Type, l.Author.Login)
 }
@@ -433,20 +451,14 @@ func (l *Lookup) read(owner, name string, listing listed) error {
 		return err
 	}
 	if pr.Edited.Answered && !pr.Edited.At.IsZero() && pr.Edited.At.After(mergedAt) {
-		// Two answers, and neither of them is the rule. task.Sync is what
-		// skips the shipment, being the only writer of one; this says which
-		// pull requests those were, because Sync skips them one at a time and
-		// says nothing about the set.
-		//
-		// And such a pull request IS one this board cannot attribute, which
-		// is the question MergedWithoutTask asks: the body it would be
-		// attributed from is not the body that merged. Reporting it there is
-		// what makes a reconciliation say that merged work is unaccounted
-		// for, rather than leaving the task reading as though nobody had
-		// started it.
+		// The signal, and not a rule. task.Sync is what skips the shipment,
+		// being the only writer of one; this says which pull requests those
+		// were, because Sync skips them one at a time and says nothing about
+		// the set. It is NOT added to the misnamed list: that list is claims
+		// the board contradicts, and "the body moved" contradicts nothing (see
+		// MergedNamingUnknown).
 		if !listing.dependencyBot() {
 			l.edited = append(l.edited, pr)
-			l.orphans = append(l.orphans, pr)
 		}
 	}
 	l.index(pr, listing)
@@ -495,34 +507,47 @@ func editOf(pr task.PR, listing listed) (task.Edit, error) {
 	return task.Edit{Answered: true, At: at}, nil
 }
 
-// index files one pull request under every task its trailer named, or under
-// the ones this board cannot attribute.
+// index files one pull request under every task its trailer named, and under
+// the misnamed where it named only ids the board does not hold.
 //
 // A body edited after the merge is indexed like any other. What its trailer
 // claims may be worthless, and task.Sync is what decides that from PR.Edited:
 // a second refusal here would be a second rule, in the one place that does not
 // see every lookup.
+//
+// A body naming NO task is indexed nowhere and is not a finding: that is the
+// whole of the owner's ruling of 2026-12-14, and the three arms below are
+// where it lands. A machine-composed body is read for nothing at all, so a
+// changelog line beginning `task:` neither attributes nor misnames.
 func (l *Lookup) index(pr task.PR, listing listed) {
-	named, categories, err := task.ParseTrailer(listing.Body)
+	if listing.dependencyBot() {
+		return
+	}
+	named, _, err := task.ParseTrailer(listing.Body)
 	switch {
 	case err != nil:
-		if !listing.dependencyBot() {
-			l.orphans = append(l.orphans, pr)
-		}
+		// A trailer somebody wrote and got wrong. The pull-request check
+		// reports it where the author can answer it; after the merge it names
+		// no task and mints no shipment, so there is nothing left here to
+		// disagree with (MergedNamingUnknown).
 		return
-	case len(categories) > 0:
-		// A recorded answer, and not an omission.
+	case len(named) == 0:
+		// No trailer, or a `none` answer. Neither names a task.
 		return
 	}
-	attributed := false
+	var unknown []string
 	for _, id := range named {
-		if _, declared := l.known[id]; !declared {
+		if _, held := l.known[id]; !held {
+			unknown = append(unknown, id)
 			continue
 		}
-		attributed = true
 		l.byTask[id] = append(l.byTask[id], pr)
 	}
-	if !attributed && !listing.dependencyBot() {
-		l.orphans = append(l.orphans, pr)
+	// Only where the board could place NONE of them. A pull request naming one
+	// real task and one typo is attributed, and the typo is the reconciliation
+	// of a trailer this board already answered -- reporting it would say that
+	// work nobody can place merged, when the board can place it.
+	if len(unknown) == len(named) {
+		l.misnamed = append(l.misnamed, task.Misnamed{PR: pr, Named: unknown})
 	}
 }

@@ -755,6 +755,32 @@ var _ = Describe("the close gate", func() {
 			}))
 		})
 
+		It("accepts a task that merged nothing: no shipment and no pull request anywhere", func() {
+			// The owner's ruling of 2026-12-14: a task must be completable
+			// with no pull request at all. Reconfiguring a repository's
+			// settings and changing a kernel's command line are his examples,
+			// and they merge nothing. The log here holds a registration and a
+			// claim and no Shipped event, and no gate reads the forge, a merge
+			// commit or a shipment -- CloseRefusals asks only what the board
+			// says and closingRefusals only what the evidence covers.
+			events, err := l.Read()
+			Expect(err).NotTo(HaveOccurred())
+			for _, e := range events {
+				Expect(e.Kind).NotTo(Equal(task.Shipped), "nothing has merged for this task")
+			}
+
+			Expect(task.CloseRefusals(g, defs, folded(l).States(), "V1")).To(BeEmpty(),
+				"the board holds nothing against a close that merged nothing")
+			Expect(task.Close(l, folded(l), g, defs, "V1", task.Closing{
+				Closer: "alice",
+				Results: []task.Result{
+					{Criterion: 0, Command: []string{"make", "check"}, Tail: "ok\n", Tree: closeTree},
+					{Criterion: 1, Attested: "the repository's settings now read as the criterion asks"},
+				},
+			})).To(Succeed())
+			Expect(stateOf(l, "V1").Status).To(Equal(task.StatusDone))
+		})
+
 		It("accepts the controller, which is the only sanctioned handoff", func() {
 			// The implementer may not push, so the implementer claims and the
 			// controller ships and closes. A gate refusing every closer but
