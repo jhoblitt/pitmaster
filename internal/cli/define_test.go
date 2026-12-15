@@ -192,7 +192,7 @@ criteria:
 					Expect(got.err.Error()).To(ContainSubstring(match))
 				}
 				Expect(tip()).To(Equal(before), "the two good entries are not on the board either")
-				Expect(invoke(args("show", "T-1")...).stdout).To(ContainSubstring("holds no task"))
+				Expect(invoke(args("show", "T-1")...).stdout).To(ContainSubstring("state: unadded"))
 			},
 			Entry("a key nothing is written with, naming the entry and the line",
 				"  - id: T-3\n    titel: the third\n", "task 3", `"titel"`, "line 9"),

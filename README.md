@@ -31,11 +31,11 @@ pitmaster stop <id> --reason R      give the claim up
 pitmaster close <id> --evidence E   accept it against its criteria
 pitmaster retract <id> --reason R   withdraw an acceptance
 pitmaster force <start|close> <id> --reason R --overrides N
-pitmaster show <id>                 print one task's brief, read-only
+pitmaster show <id> [--spec]        print one task as YAML, read-only
 
 The board and the record:
 pitmaster init                      create the event log branch
-pitmaster status [--format json] [--group-by TAG] [--group G]
+pitmaster status [--output yaml] [--group-by TAG] [--group G]
 pitmaster push                      publish the log to the remote
 pitmaster sync --forge owner/repo   record what has merged
 pitmaster reconcile --forge owner/repo
@@ -72,6 +72,25 @@ environment and a `--config` file too, in that order of precedence.
 
 A **unit is a tag**, not a field: `status --group-by` groups the board by any
 tag key, and `unit` is the one it groups by when nobody says.
+
+**YAML in both directions, with the same key names going out as coming in.**
+`--output` is the one flag that chooses a rendering, and it is `yaml` or
+`text`; there is no JSON form. `show` emits YAML, because a task read back is
+read by something; `status` renders for a person, because the flood bar is a
+picture rather than data, and `--output yaml` is what a caller reads — every
+task flat and in id order, carrying its own tags, so a caller groups them
+whichever way it needs. A grouping asked for alongside it is refused rather
+than ignored.
+
+`show`'s output **does not round-trip**: it carries what the log derived as
+well — the task's state, each dependency's state, and whether each criterion
+has an answer — and a definition read back refuses an unknown key. `show --spec`
+emits the settable subset, which does round-trip, and `--output text` prints
+the brief a person reads, with whatever either gate refuses as things stand.
+Every id in either rendering is the spelling the task was **defined** under,
+never the one that was queried: `show t-9` answers about `T-9` and says `T-9`,
+because an id that does not match the board's is a second apparent task to
+anything keyed on ids.
 
 `sync` and `reconcile` ask GitHub through `gh`, once per `--forge` repository
 however many tasks they are asking about, and both work to a window `--since`

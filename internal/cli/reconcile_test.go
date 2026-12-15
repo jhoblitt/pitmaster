@@ -8,6 +8,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"go.yaml.in/yaml/v3"
 
 	"github.com/jhoblitt/pitmaster/internal/task"
 )
@@ -121,9 +122,9 @@ var _ = Describe("the verbs that read the forge", func() {
 			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
 			Expect(got.stdout).To(ContainSubstring("jhoblitt/rgw-go#42"))
 
-			board := invoke(args("status", "--format", "json")...)
-			var parsed task.View
-			Expect(json.Unmarshal([]byte(board.stdout), &parsed)).To(Succeed())
+			board := invoke(args("status", "--output", "yaml")...)
+			var parsed task.Listing
+			Expect(yaml.Unmarshal([]byte(board.stdout), &parsed)).To(Succeed())
 			Expect(parsed.Totals.Shipped).To(Equal(1))
 		})
 
@@ -166,9 +167,9 @@ var _ = Describe("the verbs that read the forge", func() {
 			Expect(got.stdout).To(ContainSubstring("edited after they merged"))
 			Expect(got.stdout).To(ContainSubstring("jhoblitt/rgw-go#42"))
 
-			board := invoke(args("status", "--format", "json")...)
-			var parsed task.View
-			Expect(json.Unmarshal([]byte(board.stdout), &parsed)).To(Succeed())
+			board := invoke(args("status", "--output", "yaml")...)
+			var parsed task.Listing
+			Expect(yaml.Unmarshal([]byte(board.stdout), &parsed)).To(Succeed())
 			Expect(parsed.Totals.Shipped).To(Equal(0))
 		})
 
@@ -184,18 +185,16 @@ var _ = Describe("the verbs that read the forge", func() {
 			Expect(got.stdout).To(ContainSubstring("jhoblitt/rgw-go#52"), "S2 ships")
 			Expect(got.stdout).To(ContainSubstring("jhoblitt/rgw-go#51"), "and S1's is reported as skipped")
 
-			board := invoke(args("status", "--format", "json")...)
-			var parsed task.View
-			Expect(json.Unmarshal([]byte(board.stdout), &parsed)).To(Succeed())
+			board := invoke(args("status", "--output", "yaml")...)
+			var parsed task.Listing
+			Expect(yaml.Unmarshal([]byte(board.stdout), &parsed)).To(Succeed())
 			Expect(parsed.Totals.Shipped).To(Equal(1))
-			for _, group := range parsed.Groups {
-				for _, row := range group.Tasks {
-					if row.ID == "S2" {
-						Expect(row.Status).To(Equal(task.StatusShipped))
-					}
-					if row.ID == "S1" {
-						Expect(row.Status).NotTo(Equal(task.StatusShipped))
-					}
+			for _, row := range parsed.Tasks {
+				if row.ID == "S2" {
+					Expect(row.State).To(Equal(task.StatusShipped))
+				}
+				if row.ID == "S1" {
+					Expect(row.State).NotTo(Equal(task.StatusShipped))
 				}
 			}
 		})
@@ -212,9 +211,9 @@ var _ = Describe("the verbs that read the forge", func() {
 			Expect(got.err).To(MatchError(ContainSubstring("neither the body")))
 			Expect(got.code).NotTo(Equal(0))
 
-			board := invoke(args("status", "--format", "json")...)
-			var parsed task.View
-			Expect(json.Unmarshal([]byte(board.stdout), &parsed)).To(Succeed())
+			board := invoke(args("status", "--output", "yaml")...)
+			var parsed task.Listing
+			Expect(yaml.Unmarshal([]byte(board.stdout), &parsed)).To(Succeed())
 			Expect(parsed.Totals.Shipped).To(Equal(0))
 		})
 
@@ -227,9 +226,9 @@ var _ = Describe("the verbs that read the forge", func() {
 			Expect(got.stdout).To(ContainSubstring("jhoblitt/rgw-go#42"))
 			Expect(got.stdout).NotTo(ContainSubstring("edited after they merged"))
 
-			board := invoke(args("status", "--format", "json")...)
-			var parsed task.View
-			Expect(json.Unmarshal([]byte(board.stdout), &parsed)).To(Succeed())
+			board := invoke(args("status", "--output", "yaml")...)
+			var parsed task.Listing
+			Expect(yaml.Unmarshal([]byte(board.stdout), &parsed)).To(Succeed())
 			Expect(parsed.Totals.Shipped).To(Equal(1))
 		})
 
@@ -248,9 +247,9 @@ var _ = Describe("the verbs that read the forge", func() {
 			Expect(again.stdout).To(ContainSubstring("edited after they merged"),
 				"and the edit is still reported")
 
-			board := invoke(args("status", "--format", "json")...)
-			var parsed task.View
-			Expect(json.Unmarshal([]byte(board.stdout), &parsed)).To(Succeed())
+			board := invoke(args("status", "--output", "yaml")...)
+			var parsed task.Listing
+			Expect(yaml.Unmarshal([]byte(board.stdout), &parsed)).To(Succeed())
 			Expect(parsed.Totals.Shipped).To(Equal(1))
 		})
 	})

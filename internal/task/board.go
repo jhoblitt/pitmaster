@@ -75,6 +75,27 @@ func (b Board) Def(id string) (Def, bool) {
 	return f.def.clone(), f.declared
 }
 
+// Spelling is the id as the board holds it: the spelling the task was defined
+// under, whatever case it was asked about in.
+//
+// It is what every rendering echoes back, and the design says so outright --
+// "the defined spelling is what is echoed back". A board holds one task under
+// one spelling, and a rendering that echoed the query instead is how a reader
+// comes to believe there are two, which is the whole of what the case rule
+// exists to prevent. In a document a program parses that is not cosmetic: an id
+// that does not match the board's, handed to anything keyed on ids, is a second
+// apparent task.
+//
+// An id the log holds nothing whatever for has no spelling of its own and comes
+// back as it was asked, because the alternative is an answer with no subject.
+func (b Board) Spelling(id string) string {
+	f, held := b.tasks[NormalizeID(id)]
+	if !held || f.def.ID == "" {
+		return id
+	}
+	return f.def.ID
+}
+
 // State is where the log says the task stands. A task the log holds nothing
 // for is the zero State, whose zero Status says no definition added it.
 func (b Board) State(id string) State {

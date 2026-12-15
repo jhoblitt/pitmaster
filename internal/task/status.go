@@ -2,7 +2,6 @@ package task
 
 import (
 	"bufio"
-	"encoding/json"
 	"fmt"
 	"io"
 	"iter"
@@ -14,18 +13,6 @@ import (
 	"unicode/utf8"
 )
 
-// Format is the shape Render writes the board in.
-type Format string
-
-const (
-	// FormatHuman is the rendering a person reads.
-	FormatHuman Format = "human"
-
-	// FormatJSON is the machine form, and it round-trips: what Render emits, a
-	// reader parses back into the View that NewView built.
-	FormatJSON Format = "json"
-)
-
 // DefaultGroup is the tag the board groups by when a caller names none.
 //
 // A unit is a tag and not a field (def.go, Def.Tags), so grouping by one is
@@ -35,15 +22,20 @@ const DefaultGroup = "unit"
 
 // RenderOpts is what the rendering needs that the board does not carry.
 type RenderOpts struct {
-	// Format is the shape to write. The zero value is refused rather than
+	// Output is the rendering to write. The zero value is refused rather than
 	// defaulting, so a caller that forgot to say gets a message instead of a
 	// rendering it did not choose.
-	Format Format
+	Output Output
 
 	// Group is the tag key the board is grouped by. Empty means DefaultGroup.
+	//
+	// It shapes the picture and nothing else: the YAML carries every task's own
+	// tags and no grouping at all (yaml.go, Listing), so the verb refuses the
+	// two together rather than reading a flag it would then ignore.
 	Group string
 
-	// Groups are the groups to render, in the order they are rendered.
+	// Groups are the groups to render, in the order they are rendered. As with
+	// Group, this shapes the picture only.
 	//
 	// They are given rather than derived because a group whose tasks have all
 	// been accepted, or that nothing carries the tag for yet, has no task to
@@ -55,64 +47,75 @@ type RenderOpts struct {
 	Groups []string
 }
 
-// View is the whole rendering as data. The JSON form is this value, so
-// everything a reader of `--output yaml` or `--json` can know is a field here.
+// View is the board as the text rendering needs it: the grouping a person
+// reads it under, the groups in the order they are rendered, and the counts.
 //
-// Every list here is present in the JSON even when it is empty, except the
-// per-row lists a reader treats as exceptions, which are omitted. A consumer
-// walks the structure unconditionally and asks about the exceptions.
+// It is the picture's own model and nothing is emitted from it. The grouping is
+// a lens rather than a fact -- a unit is a tag like any other and the board may
+// group by any of them -- so what a caller parses is flat (yaml.go, Listing).
 type View struct {
-	// Group is the tag key the rows were grouped by, so that a reader of the
-	// JSON knows what the group names mean.
-	Group string `json:"group_by"`
+	// Group is the tag key the rows were grouped by.
+	Group string
 
-	Groups []Group `json:"groups"`
+	Groups []Group
 
-	Totals Counts `json:"totals"`
+	Totals Counts
 }
 
 // Group is one group's tasks and its counts.
 type Group struct {
 	// Name is the value of the grouping tag, and empty for the tasks that do
 	// not carry it at all.
-	Name string `json:"name"`
+	Name string
 
 	// Tasks are the group's rows in id order. A group with no tasks has none,
 	// and still has an entry here and an empty list rather than none.
-	Tasks []Row `json:"tasks"`
+	Tasks []Row
 
-	Counts Counts `json:"counts"`
+	Counts Counts
 }
 
-// Row is one task's line on the board.
+// Row is one task's line on the board, and one task of the YAML listing.
+//
+// The two renderings share it so that they cannot come to spell one fact two
+// ways. Its keys are the derived vocabulary -- `state`, `claimant`,
+// `blocked_on`, `forced`, `forced_over`, `defined` -- and `show` emits the same
+// keys for the same facts (yaml.go, Task); what `show` adds is depth, the
+// dependencies and the criteria themselves, which the board deliberately does
+// not carry for every task.
 type Row struct {
-	ID    string `json:"id"`
-	Title string `json:"title,omitempty"`
+	ID    string `yaml:"id"`
+	Title string `yaml:"title,omitempty"`
 
-	// Status is what the board reports, and the renderer does not revise it.
-	// The empty value is a task the log holds events for and no definition
-	// added (fold.go, Status), and it is rendered as it stands: a second
-	// opinion about status here is how two records start disagreeing.
-	Status Status `json:"status"`
+	// State is what the board reports, and the renderer does not revise it. The
+	// empty value is a task the log holds events for and no definition added
+	// (fold.go, Status), and it is rendered as it stands: a second opinion about
+	// state here is how two records start disagreeing.
+	State Status `yaml:"state"`
 
-	Claimant string `json:"claimant,omitempty"`
+	// Tags are the task's own, which is what makes the listing flat: a caller
+	// groups by whichever of them it cares about, rather than by the one a flag
+	// chose for the picture.
+	Tags map[string]string `yaml:"tags,omitempty"`
+
+	Claimant string `yaml:"claimant,omitempty"`
 
 	// Forced reports that the task's state rests on an override, and it is
 	// never cleared once set (fold.go, State.Forced). ForcedOver names every
 	// refusal the overrides quoted, lapsed ones included; whether one still
 	// stands is the reconciliation's question (reconcile.go, FindingForced).
-	Forced     bool     `json:"forced,omitempty"`
-	ForcedOver []string `json:"forced_over,omitempty"`
+	Forced     bool     `yaml:"forced,omitempty"`
+	ForcedOver []string `yaml:"forced_over,omitempty"`
 
 	// BlockedOn names the dependencies holding the task, and only for a task
 	// they are the reason for. Past the start gate an unresolved dependency no
-	// longer explains the status, and reporting one there would read as a
-	// status the board does not hold.
-	BlockedOn []string `json:"blocked_on,omitempty"`
+	// longer explains the state, and reporting one there would read as a state
+	// the board does not hold.
+	BlockedOn []string `yaml:"blocked_on,omitempty"`
 
 	// Defined reports that a definition added the task. A row without one
 	// carries no title and no criteria anybody could accept it against.
-	Defined bool `json:"defined"`
+	Defined bool `yaml:"defined"`
 }
 
 // Counts is how many tasks hold each status, and how many rest on an override.
@@ -120,42 +123,32 @@ type Row struct {
 // Every field is written even when it is zero, so that a reader never has to
 // tell an absent count from a count of none. One field per status rather than
 // a map: the stored statuses are frozen (fold.go), and a named field is what a
-// consumer of the JSON writes against.
+// consumer of the YAML writes against.
 type Counts struct {
-	Tasks      int `json:"tasks"`
-	Unadded    int `json:"unadded"`
-	Draft      int `json:"draft"`
-	Blocked    int `json:"blocked"`
-	Ready      int `json:"ready"`
-	InProgress int `json:"in_progress"`
-	Shipped    int `json:"shipped"`
-	Done       int `json:"done"`
-	Forced     int `json:"forced"`
+	Tasks      int `yaml:"tasks"`
+	Unadded    int `yaml:"unadded"`
+	Draft      int `yaml:"draft"`
+	Blocked    int `yaml:"blocked"`
+	Ready      int `yaml:"ready"`
+	InProgress int `yaml:"in_progress"`
+	Shipped    int `yaml:"shipped"`
+	Done       int `yaml:"done"`
+	Forced     int `yaml:"forced"`
 }
 
-// Render writes the board.
+// Render writes the board, in the rendering the options chose.
 func Render(w io.Writer, b Board, opts RenderOpts) error {
-	view := NewView(b, opts)
-	switch opts.Format {
-	case FormatJSON:
-		enc := json.NewEncoder(w)
-		enc.SetIndent("", "  ")
-		if err := enc.Encode(view); err != nil {
-			return fmt.Errorf("writing the board as JSON: %w", err)
-		}
-		return nil
-	case FormatHuman:
-		return writeView(w, view)
+	switch opts.Output {
+	case OutputYAML:
+		return writeYAML(w, NewListing(b))
+	case OutputText:
+		return writeView(w, NewView(b, opts))
 	default:
-		return fmt.Errorf("no rendering is called %q; it is %q or %q", opts.Format, FormatHuman, FormatJSON)
+		return fmt.Errorf("no rendering is called %q; it is %q or %q", opts.Output, OutputText, OutputYAML)
 	}
 }
 
-// NewView builds the view Render renders.
-//
-// It is exported because the JSON form is this value: a reader that parses the
-// JSON parses into a View, and a spec that pins the round-trip needs the same
-// value the renderer wrote.
+// NewView builds the grouped board the text rendering writes.
 func NewView(b Board, opts RenderOpts) View {
 	key := opts.Group
 	if key == "" {
@@ -212,7 +205,8 @@ func newRow(b Board, id string) Row {
 	row := Row{
 		ID:       def.ID,
 		Title:    def.Title,
-		Status:   b.Status(id),
+		State:    b.Status(id),
+		Tags:     def.Tags,
 		Claimant: state.Claimant,
 		Forced:   state.Forced,
 		// The state's list is already a copy (board.go, Board.State), and the
@@ -220,8 +214,10 @@ func newRow(b Board, id string) Row {
 		ForcedOver: state.ForcedOver,
 		Defined:    declared,
 	}
-	if row.Status == StatusBlocked {
-		row.BlockedOn = b.Unresolved(id)
+	if row.State == StatusBlocked {
+		// The board's own spellings, as everywhere a rendering names an id: a
+		// reader looks these up in the rows beside them (board.go, Spelling).
+		row.BlockedOn = spellings(b, b.Unresolved(id))
 	}
 	return row
 }
@@ -238,7 +234,7 @@ func (c *Counts) add(r Row) {
 	if r.Forced {
 		c.Forced++
 	}
-	switch r.Status {
+	switch r.State {
 	case statusUnadded:
 		c.Unadded++
 	case StatusDraft:
@@ -254,7 +250,7 @@ func (c *Counts) add(r Row) {
 	case StatusDone:
 		c.Done++
 	default:
-		panic(fmt.Sprintf("task: the board has no count for status %q, held by %s", r.Status, r.ID))
+		panic(fmt.Sprintf("task: the board has no count for status %q, held by %s", r.State, r.ID))
 	}
 }
 
@@ -355,7 +351,7 @@ func writeGroupRows(out io.Writer, v View) {
 func writeUnaccepted(out io.Writer, v View) {
 	var rows []*Row
 	for row := range everyRow(v) {
-		if row.Status == StatusShipped {
+		if row.State == StatusShipped {
 			rows = append(rows, row)
 		}
 	}
@@ -424,7 +420,7 @@ const (
 // reports, the title, and what the status turns on.
 func writeRow(out io.Writer, row *Row, ids, titles int) {
 	line := fmt.Sprintf("  %s %-*s  %-*s  %-*s  %s",
-		glyphFor(row.Status), ids, Safe(row.ID), statusWidth, statusText(row.Status),
+		glyphFor(row.State), ids, Safe(row.ID), statusWidth, statusText(row.State),
 		titles, Safe(row.Title), Safe(note(row)))
 	fmt.Fprintln(out, strings.TrimRight(line, " "))
 }
@@ -450,7 +446,7 @@ func statusText(s Status) string {
 // them.
 func note(row *Row) string {
 	var parts []string
-	switch row.Status {
+	switch row.State {
 	case StatusShipped:
 		parts = append(parts, "merged, unaccepted")
 	case StatusInProgress:
@@ -496,8 +492,15 @@ func note(row *Row) string {
 // value padded into a fixed-width column, where the column is what bounds it
 // and quotes would be noise on every row. Both neutralize and both bound.
 //
-// The JSON form needs none of this: an encoder escapes its own strings, and a
-// consumer of it is not a terminal.
+// The YAML form needs neither, and must not be given them. Its encoder does the
+// whole job better: a value carrying a colon, a newline, a leading dash or a
+// control character comes out as YAML that parses back to the same string, and
+// the escapes it writes for the characters a terminal acts on make the document
+// safe to look at as well. Neutralizing or bounding a value before handing it
+// over would make the document parse back to something the log does not hold,
+// which is worse than noisy -- it is wrong, in the one rendering whose purpose
+// is to be read by a program. See writeYAML (yaml.go), which is the only place
+// a YAML document is written, for the same rule stated where it binds.
 
 // shownMax is how much of a value from outside this process a rendering
 // carries. An event id is 64 characters, so nothing pitmaster wrote is ever

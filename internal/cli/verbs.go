@@ -396,16 +396,23 @@ different facts, and a clean board printed for the first is the most
 convincing lie this tool could tell, so a log the repository does not hold is
 an error and nothing is printed.
 
+It renders for a person by default. The flood bar is a picture, not data, so
+--output yaml is what a caller reads: every task the log holds, flat and in id
+order, with its own tags, the state the log says it is in and the counts.
+
 --group-by names the tag the rows are grouped by, and is "unit" by default: a
 unit is a tag like any other, so the board groups by any of them.
 
 --group names the groups to render, in the order to render them, and is the
 only place that list comes from: a group nothing carries the tag for yet has no
 task to derive it from, and deriving the list would quietly lose it. A group a
-task names and --group does not is rendered after the named ones.`,
+task names and --group does not is rendered after the named ones.
+
+Both of those shape the picture, so neither goes with --output yaml: the YAML
+carries every task's tags and a caller groups them whichever way it needs.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			format, err := boardFormat(v)
+			opts, err := boardOpts(v)
 			if err != nil {
 				return err
 			}
@@ -425,11 +432,6 @@ task names and --group does not is rendered after the named ones.`,
 				// refusal for a board read whole.
 				fmt.Fprintln(cmd.ErrOrStderr(), readErr)
 			}
-			opts := task.RenderOpts{
-				Format: format,
-				Group:  strings.TrimSpace(v.GetString("group-by")),
-				Groups: v.GetStringSlice("group"),
-			}
 			if err := task.Render(cmd.OutOrStdout(), task.Fold(events), opts); err != nil {
 				return err
 			}
@@ -437,44 +439,132 @@ task names and --group does not is rendered after the named ones.`,
 		},
 	}
 	flags := cmd.Flags()
-	flags.String("format", string(task.FormatHuman), "human or json (PITMASTER_FORMAT)")
+	addOutputFlag(cmd, task.OutputText)
 	flags.String("group-by", task.DefaultGroup, "the tag key the board is grouped by (PITMASTER_GROUP_BY)")
 	flags.StringArray("group", nil, "a group to render, repeatable, in the order given")
 	return cmd
 }
 
-// boardFormat reads the rendering the caller asked for. A rendering this
-// binary does not have is a usage error: Render refuses it too, and reaching
-// that refusal would spend a log read on a typo.
-func boardFormat(v *viper.Viper) (task.Format, error) {
-	switch format := task.Format(v.GetString("format")); format {
-	case task.FormatHuman, task.FormatJSON:
-		return format, nil
-	default:
-		return "", usagef("no rendering is called %q; it is %q or %q",
-			format, task.FormatHuman, task.FormatJSON)
+// boardOpts is the rendering status was asked for, and the grouping the
+// picture takes.
+//
+// A grouping asked for alongside the rendering that is not grouped is refused
+// here. Reading a flag the call cannot act on, and acting anyway, is how a
+// caller learns that pitmaster ignored half of what it said -- the same answer
+// --reason and --overrides get without --force. The default grouping is not a
+// request, so `--output yaml` on its own is fine; naming another tag, or any
+// group, is an instruction the YAML cannot carry out.
+func boardOpts(v *viper.Viper) (task.RenderOpts, error) {
+	out, err := output(v)
+	if err != nil {
+		return task.RenderOpts{}, err
 	}
+	opts := task.RenderOpts{
+		Output: out,
+		Group:  strings.TrimSpace(v.GetString("group-by")),
+		Groups: v.GetStringSlice("group"),
+	}
+	if out == task.OutputYAML && (opts.Group != task.DefaultGroup || len(opts.Groups) > 0) {
+		return task.RenderOpts{}, usagef(
+			"--group-by and --group shape the board a person reads, and %q is not grouped:"+
+				" every task in it carries its own tags, so a caller groups them whichever way it needs",
+			task.OutputYAML)
+	}
+	return opts, nil
 }
 
-// newShowCmd prints one task's brief, and writes nothing.
+// newShowCmd prints one task, and writes nothing.
 func newShowCmd(v *viper.Viper) *cobra.Command {
-	return &cobra.Command{
+	cmd := &cobra.Command{
 		Use:   "show <id>",
-		Short: "print one task's criteria, dependencies and refusals",
-		Long: `show prints a task's brief and changes nothing.
+		Short: "print one task: its state, its dependencies and its criteria",
+		Long: `show prints what the log says about one task, and changes nothing.
 
-It is the read-only twin of start, and it exists so that an implementer
-re-dispatched onto a task somebody already started is never locked out of the
+It emits YAML, the shape a definition is written in, with the same key names
+going out as coming in for every key that is settable.
+
+The output does not round-trip. It carries what the log derived as well -- the
+task's state, each dependency's state, and whether each criterion has been
+answered -- and a definition read back refuses an unknown key, so feeding this
+output in is an error rather than a silent half-update. --spec emits the
+settable subset, which does round-trip, and is empty of anything derived.
+
+--output text prints the brief instead: the same facts laid out for a person,
+with whatever either gate refuses as things stand and the name a force would
+have to quote. It is the read-only twin of start, so an implementer
+re-dispatched onto a task somebody already started is never locked out of its
 brief.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			out, err := output(v)
+			if err != nil {
+				return err
+			}
+			spec := v.GetBool("spec")
+			if spec && out != task.OutputYAML {
+				return usagef("--spec emits the subset a definition is read back from, and %q is not"+
+					" a shape anything reads back: drop one of the two", out)
+			}
 			_, d, err := opened(v)
 			if err != nil {
 				return err
 			}
-			writeBrief(cmd.OutOrStdout(), d.Board(), args[0])
-			return nil
+			id := args[0]
+			switch {
+			case spec:
+				// A task the board does not hold has no settable subset, and
+				// emitting its id alone would be an add input somebody could feed
+				// back -- which would create the task rather than report it. The
+				// derived rendering answers the same question honestly, with
+				// `defined: false`, so the diagnosis names it.
+				if !d.Board().Declares(id) {
+					return usagef("the board holds no task %s, so there is no definition to emit:"+
+						" show without --spec reports what the log does hold about that id", task.Shown(id))
+				}
+				return task.WriteSpec(cmd.OutOrStdout(), d.Board(), id)
+			case out == task.OutputYAML:
+				return task.Describe(cmd.OutOrStdout(), d.Board(), id)
+			default:
+				writeBrief(cmd.OutOrStdout(), d.Board(), id)
+				return nil
+			}
 		},
+	}
+	addOutputFlag(cmd, task.OutputYAML)
+	cmd.Flags().Bool("spec", false,
+		"emit only the settable subset: the keys a definition is written with, and nothing derived")
+	return cmd
+}
+
+// addOutputFlag gives a verb that renders the one flag that chooses a
+// rendering.
+//
+// The default is the verb's, because the two defaults differ and both are the
+// design's: show emits YAML, since a task read back is read by something, and
+// status renders for a person, since the flood bar is a picture rather than
+// data. Declaring it here rather than defaulting inside the verb is what makes
+// --help say which one it is.
+func addOutputFlag(cmd *cobra.Command, def task.Output) {
+	cmd.Flags().String("output", string(def),
+		fmt.Sprintf("%s or %s (PITMASTER_OUTPUT)", task.OutputYAML, task.OutputText))
+}
+
+// output reads the rendering the caller asked for. A rendering this binary
+// does not have is a usage error: Render refuses it too, and reaching that
+// refusal would spend a log read on a typo.
+//
+// An empty value is refused along with the rest rather than falling back to the
+// verb's default. The default is what the flag is declared with, so an empty
+// one came from a caller who said --output= or set the environment variable to
+// nothing, and answering that with a rendering it did not choose is the silent
+// default this layer refuses everywhere else.
+func output(v *viper.Viper) (task.Output, error) {
+	switch out := task.Output(strings.TrimSpace(v.GetString("output"))); out {
+	case task.OutputText, task.OutputYAML:
+		return out, nil
+	default:
+		return "", usagef("no rendering is called %q; --output is %q or %q",
+			out, task.OutputYAML, task.OutputText)
 	}
 }
 
