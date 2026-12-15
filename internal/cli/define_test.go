@@ -55,6 +55,24 @@ var _ = Describe("the verbs that write what a task is", func() {
 		return def
 	}
 
+	// lastEvent is the newest event the log holds about a task, which is where
+	// a reason is recorded and the only place it is kept.
+	lastEvent := func(id string) task.Event {
+		GinkgoHelper()
+		l, err := task.OpenLog(repo, task.BranchRef(task.DefaultBranch))
+		Expect(err).NotTo(HaveOccurred())
+		events, err := l.Read()
+		Expect(err).NotTo(HaveOccurred())
+		last, found := task.Event{}, false
+		for _, e := range events {
+			if task.SameID(e.Task, id) {
+				last, found = e, true
+			}
+		}
+		Expect(found).To(BeTrue(), "the log holds an event about %s", id)
+		return last
+	}
+
 	// file writes one -f input and hands back its path.
 	file := func(name, body string) string {
 		GinkgoHelper()
@@ -616,6 +634,54 @@ criteria:
 			Entry("untag with no key", "untag", "S1"),
 			Entry("untag with no task", "untag"),
 		)
+	})
+
+	// An event names the task, what happened, who did it and why, and the whole
+	// argument for moving a definition into the log is that the log carries an
+	// actor and a reason per change where a plan file's diff carries neither.
+	Describe("--reason", func() {
+		BeforeEach(func() {
+			Expect(invoke(args("add", "T-9", "a task to change", "--tag", "unit=T")...).code).To(Equal(0))
+			Expect(invoke(args("depend", "T-9", "--on", "S1")...).code).To(Equal(0))
+		})
+
+		DescribeTable("records why on the event the verb writes", func(rest ...string) {
+			got := invoke(args(append(rest, "--reason", "the plan says so")...)...)
+			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
+			Expect(lastEvent("T-9").Reason).To(Equal("the plan says so"))
+		},
+			Entry("depend", "depend", "T-9", "--on", "S2"),
+			Entry("undepend", "undepend", "T-9", "--on", "S1"),
+			Entry("criteria", "criteria", "T-9", "--name", "done", "--text", "it is done"),
+			Entry("tag", "tag", "T-9", "area=docs"),
+			Entry("untag", "untag", "T-9", "unit"),
+		)
+
+		It("records it on add", func() {
+			got := invoke(args("add", "T-10", "a title", "--reason", "the owner asked for it on 2026-12-15")...)
+			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
+			Expect(lastEvent("T-10").Reason).To(Equal("the owner asked for it on 2026-12-15"))
+		})
+
+		It("records one reason for every task a file adds, the file being one act", func() {
+			got := invoke(args("add", "-f", file("phase.yaml", list("")),
+				"--reason", "phase 3 was planned on 2026-12-15")...)
+			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
+			Expect(lastEvent("T-1").Reason).To(Equal("phase 3 was planned on 2026-12-15"))
+			Expect(lastEvent("T-2").Reason).To(Equal("phase 3 was planned on 2026-12-15"))
+		})
+
+		// Optional, because capture must not need a sentence: a verb that
+		// demanded one would collect ".".
+		It("records none when none was given, and nothing pretends otherwise", func() {
+			Expect(invoke(args("tag", "T-9", "area=docs")...).code).To(Equal(0))
+			Expect(lastEvent("T-9").Reason).To(BeEmpty())
+		})
+
+		It("does not echo it back, the line reporting what changed", func() {
+			got := invoke(args("tag", "T-9", "area=docs", "--reason", "the plan says so")...)
+			Expect(got.stdout).To(Equal("set 1 tag on T-9: area=docs\n"))
+		})
 	})
 
 	// Every event records who acted, and a call that does not say is the

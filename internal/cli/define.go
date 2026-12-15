@@ -28,6 +28,20 @@ import (
 // named refusal a force can quote; what is wrong with a definition is not
 // something an override should be able to wave through, so it is an error and
 // the exit code is 2 (task/board.go, ErrRejected; exit.go).
+//
+// Every one of them takes --reason, and none of them requires it. An event
+// names the task, what happened, who did it and WHY, and the reason the
+// definitions moved into the log in the first place is that the log carries an
+// actor and a reason per change where a plan file's diff carries neither
+// (design, "State" and "Considered and rejected"). A dependency added with no
+// reason at all is worse than the line it replaced, which at least sat in a
+// pull request with a title. It is optional because capture must not need a
+// sentence: a verb that demanded one would collect ".", and an absent reason
+// is an absent reason rather than a sentence nobody meant.
+//
+// What a verb prints does not echo the reason back. The line says what
+// changed, in one scannable sentence whose own punctuation already carries a
+// colon, and the reason is in the log, which is where it is read.
 
 // newAddCmd puts a task on the board.
 func newAddCmd(v *viper.Viper) *cobra.Command {
@@ -79,9 +93,13 @@ t-9, and the spelling given here is the one everything echoes back.`,
 			if err != nil {
 				return err
 			}
+			why := reason(v)
 			events := make([]task.Event, 0, len(defs))
 			for _, def := range defs {
-				events = append(events, task.AddEvent(def, who, ""))
+				// One reason for the batch: a file of forty tasks is one act
+				// somebody took for one reason, and forty sentences typed at a
+				// command line would be the same sentence forty times.
+				events = append(events, task.AddEvent(def, who, why))
 			}
 			if err := task.Define(l, d, events...); err != nil {
 				if len(defs) == 1 {
@@ -99,6 +117,7 @@ t-9, and the spelling given here is the one everything echoes back.`,
 	flags := cmd.Flags()
 	flags.StringP("file", "f", "", "a file stating one task, or a list of them under tasks:, or - for standard input")
 	flags.StringArray("tag", nil, "<key>=<value> to label the task with, repeatable")
+	addReasonFlag(cmd)
 	return cmd
 }
 
@@ -179,6 +198,7 @@ would quietly make two ids out of one.`,
 		},
 	}
 	cmd.Flags().StringArray("on", nil, "a task to wait for, repeatable")
+	addReasonFlag(cmd)
 	return cmd
 }
 
@@ -203,6 +223,7 @@ changes nothing is a mistyped id nearly every time.`,
 		},
 	}
 	cmd.Flags().StringArray("on", nil, "a dependency to remove, repeatable")
+	addReasonFlag(cmd)
 	return cmd
 }
 
@@ -228,7 +249,7 @@ func edge(v *viper.Viper, cmd *cobra.Command, id string,
 		return err
 	}
 	b := d.Board()
-	if err := task.Define(l, d, event(id, on, who, "")); err != nil {
+	if err := task.Define(l, d, event(id, on, who, reason(v))); err != nil {
 		return err
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "%s %s %s %s: %s\n",
@@ -293,7 +314,7 @@ answer it.`,
 			if err != nil {
 				return err
 			}
-			if err := task.Define(l, d, task.CriteriaEvent(id, criteria, who, "")); err != nil {
+			if err := task.Define(l, d, task.CriteriaEvent(id, criteria, who, reason(v))); err != nil {
 				return err
 			}
 			fmt.Fprintln(cmd.OutOrStdout(), obligations(b, id, asked, whole, criteria))
@@ -305,6 +326,7 @@ answer it.`,
 	flags.String("name", "", "the name a result answers this criterion by")
 	flags.String("text", "", "what the criterion asks for")
 	flags.String("command", "", "the check that settles it, which pitmaster records and never runs")
+	addReasonFlag(cmd)
 	return cmd
 }
 
@@ -375,7 +397,7 @@ func obligations(b task.Board, id string, asked []task.Criterion, whole bool, cr
 
 // newTagCmd labels a task.
 func newTagCmd(v *viper.Viper) *cobra.Command {
-	return &cobra.Command{
+	cmd := &cobra.Command{
 		Use:   "tag <id> <key>=<value> [<key>=<value> ...]",
 		Short: "label a task, any number of pairs at once",
 		Long: `tag sets key: value pairs on a task, with Kubernetes label semantics.
@@ -404,7 +426,7 @@ at all is not a pair.`,
 				return err
 			}
 			b := d.Board()
-			if err := task.Define(l, d, task.TagEvent(args[0], tags, who, "")); err != nil {
+			if err := task.Define(l, d, task.TagEvent(args[0], tags, who, reason(v))); err != nil {
 				return err
 			}
 			// The event's own rendering, which is sorted, so one set of tags
@@ -418,11 +440,13 @@ at all is not a pair.`,
 			return nil
 		},
 	}
+	addReasonFlag(cmd)
+	return cmd
 }
 
 // newUntagCmd removes a label.
 func newUntagCmd(v *viper.Viper) *cobra.Command {
-	return &cobra.Command{
+	cmd := &cobra.Command{
 		Use:   "untag <id> <key>",
 		Short: "remove a label, as its own recorded act",
 		Long: `untag removes tag keys from a task, several at once.
@@ -449,7 +473,7 @@ Nothing is erased either way -- the event that set the tag stays in the log.`,
 				return err
 			}
 			b := d.Board()
-			if err := task.Define(l, d, task.UntagEvent(args[0], keys, who, "")); err != nil {
+			if err := task.Define(l, d, task.UntagEvent(args[0], keys, who, reason(v))); err != nil {
 				return err
 			}
 			shown := make([]string, 0, len(keys))
@@ -461,6 +485,19 @@ Nothing is erased either way -- the event that set the tag stays in the log.`,
 			return nil
 		},
 	}
+	addReasonFlag(cmd)
+	return cmd
+}
+
+// reason is why the act was done, as the event records it: free text, never
+// required, and recorded exactly as it was typed. See this file's head for why
+// every definition verb takes one and why none of them insists.
+func reason(v *viper.Viper) string { return strings.TrimSpace(v.GetString("reason")) }
+
+// addReasonFlag gives a definition verb the flag that records why, so that one
+// wording and one environment variable serve all six.
+func addReasonFlag(cmd *cobra.Command) {
+	cmd.Flags().String("reason", "", "why this was done, recorded on the event (PITMASTER_REASON)")
 }
 
 // repeated reads a flag given more than once, from the command rather than

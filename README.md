@@ -123,6 +123,12 @@ three-hundredth entry leaves nothing written, and the refusal names which
 entry — and an unknown key is refused, because a misspelled key that was
 silently ignored would leave a field empty and nobody would notice.
 
+Each of the six takes `--reason`, and none of them requires it. The log carries
+an actor and a reason per change where a plan file's diff carries neither, and
+that is the whole argument for keeping a definition here; it is optional
+because capture must not need a sentence, and a verb that demanded one would
+collect `.`.
+
 One verb the design names is not built yet: `record`, which answers one
 acceptance criterion at a time. Until it lands, `close --evidence` is the only
 thing that records a result.
