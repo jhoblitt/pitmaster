@@ -3,9 +3,8 @@
 pitmaster records what happened to a task, and derives the rest.
 
 This document is the design. It describes the tool as designed, in one place,
-and supersedes every earlier account of it; where the code and this document
-disagree, see "What the code does not do yet" at the end. The chronology of
-how the design was reached is in this repository's git history, not here.
+and supersedes every earlier account of it. The chronology of how the design
+was reached is in this repository's git history, not here.
 
 ## Intent
 
@@ -67,7 +66,8 @@ settle with one recorded override than with a dimension on every dependency.
 **A unit is a tag**, not a field. In the first consumer a unit was read from
 the plan file's *name*, so which unit a task belonged to depended on where
 somebody filed its heading. `unit: T` is one tag among any others a repository
-finds useful, and the board can group by any of them.
+finds useful. The board filters on a tag with `--tag key=value`, repeatable
+and ANDed, and groups by a tag's key with `--group-by key`.
 
 **Acceptance criteria are named.** A result that refers to a criterion by
 position means inserting one silently renumbers every reference already
@@ -152,9 +152,35 @@ it as a side effect: a write that creates what it cannot find turns a mistyped
 branch name into a second, empty board beside the real one with nothing to say
 so.
 
-`add`, `depend`, `undepend`, `criteria` and `tag` write what a task is. Each
-refuses what it cannot accept: a dependency on a task no definition declares,
-a cycle, a duplicate id, a criterion on a task that does not exist.
+`add`, `depend`, `undepend`, `criteria`, `tag` and `untag` write what a task
+is. Each refuses what it cannot accept: a dependency on a task no definition
+declares, a cycle, a duplicate id, a criterion on a task that does not exist.
+
+**Every verb that acts on a task names it as a positional argument**, and `-f`
+supplies the rest. So `record T-9 -f results.yaml` and `close T-9 -f
+results.yaml`, and the file carries no `task:` key. `add -f` is the one
+exception and the reason is that it *creates*: its file names what it brings
+into being, so the id is in the file rather than on the command line.
+
+```
+pitmaster depend    <id> --on <other>
+pitmaster undepend  <id> --on <other>
+pitmaster criteria  <id> --name <name> --text <text> [--command <cmd>]
+pitmaster criteria  <id> -f criteria.yaml
+pitmaster tag       <id> <key>=<value> [<key>=<value> ...]
+pitmaster untag     <id> <key>
+```
+
+`force` names the task and quotes the refusal, whose own prefix says which
+gate raised it, so the gate is not named twice:
+
+```
+pitmaster force <id> --overrides start:blocked:T-7 --reason <why>
+```
+
+**There is no `--force` flag on `start` or `close`.** Recording the override
+and acting on it are two commands, which is what makes an exception a line in
+the log that stands on its own rather than a modifier on another act.
 
 There is no `task` noun. The program is named for its one domain, so
 `pitmaster task add` would say "task" twice, and it would lengthen the two
@@ -222,6 +248,10 @@ state — which `add` will not accept, so the output does not round-trip.
 `show --spec` emits the settable subset. `status` renders the board for a
 person, with `--output yaml` for a caller.
 
+`--output` is the one flag that chooses a rendering, with `yaml` and `text` as
+its values. There is no JSON form: YAML is what a caller gets, and a consumer
+that wants JSON has a one-line conversion.
+
 ## What a close records
 
 ```yaml
@@ -236,10 +266,10 @@ results:
   - criterion: withdrawn
     data:
       attest: not withdrawn; the check was made real
-  - criterion: settings
+  - criterion: scripts
+    tree: 9a1f7b546f80fb79e59b7e1f5cbba1bc11bb36dc
     data:
-      pr: jhoblitt/rgw-go#742
-      setting: required status checks
+      exit: 0
 ```
 
 The nesting puts what pitmaster **understands** on different lines from what
@@ -383,3 +413,18 @@ and the fix was to stop demanding one.
 
 **An enforcement date separate from the adoption boundary.** Same error, one
 layer up: it dated a demand that should not have existed.
+
+## Exit codes
+
+They are contract, and the distinction a consumer most needs is between a tool
+that refused and a tool that could not look.
+
+| Code | Meaning |
+| --- | --- |
+| 0 | It did the thing. |
+| 1 | It refused: a gate, a reconciliation that found two records disagreeing, a check that failed a pull request. |
+| 2 | The call was malformed. |
+| 3 | pitmaster could not carry it out — no log, no repository, a ref it cannot read. |
+
+A caller that treats 1 and 3 alike will retry a refusal and give up on an
+outage, both wrong.
