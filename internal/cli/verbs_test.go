@@ -25,9 +25,10 @@ import (
 // can fix without a force, a start that lands, and a start held by a
 // dependency.
 //
-// The criteria are seeded through the package rather than typed at the command
-// line because no verb writes them yet: `criteria`, `depend` and `tag` are the
-// next change, and this one is the model and the fold they will be built on.
+// The tasks are seeded through the package rather than through the verbs that
+// write them. A fixture built by the thing under test reports a broken `add`
+// as a failure in every spec that needed a board, and the verbs have specs of
+// their own (define_test.go).
 func seed(dir string) {
 	GinkgoHelper()
 	l, err := task.OpenLog(dir, task.BranchRef(task.DefaultBranch))
@@ -232,6 +233,7 @@ var _ = Describe("the command tree", func() {
 			board := strings.Index(got.stdout, "The board and the record:")
 			for _, verb := range []string{
 				"add", "start", "stop", "close", "retract", "force", "show",
+				"depend", "undepend", "criteria", "tag", "untag",
 				"init", "status", "push", "sync", "check", "reconcile", "help", "completion",
 			} {
 				Expect(got.stdout).To(ContainSubstring("\n  "+verb+" "), "the %s verb is listed", verb)

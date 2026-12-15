@@ -3,12 +3,15 @@
 // Managed by go-conventions (references/cli.md owns the cobra and viper
 // contract, references/logging.md the logger). Configuration precedence is
 // flags, then PITMASTER_* environment variables, then the config file,
-// then defaults, and every value is read back through viper.
+// then defaults, and every value is read back through viper -- with one
+// measured exception, a flag given more than once, which define.go's repeated
+// states the reason for.
 //
-// The gate verbs are in verbs.go, the three that read the forge in
-// reconcile.go, and what every one of them loads first in session.go;
-// exit.go owns the exit-code contract, which is the part of this layer a
-// script depends on.
+// The verbs that write what a task IS are in define.go, and the YAML their -f
+// reads in specfile.go; the gate verbs are in verbs.go, the three that read
+// the forge in reconcile.go, and what every one of them loads first in
+// session.go; exit.go owns the exit-code contract, which is the part of this
+// layer a script depends on.
 //
 // One verb the plan names is not here: graph, whose exporter is the deferred
 // DAG task (plan, round 8). It is a command constructor and one line in
@@ -117,6 +120,11 @@ request -- 2 the call was malformed, 3 pitmaster could not carry it out.`,
 		newRetractCmd(v),
 		newForceCmd(v),
 		newShowCmd(v),
+		newDependCmd(v),
+		newUndependCmd(v),
+		newCriteriaCmd(v),
+		newTagCmd(v),
+		newUntagCmd(v),
 	)
 	addGrouped(cmd, groupBoard,
 		newInitCmd(v),

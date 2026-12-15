@@ -66,46 +66,6 @@ nothing.`,
 	}
 }
 
-// newAddCmd puts a task on the board.
-func newAddCmd(v *viper.Viper) *cobra.Command {
-	return &cobra.Command{
-		Use:   "add <id> <title>",
-		Short: "put a task on the board",
-		Long: `add brings a task into existence, with its id and its title.
-
-Capture costs one command and never a pull request. What the task depends on
-and what finishing it means are the depend, criteria and tag verbs, each its
-own recorded act, and until criteria exist the task is a draft the board shows
-rather than something nobody wrote down.
-
-Ids are compared case-insensitively: a board that holds T-9 may not also hold
-t-9, and the spelling given here is the one everything echoes back.`,
-		Args: cobra.ExactArgs(2),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			who, err := actor(v)
-			if err != nil {
-				return err
-			}
-			id, title := strings.TrimSpace(args[0]), strings.TrimSpace(args[1])
-			if id == "" {
-				return usagef("a task goes on the board under an id, and none was given")
-			}
-			if title == "" {
-				return usagef("a task goes on the board with a title, and none was given")
-			}
-			l, d, err := opened(v)
-			if err != nil {
-				return err
-			}
-			if err := task.Define(l, d, task.AddEvent(task.Def{ID: id, Title: title}, who, "")); err != nil {
-				return fmt.Errorf("adding %s: %w", id, err)
-			}
-			fmt.Fprintf(cmd.OutOrStdout(), "added %s: %s\n", id, title)
-			return nil
-		},
-	}
-}
-
 // newStartCmd starts a task and hands back its brief.
 func newStartCmd(v *viper.Viper) *cobra.Command {
 	cmd := &cobra.Command{
@@ -276,7 +236,9 @@ func evidence(v *viper.Viper, stdin io.Reader) ([]task.Result, error) {
 		dec := yaml.NewDecoder(strings.NewReader(string(data)))
 		dec.KnownFields(true)
 		if err := dec.Decode(&results); err != nil {
-			return nil, usagef("the evidence in %s is not a list of results: %w", src, err)
+			// The decoder's error quotes the bytes the file chose, so it is
+			// neutralized rather than wrapped: specfile.go, unreadable.
+			return nil, usagef("the evidence in %s is not a list of results: %s", src, unreadable(err))
 		}
 	}
 	for _, spec := range v.GetStringSlice("attest") {

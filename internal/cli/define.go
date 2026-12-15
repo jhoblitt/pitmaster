@@ -1,0 +1,584 @@
+package cli
+
+import (
+	"fmt"
+	"io"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/spf13/cobra"
+	"github.com/spf13/viper"
+
+	"github.com/jhoblitt/pitmaster/internal/task"
+)
+
+// The verbs that write what a task IS: its id, its title, its tags, what it
+// depends on, and the acceptance criteria that say what finishing it means.
+// Where it stands is the other half, and it is in verbs.go.
+//
+// Each of them composes events and hands the whole batch to task.Define, which
+// judges it against the board and appends it under one compare-and-swap. That
+// is what makes a call atomic: `depend S2 --on S1 --on S3` writes both edges or
+// neither, and a file of three hundred tasks whose last one is malformed writes
+// none of them.
+//
+// None of them gates. Whether a task may be started or accepted is a question
+// about where it stands, asked at the moment of the act and answered with a
+// named refusal a force can quote; what is wrong with a definition is not
+// something an override should be able to wave through, so it is an error and
+// the exit code is 2 (task/board.go, ErrRejected; exit.go).
+//
+// Every one of them takes --reason, and none of them requires it. An event
+// names the task, what happened, who did it and WHY, and the reason the
+// definitions moved into the log in the first place is that the log carries an
+// actor and a reason per change where a plan file's diff carries neither
+// (design, "State" and "Considered and rejected"). A dependency added with no
+// reason at all is worse than the line it replaced, which at least sat in a
+// pull request with a title. It is optional because capture must not need a
+// sentence: a verb that demanded one would collect ".", and an absent reason
+// is an absent reason rather than a sentence nobody meant.
+//
+// What a verb prints does not echo the reason back. The line says what
+// changed, in one scannable sentence whose own punctuation already carries a
+// colon, and the reason is in the log, which is where it is read.
+
+// newAddCmd puts a task on the board.
+func newAddCmd(v *viper.Viper) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "add <id> <title>",
+		Short: "put a task on the board",
+		Long: `add brings a task into existence, with its id and its title.
+
+Capture costs one command and never a pull request. What the task depends on
+and what finishing it means are the depend, criteria and tag verbs, each its
+own recorded act, and until criteria exist the task is a draft the board shows
+rather than something nobody wrote down. --tag <key>=<value> states a tag at
+the same time, repeatable.
+
+-f reads a file instead, holding one task:
+
+  id: T-9
+  title: the retired-shard check, made real or withdrawn
+  tags:
+    unit: T
+  dependencies: [T-7]
+  criteria:
+    - name: shard-sum
+      text: the shard column sums all 32 shards
+      command: go test ./internal/schedule -run TestShardSum
+
+or a list of them under tasks:, which is how a planning session puts forty on
+the board at once. A list is validated whole and written whole: a defect on
+the three-hundredth entry leaves nothing written, and the refusal names which
+entry it was. An unknown key is refused rather than ignored.
+
+The content is recorded and the path is not, so editing the file afterwards
+changes nothing and feeding the same one again is a duplicate-id error rather
+than an update. An update is depend, undepend, criteria, tag or untag.
+
+Ids are compared case-insensitively: a board that holds T-9 may not also hold
+t-9, and the spelling given here is the one everything echoes back.`,
+		Args: cobra.MaximumNArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			who, err := actor(v)
+			if err != nil {
+				return err
+			}
+			defs, err := added(v, cmd, args)
+			if err != nil {
+				return err
+			}
+			l, d, err := opened(v)
+			if err != nil {
+				return err
+			}
+			why := reason(v)
+			events := make([]task.Event, 0, len(defs))
+			for _, def := range defs {
+				// One reason for the batch: a file of forty tasks is one act
+				// somebody took for one reason, and forty sentences typed at a
+				// command line would be the same sentence forty times.
+				events = append(events, task.AddEvent(def, who, why))
+			}
+			if err := task.Define(l, d, events...); err != nil {
+				if len(defs) == 1 {
+					// Every message the board makes about one task names it,
+					// so a prefix here would say the id a third time.
+					return err
+				}
+				return fmt.Errorf("adding the %s in %s: %w",
+					count(len(defs), "task", "tasks"), strings.TrimSpace(v.GetString("file")), err)
+			}
+			fmt.Fprintln(cmd.OutOrStdout(), addition(defs))
+			return nil
+		},
+	}
+	flags := cmd.Flags()
+	flags.StringP("file", "f", "", "a file stating one task, or a list of them under tasks:, or - for standard input")
+	flags.StringArray("tag", nil, "<key>=<value> to label the task with, repeatable")
+	addReasonFlag(cmd)
+	return cmd
+}
+
+// added is the definitions the call states: the file it names, or the id and
+// title on the command line.
+//
+// A flag the call cannot act on is refused rather than ignored. Reading an id
+// beside a file, or a --tag beside a file that states its own tags, and acting
+// on one of them anyway, is how a caller learns that pitmaster took half of
+// what it said.
+func added(v *viper.Viper, cmd *cobra.Command, args []string) ([]task.Def, error) {
+	src := strings.TrimSpace(v.GetString("file"))
+	tags, err := repeated(cmd, "tag")
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case src == "" && len(args) == 0:
+		return nil, usagef("add takes a task's id and its title, or -f naming a file that states one task or a list of them")
+	case src != "" && len(args) > 0:
+		return nil, usagef("add reads the task from %s, so the id and title given here would be ignored", src)
+	case src != "" && len(tags) > 0:
+		return nil, usagef("add reads the task from %s, its tags included, so --tag would be ignored", src)
+	case src != "":
+		return readTasks(src, cmd.InOrStdin())
+	case len(args) < 2:
+		return nil, usagef("a task goes on the board with a title, and none was given")
+	}
+	id, title := strings.TrimSpace(args[0]), strings.TrimSpace(args[1])
+	switch {
+	case id == "":
+		return nil, usagef("a task goes on the board under an id, and none was given")
+	case title == "":
+		return nil, usagef("a task goes on the board with a title, and none was given")
+	}
+	labels, err := pairs(tags, "--tag")
+	if err != nil {
+		return nil, err
+	}
+	return []task.Def{{ID: id, Title: title, Tags: labels}}, nil
+}
+
+// addition is what an add that landed says: the task and its title, or the
+// count and every id, so that a file somebody did not write themselves can be
+// read back against what they expected.
+func addition(defs []task.Def) string {
+	if len(defs) == 1 {
+		return fmt.Sprintf("added %s: %s", task.Safe(defs[0].ID), task.Safe(defs[0].Title))
+	}
+	ids := make([]string, 0, len(defs))
+	for _, def := range defs {
+		ids = append(ids, task.Safe(def.ID))
+	}
+	return fmt.Sprintf("added %s: %s", count(len(defs), "task", "tasks"), strings.Join(ids, ", "))
+}
+
+// newDependCmd makes a task wait for another.
+func newDependCmd(v *viper.Viper) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "depend <id> --on <other>",
+		Short: "make a task wait for another",
+		Long: `depend records that a task waits on another, as its own act.
+
+A dependency is one task id and nothing else: it must be done before this task
+may start -- not merged, not shipped, done. The id must be one the board
+already holds, because an edge to an id nothing declares holds the task for
+ever with nothing naming what is missing, and an edge that would close a cycle
+is refused where it is written rather than reported later by something that
+reads the graph.
+
+--on is repeatable, and every edge it names is written in one act: either all
+of them or none. It is repeated rather than given as one comma-separated
+value because a comma is a character a task id may hold, and a list cut on one
+would quietly make two ids out of one.`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return edge(v, cmd, args[0], task.DependEvent, "added", "to")
+		},
+	}
+	cmd.Flags().StringArray("on", nil, "a task to wait for, repeatable")
+	addReasonFlag(cmd)
+	return cmd
+}
+
+// newUndependCmd drops an edge.
+func newUndependCmd(v *viper.Viper) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "undepend <id> --on <other>",
+		Short: "drop a dependency, as its own recorded act",
+		Long: `undepend removes an edge the task holds.
+
+Nothing is erased. The event that put the dependency there stays in the log
+and stays readable, and what changes is the set the fold accumulates: a
+prerequisite that was real on Monday and was dropped on Wednesday is a true
+account of what happened.
+
+An edge the task does not hold is an error. The fold would apply such an event
+as a no-op and nothing downstream would ever report it, and an act that
+changes nothing is a mistyped id nearly every time.`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return edge(v, cmd, args[0], task.UndependEvent, "removed", "from")
+		},
+	}
+	cmd.Flags().StringArray("on", nil, "a dependency to remove, repeatable")
+	addReasonFlag(cmd)
+	return cmd
+}
+
+// edge is depend and undepend, which differ in the event they write and the
+// two words that report it.
+func edge(v *viper.Viper, cmd *cobra.Command, id string,
+	event func(id string, on []string, actor, reason string) task.Event,
+	did, preposition string,
+) error {
+	who, err := actor(v)
+	if err != nil {
+		return err
+	}
+	on, err := repeated(cmd, "on")
+	if err != nil {
+		return err
+	}
+	if len(on) == 0 {
+		return usagef("--on names the task the dependency is on, and none was given")
+	}
+	l, d, err := opened(v)
+	if err != nil {
+		return err
+	}
+	b := d.Board()
+	if err := task.Define(l, d, event(id, on, who, reason(v))); err != nil {
+		return err
+	}
+	fmt.Fprintf(cmd.OutOrStdout(), "%s %s %s %s: %s\n",
+		did, count(len(on), "dependency", "dependencies"), preposition, defined(b, id), named(b, on))
+	return nil
+}
+
+// newCriteriaCmd says what finishing a task means.
+func newCriteriaCmd(v *viper.Viper) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "criteria <id> --name <name> --text <text>",
+		Short: "say what finishing a task means",
+		Long: `criteria writes the acceptance criteria a close has to answer.
+
+Until a task has one, the start gate holds it: nobody has written down what
+finishing it would mean. Each criterion carries a name of its own, because a
+result that referred to one by position would mean that inserting one silently
+renumbered every reference already recorded.
+
+The two forms differ in what they state. --name, with --text and an optional
+--command, states ONE criterion and ADDS it to the list; a name the task
+already declares is refused, since an answer already recorded is filed under
+that name and would then stand against text that had moved under it. -f states
+the WHOLE list and replaces it, which is how a criterion is rewritten or
+dropped:
+
+  criteria:
+    - name: shard-sum
+      text: the shard column sums all 32 shards
+      command: go test ./internal/schedule -run TestShardSum
+    - name: withdrawn
+      text: if the check is withdrawn instead, README.md says so
+
+The file names no task: the id on the command line is what says which. The
+list may not be emptied, a task with no criteria being one nobody may start,
+and it may not change at all under an acceptance that was pinned to it --
+withdraw the judgment first.
+
+pitmaster never runs a command. A multi-minute build would queue behind
+whatever lock the host uses and would run against a tree another change may
+have broken; the command is carried so that the obligation says what would
+answer it.`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			id := args[0]
+			who, err := actor(v)
+			if err != nil {
+				return err
+			}
+			// Read before the log: a malformed call must not spend a read on
+			// a typo.
+			asked, whole, err := stated(v, cmd.InOrStdin())
+			if err != nil {
+				return err
+			}
+			l, d, err := opened(v)
+			if err != nil {
+				return err
+			}
+			b := d.Board()
+			criteria, err := settled(b, id, asked, whole)
+			if err != nil {
+				return err
+			}
+			if err := task.Define(l, d, task.CriteriaEvent(id, criteria, who, reason(v))); err != nil {
+				return err
+			}
+			fmt.Fprintln(cmd.OutOrStdout(), obligations(b, id, asked, whole, criteria))
+			return nil
+		},
+	}
+	flags := cmd.Flags()
+	flags.StringP("file", "f", "", "a file stating the whole criteria: list, or - for standard input")
+	flags.String("name", "", "the name a result answers this criterion by")
+	flags.String("text", "", "what the criterion asks for")
+	flags.String("command", "", "the check that settles it, which pitmaster records and never runs")
+	addReasonFlag(cmd)
+	return cmd
+}
+
+// stated is the criteria the call states, and whether it states the whole list.
+func stated(v *viper.Viper, stdin io.Reader) (criteria []task.Criterion, whole bool, err error) {
+	src := strings.TrimSpace(v.GetString("file"))
+	name := strings.TrimSpace(v.GetString("name"))
+	text := strings.TrimSpace(v.GetString("text"))
+	command := strings.TrimSpace(v.GetString("command"))
+	switch {
+	case src != "" && (name != "" || text != "" || command != ""):
+		return nil, false, usagef("criteria states the whole list from %s, so --name, --text and --command would be ignored", src)
+	case src != "":
+		criteria, err = readCriteria(src, stdin)
+		return criteria, true, err
+	case name == "" && text == "" && command == "":
+		return nil, false, usagef("criteria takes --name and --text, or -f naming a file that states the whole list")
+	case name == "":
+		return nil, false, usagef("--name is required: a result answers a criterion by name")
+	case text == "":
+		return nil, false, usagef("--text is required: nothing else says what the criterion asks for")
+	}
+	return []task.Criterion{{Name: name, Text: text, Command: command}}, false, nil
+}
+
+// settled is the list the event carries: the one the file stated, or the task's
+// own with one criterion added.
+//
+// Both forms write the whole list, CriteriaSet carrying no other shape, and
+// what differs is where the list came from. The one-criterion form reads the
+// board, which is the same read the batch is judged against and the same tip it
+// is appended at, so nothing can slip in between.
+func settled(b task.Board, id string, asked []task.Criterion, whole bool) ([]task.Criterion, error) {
+	if whole {
+		return asked, nil
+	}
+	def, declared := b.Def(id)
+	if !declared {
+		// task.Define refuses this, naming the board's own answer; returning
+		// the list unchanged lets it.
+		return asked, nil
+	}
+	if _, held := def.Criterion(asked[0].Name); held {
+		return nil, usagef("%s already declares a criterion called %s, and the answer to one is filed under its name: -f states the whole list, which is how one is rewritten",
+			defined(b, id), task.Safe(asked[0].Name))
+	}
+	return append(slices.Clone(def.Criteria), asked...), nil
+}
+
+// obligations is what a criteria call that landed says: the one it added, or
+// the whole list it set, every criterion by the name a result answers it under.
+func obligations(b task.Board, id string, asked []task.Criterion, whole bool, criteria []task.Criterion) string {
+	did, listed := "added", asked
+	if whole {
+		did, listed = "set", criteria
+	}
+	names := make([]string, 0, len(listed))
+	for _, c := range listed {
+		names = append(names, task.Safe(c.Name))
+	}
+	preposition := "to"
+	if whole {
+		preposition = "on"
+	}
+	return fmt.Sprintf("%s %s %s %s: %s",
+		did, count(len(listed), "criterion", "criteria"), preposition, defined(b, id), strings.Join(names, ", "))
+}
+
+// newTagCmd labels a task.
+func newTagCmd(v *viper.Viper) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "tag <id> <key>=<value> [<key>=<value> ...]",
+		Short: "label a task, any number of pairs at once",
+		Long: `tag sets key: value pairs on a task, with Kubernetes label semantics.
+
+A unit is a tag and not a field: which unit a task belongs to is something
+somebody states, not something derived from the name of the file a heading was
+filed under. The board groups by any tag's key and filters on any pair.
+
+Every pair given is set in one act, and a key the task already carries takes
+the new value. A key named twice in one call is refused: one act sets a tag
+once, and a map would take the last of them with nothing to say which. A value
+may be empty -- a tag that marks rather than measures -- but a pair with no =
+at all is not a pair.`,
+		Args: cobra.MinimumNArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			who, err := actor(v)
+			if err != nil {
+				return err
+			}
+			tags, err := pairs(args[1:], "tag")
+			if err != nil {
+				return err
+			}
+			l, d, err := opened(v)
+			if err != nil {
+				return err
+			}
+			b := d.Board()
+			if err := task.Define(l, d, task.TagEvent(args[0], tags, who, reason(v))); err != nil {
+				return err
+			}
+			// The event's own rendering, which is sorted, so one set of tags
+			// reports in one order whatever order they were typed in.
+			set := make([]string, 0, len(tags))
+			for _, t := range task.TagsOf(tags) {
+				set = append(set, task.Safe(t.Key)+"="+task.Safe(t.Value))
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "set %s on %s: %s\n",
+				count(len(set), "tag", "tags"), defined(b, args[0]), strings.Join(set, ", "))
+			return nil
+		},
+	}
+	addReasonFlag(cmd)
+	return cmd
+}
+
+// newUntagCmd removes a label.
+func newUntagCmd(v *viper.Viper) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "untag <id> <key>",
+		Short: "remove a label, as its own recorded act",
+		Long: `untag removes tag keys from a task, several at once.
+
+The key is what identifies a tag, so a removal names the key and not the
+value: one that had to repeat the value would refuse to remove a tag whose
+value the caller misremembered.
+
+A key the task does not carry is an error, as an edge it does not hold is: the
+fold would apply the event as a no-op and nothing would ever report it.
+Nothing is erased either way -- the event that set the tag stays in the log.`,
+		Args: cobra.MinimumNArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			who, err := actor(v)
+			if err != nil {
+				return err
+			}
+			keys, err := once(args[1:], "untag")
+			if err != nil {
+				return err
+			}
+			l, d, err := opened(v)
+			if err != nil {
+				return err
+			}
+			b := d.Board()
+			if err := task.Define(l, d, task.UntagEvent(args[0], keys, who, reason(v))); err != nil {
+				return err
+			}
+			shown := make([]string, 0, len(keys))
+			for _, key := range keys {
+				shown = append(shown, task.Safe(key))
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "removed %s from %s: %s\n",
+				count(len(keys), "tag", "tags"), defined(b, args[0]), strings.Join(shown, ", "))
+			return nil
+		},
+	}
+	addReasonFlag(cmd)
+	return cmd
+}
+
+// reason is why the act was done, as the event records it: free text, never
+// required, and recorded exactly as it was typed. See this file's head for why
+// every definition verb takes one and why none of them insists.
+func reason(v *viper.Viper) string { return strings.TrimSpace(v.GetString("reason")) }
+
+// addReasonFlag gives a definition verb the flag that records why, so that one
+// wording and one environment variable serve all six.
+func addReasonFlag(cmd *cobra.Command) {
+	cmd.Flags().String("reason", "", "why this was done, recorded on the event (PITMASTER_REASON)")
+}
+
+// repeated reads a flag given more than once, from the command rather than
+// through viper.
+//
+// It is the one place this layer goes around viper, and the reason is
+// measurable: viper renders a repeated flag as `[a,b]` and reads it back as
+// comma-separated values, while a task id may legitimately hold a comma
+// (task/def.go, ValidID refuses whitespace and the refusal separator, and
+// nothing else). A value that round-tripped through viper would be cut in two,
+// which is the ambiguity a repeated flag was chosen over a comma list to avoid.
+// Neither flag has an environment or config form as a result, and neither wants
+// one.
+func repeated(cmd *cobra.Command, name string) ([]string, error) {
+	values, err := cmd.Flags().GetStringArray(name)
+	if err != nil {
+		return nil, fmt.Errorf("reading --%s: %w", name, err)
+	}
+	return values, nil
+}
+
+// pairs reads <key>=<value> arguments into the tags they name.
+//
+// Nothing is trimmed. A key or a value padded with a space is refused by
+// ValidTag with a message naming the character, which says more than silently
+// accepting what somebody did not type.
+func pairs(args []string, what string) (map[string]string, error) {
+	tags := make(map[string]string, len(args))
+	for _, arg := range args {
+		key, value, found := strings.Cut(arg, "=")
+		switch {
+		case !found:
+			return nil, usagef("%s reads <key>=<value>, and %s is not a pair", what, task.Shown(arg))
+		case key == "":
+			return nil, usagef("%s %s names no key", what, task.Shown(arg))
+		}
+		if _, dup := tags[key]; dup {
+			return nil, usagef("%s names %s twice, and one act sets a tag once", what, task.Safe(key))
+		}
+		tags[key] = value
+	}
+	return tags, nil
+}
+
+// once refuses an argument given twice, for the verbs that take a list of bare
+// names. Two of one name in one act is a line somebody typed twice, and
+// reporting two removals of one tag would be a count nothing supports.
+func once(args []string, what string) ([]string, error) {
+	for i, arg := range args {
+		if slices.Contains(args[:i], arg) {
+			return nil, usagef("%s names %s twice, and one act removes it once", what, task.Safe(arg))
+		}
+	}
+	return args, nil
+}
+
+// defined is the spelling the board holds a task under, which is what
+// everything echoes back: `show t-9` finds T-9, and T-9 is what is printed.
+// The caller's own spelling stands in for a task the board does not hold,
+// which is every `add`.
+func defined(b task.Board, id string) string {
+	if def, declared := b.Def(id); declared {
+		return task.Safe(def.ID)
+	}
+	return task.Safe(id)
+}
+
+// named lists task ids in the spelling the board defined them under.
+func named(b task.Board, ids []string) string {
+	shown := make([]string, 0, len(ids))
+	for _, id := range ids {
+		shown = append(shown, defined(b, id))
+	}
+	return strings.Join(shown, ", ")
+}
+
+// count renders "1 dependency" and "2 dependencies", so that what a verb
+// reports reads as a sentence rather than as a report with a plural bug in it.
+func count(n int, one, many string) string {
+	if n == 1 {
+		return "1 " + one
+	}
+	return strconv.Itoa(n) + " " + many
+}
