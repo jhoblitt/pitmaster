@@ -383,22 +383,3 @@ and the fix was to stop demanding one.
 
 **An enforcement date separate from the adoption boundary.** Same error, one
 layer up: it dated a demand that should not have existed.
-
-## What the code does not do yet
-
-This document describes the design. The implementation differs in ways that
-matter to anyone reading it as a description of the binary:
-
-- Definitions are still read from plan files at a ref. `depend`, `undepend`,
-  `criteria` and `tag` do not exist, and `add` records only an id and a title.
-- Dependencies still carry the `gate` and `release` dimensions.
-- `unit` is still a field, read from the plan file's name.
-- Criteria are still positional; results refer to them by index.
-- A result's fields are still fixed (`exit_code`, `tail`, `tree`, `attested`)
-  rather than a free-form `data` map.
-- `record` does not exist: a result can only be supplied at close.
-- `-f` is accepted by no verb; `show` and `status` emit text rather than YAML.
-- Nothing refuses a log whose head pitmaster did not write.
-
-Moving the first consumer's definitions into the log is a one-time import, to
-be written as a throwaway script rather than as shipped surface.
