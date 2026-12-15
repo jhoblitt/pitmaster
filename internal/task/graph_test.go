@@ -520,6 +520,28 @@ var _ = Describe("Graph.Incomplete", func() {
 	})
 })
 
+var _ = Describe("Graph.Declares", func() {
+	// What makes an edge evaluable. A prerequisite nothing declares never
+	// opens, and the gates say so by name rather than reporting it as a task
+	// that has not shipped yet.
+	It("answers for every task a definition declares, prerequisites and all", func() {
+		g, _ := graphOf(defsWith(map[string][]task.Blocker{
+			"V1": {claim("V2", task.ReleaseDone)},
+			"V2": nil,
+		}))
+		Expect(g.Declares("V1")).To(BeTrue())
+		Expect(g.Declares("V2")).To(BeTrue())
+	})
+
+	It("answers false for an id no definition declares, however it was referred to", func() {
+		g, _ := graphOf(defsWith(map[string][]task.Blocker{
+			"V1": {claim("BC-99", task.ReleaseDone)},
+		}))
+		Expect(g.Declares("BC-99")).To(BeFalse())
+		Expect(g.Declares("")).To(BeFalse())
+	})
+})
+
 var _ = Describe("Graph.Refine", func() {
 	// Where Blocked and Ready come from. The fold leaves a registered task a
 	// Draft because the log does not know what a task depends on; this is the

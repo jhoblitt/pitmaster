@@ -97,7 +97,16 @@ const (
 	// not be read at all.
 	FindingUnparsed FindingKind = "unparsed"
 
-	// FindingUnknown reports a reference to a task id no definition declares.
+	// FindingUnknown reports a reference to a task id no definition declares:
+	// a prerequisite, a range endpoint, or a criteria file. It is an ERROR,
+	// not a worklist entry -- a dependency must name a task that is defined,
+	// and anything else is an error (owner, 2026-12-14) -- so a load that
+	// produces one makes a reconciliation red and the gates refuse the task by
+	// name (reconcile.go, severityOf; gate.go, RefusalUndeclared).
+	//
+	// The edge is kept and not dropped. A blocker whose task nothing declares
+	// is unresolved, which holds the task; dropping it would release one whose
+	// prerequisite nobody can find.
 	FindingUnknown FindingKind = "unknown"
 
 	// FindingDuplicate reports two definitions claiming one id. Without it the

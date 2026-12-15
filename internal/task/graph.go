@@ -139,6 +139,19 @@ func (g Graph) Incomplete(task string) bool {
 	return held
 }
 
+// Declares reports whether a definition declares this id, which is what makes
+// an edge to it evaluable.
+//
+// It is exported for the gates. A prerequisite nothing declares holds its task
+// for ever -- released answers false for it whatever the log says -- and a
+// gate has to say THAT rather than that the prerequisite has not reached its
+// release yet, which is what a reader of `blocked:BC-99` goes and checks
+// (gate.go, RefusalUndeclared).
+func (g Graph) Declares(task string) bool {
+	_, declared := g.nodes[task]
+	return declared
+}
+
 // Refine returns the status to report for a task, given the states the log
 // folded to.
 //
@@ -376,9 +389,20 @@ func evaluable(id string, b Blocker) error {
 // definition claiming an id is dropped before its declaration is ever read,
 // so the id's edges are one of two declarations and nothing says which.
 //
-// FindingUnknown is not incompleteness. That edge WAS read; its target is
-// merely missing, and a missing prerequisite is already unresolved and named
-// by Unresolved.
+// FindingUnknown is not incompleteness either, and the reason is no longer
+// that it does not matter. A declaration naming an id no definition declares
+// is an ERROR (owner, 2026-12-14: a dependency must name a task that is
+// defined, and anything else is an error), and it is reported as one -- at
+// SeverityError from the load (reconcile.go, severityOf), and by a refusal of
+// its own, claim:undeclared:<id>, that says the prerequisite does not exist
+// rather than that it has not shipped (gate.go, RefusalUndeclared).
+//
+// Incompleteness would bury all of that. It holds the task at Draft and
+// raises claim:incomplete, the same refusal an unparsed declaration raises,
+// so a typo'd BC-99 would be indistinguishable from a line nobody could
+// parse -- and the one thing somebody settling a dangling edge needs is the
+// id that is missing. The edge WAS read: what is wrong is where it points,
+// which a reading cannot be incomplete about.
 //
 // A kind nobody has classified here counts as incomplete. The cost of holding
 // a task that was startable is a question somebody answers; the cost of

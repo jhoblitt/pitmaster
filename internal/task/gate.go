@@ -69,6 +69,27 @@ const (
 	// prerequisite from quietly covering the next.
 	RefusalBlocked RefusalKind = "blocked"
 
+	// RefusalUndeclared reports a prerequisite no definition declares, naming
+	// it. It is a kind of its own rather than a blocked prerequisite because
+	// the two call for different work: a blocked one is waited for, and this
+	// one is a line to correct -- a declaration naming an id nothing declares
+	// is an error, and a dependency must name a task that is defined (owner,
+	// 2026-12-14).
+	//
+	// Such an edge never opens. released answers false for a prerequisite the
+	// graph has no node for, whatever the log says about that id, so a task
+	// behind one is blocked for ever; reporting it as `blocked:BC-99` sent its
+	// reader to look up the progress of a task that does not exist. This
+	// refusal says the id is undeclared, which is almost always a typo for one
+	// that is.
+	//
+	// It is forceable like every other refusal, and it lapses the way every
+	// other one does: once a definition declares the id, this is not raised
+	// again and the override stops being reported (see Unlapsed). The hatch is
+	// the owner's requirement -- no dangling edge without some sort of force
+	// flag -- and a force is the one pitmaster has.
+	RefusalUndeclared RefusalKind = "undeclared"
+
 	// RefusalClaimed reports a claim that stands, naming the claimant for
 	// the same reason: an override of one agent's stale claim is not an
 	// override of the next agent's live one.
@@ -235,6 +256,11 @@ func ClaimRefusals(g Graph, defs map[string]Def, st map[string]State, id string)
 			"the definition of %s carries no acceptance criteria, so nobody has written down what finishing it means", id)})
 	}
 	for _, on := range g.Unresolved(id, OpClaim, st) {
+		if !g.Declares(on) {
+			out = append(out, Refusal{Op: OpClaim, Kind: RefusalUndeclared, Subject: on, Msg: fmt.Sprintf(
+				"%s declares a prerequisite on %s, which no definition declares, so the edge names no task and can never open", id, on)})
+			continue
+		}
 		out = append(out, Refusal{Op: OpClaim, Kind: RefusalBlocked, Subject: on, Msg: fmt.Sprintf(
 			"%s waits on %s, which has not reached the release its declaration names", id, on)})
 	}
@@ -376,6 +402,11 @@ func CloseRefusals(g Graph, defs map[string]Def, st map[string]State, id string)
 			"the definition of %s carries no acceptance criteria, so there is nothing for the evidence to answer", id)})
 	}
 	for _, on := range g.Unresolved(id, OpClose, st) {
+		if !g.Declares(on) {
+			out = append(out, Refusal{Op: OpClose, Kind: RefusalUndeclared, Subject: on, Msg: fmt.Sprintf(
+				"%s declares a prerequisite on %s, which no definition declares, so the edge names no task and can never open", id, on)})
+			continue
+		}
 		out = append(out, Refusal{Op: OpClose, Kind: RefusalBlocked, Subject: on, Msg: fmt.Sprintf(
 			"%s cannot be accepted while %s has not reached the release its declaration names", id, on)})
 	}

@@ -118,6 +118,39 @@ var _ = Describe("the claim gate", func() {
 				To(ConsistOf("claim:blocked:V2", "claim:blocked:V3"))
 		})
 
+		It("refuses a prerequisite no definition declares by its own name, and says the id is undeclared", func() {
+			// A dependency must name a task that is defined, and anything
+			// else is an error (owner, 2026-12-14). Reported as
+			// claim:blocked:BC-99 it sent its reader to look up the progress
+			// of a task that does not exist; such an edge never opens at all.
+			defs = defsWith(map[string][]task.Blocker{"V1": {claim("BC-99", task.ReleaseDone)}})
+			g, _ = graphOf(defs)
+			register(l, "V1")
+
+			refusals := task.ClaimRefusals(g, defs, folded(l).States(), "V1")
+			Expect(refusalNames(refusals)).To(ConsistOf("claim:undeclared:BC-99"))
+			Expect(refusals[0].Subject).To(Equal("BC-99"))
+			Expect(refusals[0].Msg).To(ContainSubstring("no definition declares"))
+		})
+
+		It("tells a dangling edge apart from a declaration nobody could read", func() {
+			// The two call for different work and must not share a refusal:
+			// one is a line to correct, naming the id that is missing, and
+			// the other is a line nobody has parsed at all.
+			dangling := defsWith(map[string][]task.Blocker{"V1": {claim("BC-99", task.ReleaseDone)}})
+			dg, _ := graphOf(dangling)
+			unread := defsWith(map[string][]task.Blocker{"V1": nil})
+			ug, _ := graphOf(unread, task.Finding{Kind: task.FindingUnparsed, Task: "V1", Loc: "plans/V.md:7"})
+			register(l, "V1")
+			st := folded(l).States()
+
+			Expect(refusalNames(task.ClaimRefusals(dg, dangling, st, "V1"))).
+				To(ConsistOf("claim:undeclared:BC-99"))
+			Expect(dg.Incomplete("V1")).To(BeFalse())
+			Expect(refusalNames(task.ClaimRefusals(ug, unread, st, "V1"))).
+				To(ConsistOf("claim:incomplete"))
+		})
+
 		It("refuses a task whose blocker list was not read in full", func() {
 			// A flagged declaration takes no blockers at all, so the task
 			// looks unblocked to every query. The gate cannot know what it
@@ -526,6 +559,35 @@ var _ = Describe("the claim gate", func() {
 			Expect(task.Unlapsed(g, defs, folded(l).States(), "V2")).To(BeEmpty())
 		})
 
+		It("lets a claim past a dangling edge when a force names it, and lapses once the id is declared", func() {
+			// The hatch the owner required for a dangling edge is the one
+			// pitmaster already has, and nothing about it is special: the
+			// force names claim:undeclared:BC-99, the claim finds it covered,
+			// and the override stops being reported the moment a definition
+			// declares BC-99 -- at which point the ordinary blocked refusal
+			// takes over, uncovered, because an override names one refusal
+			// and no other.
+			dangling := defsWith(map[string][]task.Blocker{"V1": {claim("BC-99", task.ReleaseDone)}})
+			dg, _ := graphOf(dangling)
+			Expect(task.Force(l, folded(l), dg, dangling, task.OpClaim, "V1", "the owner",
+				"BC-99 is the review's own number and the plan heading lands with the fix",
+				"claim:undeclared:BC-99")).To(Succeed())
+			Expect(task.Unlapsed(dg, dangling, folded(l).States(), "V1")).
+				To(ContainElement("claim:undeclared:BC-99"))
+
+			Expect(task.Claim(l, folded(l), dg, dangling, "V1", "alice")).To(Succeed())
+
+			declared := defsWith(map[string][]task.Blocker{
+				"V1":    {claim("BC-99", task.ReleaseDone)},
+				"BC-99": nil,
+			})
+			ng, _ := graphOf(declared)
+			Expect(task.Unlapsed(ng, declared, folded(l).States(), "V1")).
+				NotTo(ContainElement("claim:undeclared:BC-99"))
+			Expect(refusalNames(task.ClaimRefusals(ng, declared, folded(l).States(), "V1"))).
+				To(ContainElement("claim:blocked:BC-99"))
+		})
+
 		It("stops reporting an overridden claim once another actor holds it", func() {
 			// The claimant is part of the refusal's name, so an override of
 			// one agent's claim is not an override of the next one's.
@@ -657,6 +719,23 @@ var _ = Describe("the close gate", func() {
 				Expect(l.AppendAt(l.Tip(), task.Event{Task: "V1", Kind: task.Done, Actor: "the owner"})).To(Succeed())
 			}),
 		)
+
+		It("refuses a close behind a prerequisite no definition declares, by its own name", func() {
+			// The close gate names it for the claim gate's reason: an edge to
+			// an id nothing declares never opens, so saying the prerequisite
+			// has not reached its release would be a report about a task that
+			// does not exist.
+			dangling := defsWith(map[string][]task.Blocker{
+				"V1": {{Task: "BC-99", On: task.OpClose, Rel: task.ReleaseDone}},
+			})
+			dg, _ := graphOf(dangling)
+			register(l, "V1")
+			Expect(task.Claim(l, folded(l), dg, dangling, "V1", "alice")).To(Succeed())
+
+			refusals := task.CloseRefusals(dg, dangling, folded(l).States(), "V1")
+			Expect(refusalNames(refusals)).To(ConsistOf("close:undeclared:BC-99"))
+			Expect(refusals[0].Msg).To(ContainSubstring("no definition declares"))
+		})
 
 		It("refuses a task the log never registered, which holds no claim either", func() {
 			refusals := task.CloseRefusals(g, defs, folded(l).States(), "GONE")
