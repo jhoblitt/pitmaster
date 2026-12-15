@@ -26,8 +26,8 @@ So pitmaster stores the acts — a task was added, started, accepted, retracted
 ## What pitmaster owns
 
 **Everything about a task.** Its id, its title, its tags, what it depends on,
-and what finishing it means. All of it lives in pitmaster's own state and is
-written only by pitmaster's own commands.
+and the acceptance criteria that say what finishing it means. All of it lives
+in pitmaster's own state and is written only by pitmaster's own commands.
 
 This is the property the tool exists for. A definition kept in a repository's
 documentation is reviewable by whoever reads the diff, and writable by anyone
@@ -49,7 +49,7 @@ authority over what pitmaster consults.
 | `title` | Free text. Capitals allowed. |
 | `tags` | `key: value` pairs, Kubernetes label semantics, any number. |
 | `dependencies` | Task ids. Each must be **done** before this task may start. |
-| `criteria` | Ordered; each has a **name**, its text, and an optional command. |
+| `criteria` | The **acceptance criteria**: what finishing the task means. Ordered; each has a **name**, its text, and an optional command. |
 
 Status is not a field. It is the fold of the log.
 
@@ -69,8 +69,9 @@ the plan file's *name*, so which unit a task belonged to depended on where
 somebody filed its heading. `unit: T` is one tag among any others a repository
 finds useful, and the board can group by any of them.
 
-**Criteria are named.** A result that refers to a criterion by position means
-inserting a criterion silently renumbers every reference already recorded.
+**Acceptance criteria are named.** A result that refers to a criterion by
+position means inserting one silently renumbers every reference already
+recorded.
 
 ## State
 
@@ -119,11 +120,11 @@ not is the failure this design exists to prevent.
 A gate is a question asked at a moment, not a thing that is configured.
 
 **The start gate** asks, when a task is to be started: is every dependency
-done, and does the task have criteria at all? A task with no criteria is
+done, and does the task have acceptance criteria at all? A task with none is
 refused, because nobody has written down what finishing it would mean.
 
-**The acceptance gate** asks, when a task is to be closed: is every criterion
-answered?
+**The acceptance gate** asks, when a task is to be closed: is every acceptance
+criterion answered?
 
 Both answer with named refusals — `start:blocked:V33`, `start:incomplete`,
 `close:uncovered:scripts` — and the name is what an override quotes.
@@ -140,8 +141,8 @@ names. That is what keeps the hatch from becoming the route.
 
 ## The verbs
 
-Working on a task: `add`, `start`, `stop`, `close`, `retract`, `force`,
-`show`, `depend`, `undepend`, `criteria`, `tag`.
+Working on a task: `add`, `start`, `stop`, `record`, `close`, `retract`,
+`force`, `show`, `depend`, `undepend`, `criteria`, `tag`.
 
 The board and the record: `init`, `status`, `push`, `sync`, `reconcile`,
 `check`.
@@ -257,6 +258,65 @@ The command is not echoed back: the criterion's name identifies it, the
 definition holds it, and a criterion may not change after a close without a
 retraction first, so there is no drift to capture.
 
+### Answering one criterion at a time
+
+A result is recorded when it happens, not assembled at the end. `record`
+writes results for a task that stays in progress:
+
+```yaml
+# gc-column.yaml
+task: T-9
+results:
+  - criterion: gc-column
+    tree: 9a1f7b546f80fb79e59b7e1f5cbba1bc11bb36dc
+    data:
+      exit: 0
+      tail: |
+        ok  github.com/jhoblitt/rgw-go/hack/olhsched/testdata  4.1s
+```
+
+```console
+$ pitmaster record -f gc-column.yaml
+recorded 1 result for T-9: gc-column
+
+$ pitmaster show t-9
+id: T-9
+state: in_progress
+criteria:
+  - name: gc-column
+    text: the GC column sums the 32 shards and the verdict function reads it
+    command: go test ./hack/olhsched/testdata -run TestV33Adv
+    answered: true
+  - name: scripts
+    text: verdicts.sh, summ.sh and verdict-diff.py read the new line format
+    command: bash hack/olhsched/verdicts.sh --check
+    answered: false
+  - name: withdrawn
+    text: if the check is withdrawn instead, README.md says so
+    answered: false
+```
+
+The file is the same shape `close` reads, so the two verbs differ only in
+what they do when the last criterion is answered: `record` stops, `close`
+accepts.
+
+```console
+$ pitmaster close t-9
+pitmaster: the gate refused: close:uncovered:scripts, close:uncovered:withdrawn
+  two acceptance criteria have no result, so nothing says they hold
+```
+
+`close -f` is therefore shorthand for recording the rest and accepting in one
+act. Recording the same criterion twice is **not** an error: an event is
+appended, the later answer is the one the gate reads, and the earlier one stays
+in the log — a criterion that failed on Monday and passed on Wednesday is a
+true account of what happened, and erasing the Monday is what a log on a
+branch exists to prevent.
+
+Why record at all rather than wait: a result assembled at close time is a
+claim about runs whose output nobody still has, against trees that have since
+moved. Recorded when it happens, it names the tree it actually ran against.
+
 ## What pitmaster does not do
 
 **It does not run a criterion's command.** A multi-minute build would queue
@@ -336,6 +396,7 @@ matter to anyone reading it as a description of the binary:
 - Criteria are still positional; results refer to them by index.
 - A result's fields are still fixed (`exit_code`, `tail`, `tree`, `attested`)
   rather than a free-form `data` map.
+- `record` does not exist: a result can only be supplied at close.
 - `-f` is accepted by no verb; `show` and `status` emit text rather than YAML.
 - Nothing refuses a log whose head pitmaster did not write.
 
