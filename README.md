@@ -47,6 +47,24 @@ different facts, so a verb that created the log it could not find would turn
 the first into the second, and a mistyped `--branch` into a second, empty
 board beside the real one.
 
+**The log is written only by pitmaster.** Every commit it makes to the branch
+carries a `Pitmaster-Event` trailer naming the event that commit appended, and
+pitmaster refuses to operate on a log whose commits do not. A write refuses
+and appends nothing, `push` refuses and publishes nothing, and `status`
+renders the board it could read, says which commit is not pitmaster's, and
+exits `3` — someone repairing a log by hand needs to see what it holds. The
+refusal names the commit, because the remedy is to reset the branch to the
+last commit whose trailer is whole and then run the verb that records what the
+hand-made commit was reaching for. **No flag waives it and `force` does not
+cover it**: a force records its override as an event of its own, so it would
+have to append to the very head it was excusing.
+
+That check catches the hand that did not mean it — a `git commit` on the
+branch, an event file edited in a worktree, a revert, a cherry-pick. It
+catches nobody who means it: the trailer is one line of a program anybody can
+read, and a forger copies it. pitmaster is not a security boundary, and this
+does not make it one.
+
 `--repo` is the repository, `--ref` the ref its definitions are read from
 (`origin/main`), `--branch` the branch the log lives on, and `--actor` who the
 events record. Every flag reads `PITMASTER_<FLAG>` from the environment and a
@@ -88,11 +106,14 @@ mistake:
 | `0` | it did what it was asked |
 | `1` | refused: a gate said no, a reconciliation found the records and the repository disagreeing, or a check failed a pull request |
 | `2` | the call was malformed: a verb or a flag that does not exist, a missing argument, a force naming neither a reason nor a refusal |
-| `3` | pitmaster could not carry it out: no log on the branch, a ref that does not exist, git or gh failed |
+| `3` | pitmaster could not carry it out: no log on the branch, a commit on it pitmaster did not write, a ref that does not exist, git or gh failed |
 
 `status` on a missing log exits `3` and prints nothing. An absent log and an
 empty log are different facts, and a clean board printed for the first is the
-most convincing lie this tool could tell.
+most convincing lie this tool could tell. On a log it can read but will not
+act on — a commit pitmaster did not write, an object it refuses — it prints
+the board, prints the refusal, and still exits `3`: nothing automated may take
+a board read around a refusal for a board read whole.
 
 `reconcile` exits `1` on any finding at error severity **and** when it loaded
 no definitions or found no headings at all: finding nothing to check is not

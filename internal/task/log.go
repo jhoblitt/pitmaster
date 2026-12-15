@@ -78,6 +78,98 @@ var ErrRefMissing = errors.New("the log does not exist")
 // expected to descend from, locally or on the remote.
 var ErrRefDiverged = errors.New("the log diverged")
 
+// The marker is the whole of what "pitmaster wrote this commit" means here: a
+// trailer on the commit message naming the event that commit appended, and
+// the word genesis on the branch's first commit, which appends none. Every
+// read checks it on every commit, and every write checks it on the head
+// before it writes an object (design, "Written only by pitmaster").
+//
+// It is tamper-EVIDENT and not tamper-proof, and the difference is the whole
+// of what it is worth. The trailer is one line of a program anybody can read:
+// whoever can push to the branch can write it, and a commit carrying it
+// proves nothing whatever about who made it. What it catches is the hand that
+// did not mean it -- a git commit on the branch, an event file edited in a
+// worktree, a revert, a cherry-pick, a squash -- caught at the next read
+// instead of folded into the board as though pitmaster had recorded it. What
+// it does not catch is anybody who means it: a forger copies the trailer out
+// of the commit below. Nothing may be built on this as if it were proof
+// (design, "It is not a security boundary": the guarantee is a record of who
+// said what, never that they were entitled to say it).
+//
+// Signing is what would catch intent, and this design has nowhere to put a
+// key: no key management, no revocation, and a branch every agent on the
+// machine appends to. It was left out rather than half-built, because a check
+// that reads as proof and is not is worse than no check -- somebody relies on
+// it.
+//
+// The marker is the newest of the three things a commit of the log is checked
+// for, and the weakest. An event's content id has to be the name of the blob
+// that holds it, which catches an edited event; the commits have to agree
+// with the tip each event records being appended at, which catches a rewrite
+// (Read, and logCommits). What neither can catch, and this does, is a commit
+// shaped exactly the way pitmaster shapes one.
+const (
+	markerKey     = "Pitmaster-Event"
+	markerGenesis = "genesis"
+)
+
+// ErrForeignCommit reports a commit on the log branch that pitmaster did not
+// write.
+var ErrForeignCommit = errors.New("the log holds a commit pitmaster did not write")
+
+// shownMax is how much of a value read off the branch a message carries. An
+// event id is 64 characters, so nothing pitmaster wrote is ever cut.
+const shownMax = 96
+
+// foreignNamed is how many commits a read names one by one before it counts
+// the rest.
+//
+// A log nothing marked at all -- one an earlier binary wrote -- is foreign in
+// every commit, and naming each would answer a board read with one line per
+// commit: the first board this ran against came back with 286 of them, which
+// buries the commit an operator actually has to look at. A few named and the
+// rest counted is how the load reports its findings for the same reason
+// (cli/session.go, reportFindings).
+const foreignNamed = 3
+
+// shown renders a value this package read off the log branch -- a trailer, a
+// tree path, an event's kind -- for a message that has to quote it back.
+//
+// EVERY value read off the branch goes through this, and none reaches a
+// message as %s. The data is untrusted by construction: the whole premise of
+// the marker is that somebody else may have written the commit, so the one
+// string in this program most likely to be hostile is the one a refusal
+// prints. Quoted, because a value carrying terminal escapes would otherwise
+// move the cursor, recolour the output or overwrite the lines around it, and
+// the message reporting a hand-made commit must not be a way to disguise one;
+// strconv.Quote renders an escape as \x1b and a byte that is not valid UTF-8
+// as \x.., so cutting the value mid-rune below is safe as well. Truncated,
+// because a trailer can be a megabyte long and a refusal nobody can read on a
+// screen is its own kind of illegible board.
+func shown(value string) string {
+	if len(value) > shownMax {
+		return strconv.Quote(value[:shownMax]) + " (truncated)"
+	}
+	return strconv.Quote(value)
+}
+
+// remedy is what an operator who meets one of these can do about it. A
+// refusal that did not say would leave the one person who can repair the log
+// guessing at it.
+//
+// No flag waives it, and force is not one. A force overrides one NAMED gate
+// refusal about one task and records the override as an event of its own
+// (design, "The escape hatch"), so a force at a foreign head would have to
+// append to the very head it was excusing: it cannot so much as record
+// itself. They are different kinds of no as well -- a gate's refusal lapses
+// when the gate stops raising it, and a commit does not stop existing -- and
+// a waiver that let a write land on a head pitmaster did not write would
+// leave this catching nothing at all.
+const remedy = "force does not cover this and no flag waives it: reset the branch, and the remote's copy of it," +
+	" to the last commit whose trailer is whole -- git log --format='%H %(trailers:key=" + markerKey +
+	",valueonly=true)' <branch> is where to look -- and then run the verb that records what the hand-made" +
+	" commit was reaching for, so that pitmaster writes it"
+
 // Log is the event log on one branch of one repository.
 type Log struct {
 	repo string
@@ -123,12 +215,17 @@ func InitLog(repo, ref string) (*Log, error) {
 }
 
 // genesisMessage tells whoever finds the branch what it is. The commit it
-// sits on is the only one of the log that holds no event.
+// sits on is the only one of the log that holds no event, which is what its
+// marker says.
 const genesisMessage = `pitmaster: the event log
 
 Every later commit on this branch adds one file under events/, named by the
 event's content id, and changes nothing else. Nothing merges this branch and
-nothing on it is edited by hand.`
+nothing on it is edited by hand: pitmaster refuses to read or write a log
+whose commits do not each carry the trailer below, so a commit made here by
+hand stops the board rather than joining it.
+
+` + markerKey + ": " + markerGenesis
 
 // OpenLog opens the log on ref, which is a full ref name: BranchRef builds
 // the usual one. A ref the repository does not hold is ErrRefMissing.
@@ -152,6 +249,16 @@ func (l *Log) Tip() string { return l.tip }
 // the whole board. Everything returned is foldable -- an event of a kind the
 // fold has no rule for is refused here, where it costs an error naming the
 // object, rather than reaching Fold, where it would cost a panic.
+//
+// A commit pitmaster did not write is refused the same way, by name, and the
+// event it appended still comes back with the rest. Dropping it would render
+// a board nobody recorded -- an acceptance silently un-applied, a task
+// reported in progress because the commit that closed it was the suspect one
+// -- while rendering it beside a refusal that names the commit says both
+// true things at once. What the caller does with that is the caller's: a
+// report renders the board and still exits non-zero, and every decision
+// refuses outright, because a gate deciding against a board somebody else
+// wrote part of is the failure this check exists for (gate.go, FoldLog).
 func (l *Log) Read() ([]Event, error) {
 	tip, err := resolveRef(l.repo, l.ref)
 	if err != nil {
@@ -171,12 +278,58 @@ func (l *Log) Read() ([]Event, error) {
 	for _, entry := range entries {
 		oids = append(oids, entry.oid)
 	}
-	blobs, err := catBlobs(l.repo, oids)
+	blobs, err := catObjects(l.repo, oids)
+	if err != nil {
+		return nil, err
+	}
+	// The commits themselves, for the marker each one carries. Every commit
+	// is checked and not the head alone: a foreign commit with pitmaster's
+	// own appends on top of it would pass a check of the head, and this walk
+	// is already here, so the stricter answer is the cheaper one.
+	messages, err := catObjects(l.repo, chain)
 	if err != nil {
 		return nil, err
 	}
 
-	var refusals []error
+	var refusals, unmarked []error
+	foreign := false
+	markers := make(map[string]string, len(chain))
+	for i, commit := range chain {
+		mark, carried := commitTrailer(messages[commit])
+		var refusal error
+		switch {
+		case !carried:
+			refusal = foreignf(l.ref, commit,
+				"it carries no %s trailer, and every commit pitmaster writes carries one", markerKey)
+		case i == 0 && mark != markerGenesis:
+			refusal = foreignf(l.ref, commit,
+				"it is the branch's first commit, which appends no event, and its %s trailer says %s rather than %s",
+				markerKey, shown(mark), shown(markerGenesis))
+		case i > 0 && mark == markerGenesis:
+			refusal = foreignf(l.ref, commit,
+				"its %s trailer says %s, which only the branch's first commit is", markerKey, shown(markerGenesis))
+		case i > 0 && !isEventID(mark):
+			// Checked for shape before it is compared with an event id
+			// below, because what it is compared with is the log's own
+			// content and this is whatever somebody put in a message.
+			refusal = foreignf(l.ref, commit,
+				"its %s trailer says %s, which is not the id of an event", markerKey, shown(mark))
+		}
+		if refusal != nil {
+			unmarked = append(unmarked, refusal)
+			foreign = true
+			continue
+		}
+		markers[commit] = mark
+	}
+	if len(unmarked) > foreignNamed {
+		refusals = append(refusals, unmarked[:foreignNamed]...)
+		refusals = append(refusals, fmt.Errorf(
+			"%w: and %d more commits of %s carry no marker this binary wrote, so this is not a log pitmaster has written at all",
+			ErrForeignCommit, len(unmarked)-foreignNamed, l.ref))
+	} else {
+		refusals = append(refusals, unmarked...)
+	}
 	appended := make(map[string][]recorded, len(entries))
 	for _, entry := range entries {
 		rec, err := recordedAt(entry, blobs[entry.oid])
@@ -197,6 +350,16 @@ func (l *Log) Read() ([]Event, error) {
 		switch len(at) {
 		case 1:
 			events = append(events, at[0].event)
+			// The marker has to agree with what the commit actually
+			// appended. A trailer naming an event the commit did not add is
+			// a message copied onto somebody's own commit, and the one
+			// naming no event at all was reported above.
+			if mark, carried := markers[chain[i]]; carried && mark != at[0].event.ID() {
+				refusals = append(refusals, foreignf(l.ref, chain[i],
+					"its %s trailer names the event %s and the commit appended %s",
+					markerKey, shown(mark), at[0].event.ID()))
+				foreign = true
+			}
 		case 0:
 			refusals = append(refusals, fmt.Errorf(
 				"commit %s appended no event the log holds", chain[i]))
@@ -215,8 +378,15 @@ func (l *Log) Read() ([]Event, error) {
 		}
 	}
 	if len(refusals) > 0 {
-		return events, fmt.Errorf("the log on %s in %s is not whole: %w",
+		whole := fmt.Errorf("the log on %s in %s is not whole: %w",
 			l.ref, l.repo, errors.Join(refusals...))
+		if foreign {
+			// Said once, however many commits are foreign: it is one remedy
+			// for all of them, and repeating it per commit would bury the
+			// list of what to go and look at.
+			return events, fmt.Errorf("%w\n%s", whole, remedy)
+		}
+		return events, whole
 	}
 	return events, nil
 }
@@ -249,6 +419,16 @@ func (l *Log) AppendAt(tip string, e Event) error {
 	if current != tip {
 		return l.moved(tip, current)
 	}
+	// Every write stops here at a head pitmaster did not write, before the
+	// event is encoded and long before an object is written: the log is
+	// written only by pitmaster, and a write onto somebody else's commit
+	// would adopt that commit into the record (design, "Written only by
+	// pitmaster"). This is not a gate refusal and no force covers it; see
+	// remedy.
+	mark, err := headMarker(l.repo, l.ref, tip)
+	if err != nil {
+		return err
+	}
 
 	e.Parent = tip
 	line, err := e.Encode()
@@ -264,16 +444,33 @@ func (l *Log) AppendAt(tip string, e Event) error {
 		return err
 	}
 	var listing strings.Builder
+	marked := false
 	for _, entry := range entries {
 		held, ok := isEvent(entry)
 		if !ok {
 			return fmt.Errorf("the log on %s holds %s, which is not an event, so this binary will not append to it",
-				l.ref, entry.path)
+				l.ref, shown(entry.path))
 		}
 		if held == id {
 			return fmt.Errorf("the log on %s already holds the event %s", l.ref, id)
 		}
+		if held == mark {
+			marked = true
+		}
 		fmt.Fprintf(&listing, "%s %s %s\t%s\n", entry.mode, entry.kind, entry.oid, held)
+	}
+	// The head's marker has to agree with the head's own tree, or the trailer
+	// is a line somebody copied rather than one pitmaster wrote: a revert of
+	// the last append carries the reverted commit's trailer above a tree that
+	// event is gone from, and a cherry-pick carries it onto a tree that never
+	// held it.
+	switch {
+	case mark == markerGenesis && len(entries) > 0:
+		return foreignf(l.ref, tip, "its %s trailer says %s, which only the branch's first commit is, and its tree already holds %d events; %s",
+			markerKey, markerGenesis, len(entries), remedy)
+	case mark != markerGenesis && !marked:
+		return foreignf(l.ref, tip, "its %s trailer names the event %s, which the tree it holds does not; %s",
+			markerKey, shown(mark), remedy)
 	}
 
 	// A blob holds one event and a newline, so that the file reads as a line
@@ -291,7 +488,7 @@ func (l *Log) AppendAt(tip string, e Event) error {
 	if err != nil {
 		return fmt.Errorf("building the tree holding the event %s: %w", id, err)
 	}
-	commit, err := git(l.repo, "commit-tree", trimmed(root), "-p", tip, "-m", commitSubject(e))
+	commit, err := git(l.repo, "commit-tree", trimmed(root), "-p", tip, "-m", commitMessage(e, id))
 	if err != nil {
 		return fmt.Errorf("committing the event %s: %w", id, err)
 	}
@@ -309,14 +506,18 @@ func (l *Log) AppendAt(tip string, e Event) error {
 	return nil
 }
 
-// commitSubject is what git log on the branch reads as. The event itself is
-// the blob the commit adds, so nothing here repeats the rest of its fields.
-func commitSubject(e Event) string {
+// commitMessage is what git log on the branch reads as: a subject, and the
+// marker naming the event this commit appends. The event itself is the blob
+// the commit adds, so nothing here repeats the rest of its fields.
+//
+// The marker goes in a paragraph of its own, which is where git's own trailer
+// rule puts one and where commitTrailer looks for it.
+func commitMessage(e Event, id string) string {
 	subject := "pitmaster: " + string(e.Kind)
 	if e.Task != "" {
 		subject += " " + e.Task
 	}
-	return subject
+	return subject + "\n\n" + markerKey + ": " + id
 }
 
 // moved says which of the two things happened to a log that is no longer at
@@ -361,6 +562,16 @@ func (l *Log) Push() error {
 	local, err := resolveRef(l.repo, l.ref)
 	if err != nil {
 		return err
+	}
+	// Publishing a head pitmaster did not write is how a hand-made commit
+	// reaches every other copy of the board and the runner that reads it, so
+	// this refuses for the reason an append does. It checks the head and not
+	// the whole chain: the head is the rule the design states, a foreign
+	// commit further back is what a read reports, and push is the verb an
+	// operator runs to repair a log whose events have already landed, which a
+	// walk of every event would turn into the verb that refuses to.
+	if _, markErr := headMarker(l.repo, l.ref, local); markErr != nil {
+		return markErr
 	}
 	_, pushErr := gitNet(l.repo, "push", remoteName, l.ref+":"+l.ref)
 
@@ -551,9 +762,10 @@ func treeEntries(repo, commit string) ([]treeEntry, error) {
 	return entries, nil
 }
 
-// catBlobs reads several objects in one git invocation, which is what keeps a
-// read's cost flat in the number of commands as the log grows.
-func catBlobs(repo string, oids []string) (map[string][]byte, error) {
+// catObjects reads several objects in one git invocation, which is what keeps
+// a read's cost flat in the number of commands as the log grows. A read takes
+// two: the events' blobs, and the commits that appended them.
+func catObjects(repo string, oids []string) (map[string][]byte, error) {
 	if len(oids) == 0 {
 		return nil, nil
 	}
@@ -616,10 +828,10 @@ func recordedAt(entry treeEntry, blob []byte) (recorded, error) {
 	id, ok := isEvent(entry)
 	if !ok {
 		return recorded{}, fmt.Errorf("%s (object %s) is not an event: the log holds one blob per event, at %s/<event id>",
-			entry.path, entry.oid, eventDir)
+			shown(entry.path), entry.oid, eventDir)
 	}
 	if blob == nil {
-		return recorded{}, fmt.Errorf("the object %s at %s could not be read", entry.oid, entry.path)
+		return recorded{}, fmt.Errorf("the object %s at %s could not be read", entry.oid, shown(entry.path))
 	}
 	e, err := Decode(blob)
 	if err != nil {
@@ -630,8 +842,8 @@ func recordedAt(entry treeEntry, blob []byte) (recorded, error) {
 	// edited: the refusal belongs here, where it is an error naming an
 	// object.
 	if !slices.Contains(kinds, e.Kind) {
-		return recorded{}, fmt.Errorf("the event in object %s records the kind %q, which the fold has no rule for; run %q if a newer binary wrote the log",
-			entry.oid, e.Kind, rebuild)
+		return recorded{}, fmt.Errorf("the event in object %s records the kind %s, which the fold has no rule for; run %q if a newer binary wrote the log",
+			entry.oid, shown(string(e.Kind)), rebuild)
 	}
 	if got := e.ID(); got != id {
 		return recorded{}, fmt.Errorf("the event in object %s is named %s and hashes to %s, so it was changed after it was written",
@@ -647,15 +859,89 @@ func isEvent(entry treeEntry) (string, bool) {
 		return "", false
 	}
 	id, ok := strings.CutPrefix(entry.path, eventDir+"/")
-	if !ok || len(id) != idHexLen {
+	if !ok || !isEventID(id) {
 		return "", false
 	}
-	for i := range len(id) {
-		if c := id[i]; (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return "", false
+	return id, true
+}
+
+// isEventID reports whether s has the shape of an event's content id: a hex
+// sha-256, lower case (event.go, Event.ID). It is one definition because two
+// readers ask -- the tree's paths, and a marker trailer, which is a string
+// somebody else chose and so is checked for shape before it is used to look
+// anything up.
+func isEventID(s string) bool {
+	if len(s) != idHexLen {
+		return false
+	}
+	for i := range len(s) {
+		if c := s[i]; (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
 		}
 	}
-	return id, true
+	return true
+}
+
+// commitTrailer is the marker a commit's message carries, and whether it
+// carries one at all.
+//
+// It reads the message's last paragraph, which is git's own idea of where a
+// trailer lives and the place commitMessage writes one: a line that reads
+// like a trailer in the middle of a message is prose. The writer and the
+// check have to agree on one rule, whichever it is, or a log pitmaster wrote
+// would refuse itself.
+func commitTrailer(object []byte) (string, bool) {
+	// A commit object is its headers, an empty line, then the message. A
+	// header that spans lines -- a signature does -- continues with a leading
+	// space, so the first EMPTY line is the boundary whatever the headers
+	// hold.
+	_, message, split := bytes.Cut(object, []byte("\n\n"))
+	if !split {
+		return "", false
+	}
+	paragraphs := strings.Split(strings.TrimRight(string(message), "\n"), "\n\n")
+	for line := range strings.SplitSeq(paragraphs[len(paragraphs)-1], "\n") {
+		if value, carried := strings.CutPrefix(line, markerKey+":"); carried {
+			return strings.TrimSpace(value), true
+		}
+	}
+	return "", false
+}
+
+// headMarker is the marker the log's head carries, and the refusal where it
+// carries none: what every write asks before it writes anything.
+//
+// It reads the one commit rather than walking the branch. A write decides
+// about the commit it is about to append to, and the walk that judges the
+// rest of the history belongs to the read that folds it (Read).
+func headMarker(repo, ref, commit string) (string, error) {
+	object, err := git(repo, "cat-file", "commit", commit)
+	if err != nil {
+		return "", fmt.Errorf("reading the log's head %s: %w", commit, err)
+	}
+	mark, carried := commitTrailer(object)
+	switch {
+	case !carried:
+		return "", foreignf(ref, commit,
+			"it carries no %s trailer, and every commit pitmaster writes carries one; %s", markerKey, remedy)
+	case mark != markerGenesis && !isEventID(mark):
+		// Judged here, before the caller compares it with anything the log
+		// holds: a write looks the value up in the head's own tree, and what
+		// it looks up is whatever somebody wrote in a commit message.
+		return "", foreignf(ref, commit,
+			"its %s trailer says %s, which is neither the id of an event nor %s; %s",
+			markerKey, shown(mark), shown(markerGenesis), remedy)
+	}
+	return mark, nil
+}
+
+// foreignf reports a commit of the log pitmaster did not write, naming the
+// commit and what about it says so, because whoever pushed by hand needs to
+// know which commit to undo and a refusal that said only "foreign" would send
+// them to read 287 of them.
+func foreignf(ref, commit, format string, a ...any) error {
+	return fmt.Errorf("%w: commit %s on %s: %s",
+		ErrForeignCommit, commit, ref, fmt.Sprintf(format, a...))
 }
 
 // trimmed is one object id as git prints it, with the newline off.
