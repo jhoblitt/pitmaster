@@ -2,7 +2,6 @@ package cli_test
 
 import (
 	"bytes"
-	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,6 +9,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"go.yaml.in/yaml/v3"
 
 	"github.com/jhoblitt/pitmaster/internal/cli"
 	"github.com/jhoblitt/pitmaster/internal/task"
@@ -153,14 +153,14 @@ var _ = Describe("the command tree", func() {
 		return append(append([]string{}, at...), rest...)
 	}
 
-	// boardOf is the board as a caller of --format json reads it.
-	boardOf := func(rest ...string) task.View {
+	// boardOf is the board as a caller of --output yaml reads it.
+	boardOf := func(rest ...string) task.Listing {
 		GinkgoHelper()
-		got := invoke(args(append([]string{"status", "--format", "json"}, rest...)...)...)
+		got := invoke(args(append([]string{"status", "--output", "yaml"}, rest...)...)...)
 		Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
-		var view task.View
-		Expect(json.Unmarshal([]byte(got.stdout), &view)).To(Succeed())
-		return view
+		var listing task.Listing
+		Expect(yaml.Unmarshal([]byte(got.stdout), &listing)).To(Succeed())
+		return listing
 	}
 
 	Describe("the exit-code contract", func() {
@@ -189,7 +189,7 @@ var _ = Describe("the command tree", func() {
 			},
 			Entry("a verb this binary does not have", "frobnicate", "S1"),
 			Entry("a flag this binary does not have", "status", "--glitter"),
-			Entry("a flag value no rendering implements", "status", "--format", "yaml"),
+			Entry("a flag value no rendering implements", "status", "--output", "json"),
 			Entry("add with no title", "add", "S1"),
 			Entry("add with more than an id and a title", "add", "S1", "a title", "extra"),
 			Entry("start with no task", "start"),
@@ -290,8 +290,32 @@ var _ = Describe("the command tree", func() {
 		})
 
 		It("groups by any tag the caller names", func() {
-			Expect(boardOf("--group-by", "unit").Group).To(Equal("unit"))
-			Expect(boardOf("--group-by", "area").Group).To(Equal("area"))
+			byUnit := invoke(args("status", "--group-by", "unit")...)
+			Expect(byUnit.err).NotTo(HaveOccurred(), "stderr: %s", byUnit.stderr)
+			Expect(byUnit.stdout).To(MatchRegexp(`(?m)^S$`))
+
+			byArea := invoke(args("status", "--group-by", "area")...)
+			Expect(byArea.err).NotTo(HaveOccurred(), "stderr: %s", byArea.stderr)
+			Expect(byArea.stdout).To(ContainSubstring("(untagged)"),
+				"the seeded tasks carry no area tag")
+		})
+
+		It("refuses a grouping with the rendering that is not grouped", func() {
+			for _, grouping := range [][]string{{"--group-by", "area"}, {"--group", "S"}} {
+				got := invoke(args(append([]string{"status", "--output", "yaml"}, grouping...)...)...)
+				Expect(got.code).To(Equal(2), "error: %v", got.err)
+				Expect(got.stdout).To(BeEmpty(),
+					"a flag pitmaster cannot act on is refused rather than ignored")
+			}
+		})
+
+		It("carries every task's own tags, so a caller groups them itself", func() {
+			tags := map[string]map[string]string{}
+			for _, row := range boardOf().Tasks {
+				tags[row.ID] = row.Tags
+			}
+			Expect(tags).To(HaveKeyWithValue("S1", map[string]string{"unit": "S"}))
+			Expect(tags).To(HaveKeyWithValue("S2", map[string]string{"unit": "S"}))
 		})
 
 		It("renders a board whose log declares a dependency cycle", func() {
@@ -313,11 +337,25 @@ var _ = Describe("the command tree", func() {
 			Expect(view.Totals.Ready).To(Equal(0))
 		})
 
-		It("renders the board as JSON a reader parses back", func() {
-			view := boardOf()
-			Expect(view.Totals.Tasks).To(Equal(2), "the board holds every task the log added")
-			Expect(view.Totals.Ready).To(Equal(1), "S1 carries criteria and waits on nothing")
-			Expect(view.Totals.Blocked).To(Equal(1), "S2 waits on S1")
+		It("renders the board as YAML a reader parses back", func() {
+			listing := boardOf()
+			Expect(listing.Totals.Tasks).To(Equal(2), "the board holds every task the log added")
+			Expect(listing.Totals.Ready).To(Equal(1), "S1 carries criteria and waits on nothing")
+			Expect(listing.Totals.Blocked).To(Equal(1), "S2 waits on S1")
+		})
+
+		It("renders for a person by default, bar and all", func() {
+			got := invoke(args("status")...)
+			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
+			Expect(got.stdout).To(ContainSubstring("board  "))
+			Expect(got.stdout).To(ContainSubstring("░"), "the flood bar is a picture, not data")
+			Expect(got.stdout).NotTo(ContainSubstring("totals:"))
+		})
+
+		It("refuses a rendering this binary does not have", func() {
+			got := invoke(args("status", "--output", "json")...)
+			Expect(got.code).To(Equal(2), "error: %v", got.err)
+			Expect(got.err.Error()).To(ContainSubstring("no rendering is called"))
 		})
 	})
 
@@ -388,13 +426,73 @@ var _ = Describe("the command tree", func() {
 	})
 
 	Describe("show", func() {
-		It("prints the criteria and the dependencies", func() {
-			got := invoke(args("show", "S2")...)
+		// shownOf is one task as a caller of show reads it, which is YAML
+		// because that is what show emits when nobody says otherwise.
+		shownOf := func(rest ...string) task.Task {
+			GinkgoHelper()
+			got := invoke(args(append([]string{"show"}, rest...)...)...)
 			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
-			Expect(got.stdout).To(ContainSubstring("S1"))
+			var shown task.Task
+			Expect(yaml.Unmarshal([]byte(got.stdout), &shown)).To(Succeed())
+			return shown
+		}
+
+		It("emits YAML by default: the state, the dependencies and the criteria", func() {
+			shown := shownOf("S2")
+			Expect(shown.ID).To(Equal("S2"))
+			Expect(shown.State).To(Equal(task.StatusBlocked))
+			Expect(shown.Dependencies).To(Equal([]task.Dependency{{ID: "S1", State: task.StatusReady}}))
+			Expect(shown.BlockedOn).To(Equal([]string{"S1"}))
+
+			s1 := shownOf("S1")
+			Expect(s1.Criteria).To(HaveLen(2))
+			Expect(s1.Criteria[0].Name).To(Equal("suite"))
+			Expect(s1.Criteria[0].Text).To(Equal("the suite is green"))
+			Expect(s1.Criteria[0].Command).To(Equal("make check"))
+			Expect(s1.Criteria[0].Answered).To(BeFalse())
+		})
+
+		It("emits only the settable subset under --spec, and that is what add reads", func() {
+			got := invoke(args("show", "S1", "--spec")...)
+			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
+
+			var def task.Def
+			dec := yaml.NewDecoder(strings.NewReader(got.stdout))
+			dec.KnownFields(true)
+			Expect(dec.Decode(&def)).To(Succeed(), "the subset round-trips")
+			Expect(def.ID).To(Equal("S1"))
+			Expect(def.Criteria).To(HaveLen(2))
+			Expect(got.stdout).NotTo(ContainSubstring("state:"))
+			Expect(got.stdout).NotTo(ContainSubstring("answered:"))
+		})
+
+		It("emits what add refuses without --spec, which is why the output does not round-trip", func() {
+			got := invoke(args("show", "S1")...)
+			var def task.Def
+			dec := yaml.NewDecoder(strings.NewReader(got.stdout))
+			dec.KnownFields(true)
+			Expect(dec.Decode(&def)).To(MatchError(ContainSubstring("state")))
+		})
+
+		It("refuses --spec for a task the board does not hold, naming the verb that answers", func() {
+			got := invoke(args("show", "NOPE", "--spec")...)
+			Expect(got.code).To(Equal(2), "error: %v", got.err)
+			Expect(got.err.Error()).To(ContainSubstring("no task"))
+			Expect(got.stdout).To(BeEmpty())
+		})
+
+		It("refuses --spec with the rendering add does not read", func() {
+			got := invoke(args("show", "S1", "--spec", "--output", "text")...)
+			Expect(got.code).To(Equal(2), "error: %v", got.err)
+			Expect(got.stdout).To(BeEmpty())
+		})
+
+		It("prints the brief under --output text, refusals and all", func() {
+			got := invoke(args("show", "S2", "--output", "text")...)
+			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
 			Expect(got.stdout).To(ContainSubstring("waits on"))
 
-			brief := invoke(args("show", "S1")...)
+			brief := invoke(args("show", "S1", "--output", "text")...)
 			Expect(brief.stdout).To(ContainSubstring("the suite is green"))
 			Expect(brief.stdout).To(ContainSubstring("make check"))
 			Expect(brief.stdout).To(ContainSubstring("the owner has read the diff"))
@@ -402,14 +500,32 @@ var _ = Describe("the command tree", func() {
 		})
 
 		It("finds a task under either case of its id, and echoes the defined spelling", func() {
-			got := invoke(args("show", "s1")...)
-			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
-			Expect(got.stdout).To(ContainSubstring("criteria and no dependency"))
+			// A board holds one task under one spelling, and a rendering that
+			// echoed the query back is how a reader comes to believe there are
+			// two. In YAML that is not cosmetic: an id that does not match the
+			// board's, fed to anything keyed on ids, is a second apparent task.
+			Expect(shownOf("s1").ID).To(Equal("S1"))
+			Expect(shownOf("s1").Title).To(Equal("criteria and no dependency"))
+
+			of := invoke(args("show", "s1", "--spec")...)
+			Expect(of.err).NotTo(HaveOccurred(), "stderr: %s", of.stderr)
+			Expect(of.stdout).To(HavePrefix("id: S1\n"))
+
+			brief := invoke(args("show", "s1", "--output", "text")...)
+			Expect(brief.err).NotTo(HaveOccurred(), "stderr: %s", brief.stderr)
+			Expect(strings.SplitN(brief.stdout, "\n", 2)[0]).To(Equal("S1  ready"))
+		})
+
+		It("names a dependency and what holds a task by the board's own spellings", func() {
+			shown := shownOf("s2")
+			Expect(shown.Dependencies).To(Equal([]task.Dependency{{ID: "S1", State: task.StatusReady}}))
+			Expect(shown.BlockedOn).To(Equal([]string{"S1"}))
 		})
 
 		It("changes nothing, so a re-dispatched implementer is never locked out of its brief", func() {
 			before := git(repo, "rev-parse", task.BranchRef(task.DefaultBranch))
 			Expect(invoke(args("show", "S1")...).code).To(Equal(0))
+			Expect(invoke(args("show", "S1", "--output", "text")...).code).To(Equal(0))
 			Expect(git(repo, "rev-parse", task.BranchRef(task.DefaultBranch))).To(Equal(before))
 		})
 	})

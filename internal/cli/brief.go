@@ -30,10 +30,15 @@ func writeBrief(w io.Writer, b task.Board, id string) {
 	def, declared := b.Def(id)
 	st := b.State(id)
 
-	fmt.Fprintf(w, "%s  %s\n", task.Safe(id), statusName(b.Status(id)))
+	// The spelling echoed back is the one the task was defined under, never the
+	// one that was typed: `show t-9` answers about `T-9` and says `T-9`
+	// (task/board.go, Board.Spelling).
+	named := b.Spelling(id)
+
+	fmt.Fprintf(w, "%s  %s\n", task.Safe(named), statusName(b.Status(id)))
 	if !declared {
 		fmt.Fprintf(w, "  the board holds no task %s: nothing says what it waits for,"+
-			" and nothing says what finishing it would mean\n", task.Safe(id))
+			" and nothing says what finishing it would mean\n", task.Safe(named))
 	}
 	if def.Title != "" {
 		fmt.Fprintf(w, "  title     %s\n", task.Shown(def.Title))
@@ -45,9 +50,9 @@ func writeBrief(w io.Writer, b task.Board, id string) {
 		fmt.Fprintf(w, "  claimant  %s\n", task.Shown(st.Claimant))
 	}
 
-	writeCriteria(w, b, id, def, declared)
-	writeDependencies(w, b, id, def)
-	writeExceptions(w, b, id)
+	writeCriteria(w, b, named, def, declared)
+	writeDependencies(w, b, named, def)
+	writeExceptions(w, b, named)
 }
 
 // writeCriteria writes the obligations an acceptance has to answer, each under
