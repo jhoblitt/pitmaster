@@ -543,7 +543,7 @@ func commitMessage(e Event, id string) string {
 // moved says which of the two things happened to a log that is no longer at
 // tip: another worker appended, or the history no longer contains tip at all.
 func (l *Log) moved(tip, current string) error {
-	unknown, _, err := gitExpect(l.repo, 1, "rev-parse", "--verify", "--quiet", tip+"^{commit}")
+	unknown, _, err := gitExpect(l.repo, "rev-parse", "--verify", "--quiet", tip+"^{commit}")
 	if err != nil {
 		return err
 	}
@@ -688,7 +688,7 @@ func writableRef(ref string) error {
 
 // resolveRef reads ref's commit.
 func resolveRef(repo, ref string) (string, error) {
-	missing, out, err := gitExpect(repo, 1, "rev-parse", "--verify", "--quiet", ref+"^{commit}")
+	missing, out, err := gitExpect(repo, "rev-parse", "--verify", "--quiet", ref+"^{commit}")
 	if err != nil {
 		return "", err
 	}
@@ -698,11 +698,49 @@ func resolveRef(repo, ref string) (string, error) {
 	return trimmed(out), nil
 }
 
+// holdsTree reports whether the repository holds the tree a result names, so
+// that "the tests passed" has a referent somebody can check out and re-run
+// (design, "What a close records").
+//
+// It is a method on the log because the log is what carries the repository: a
+// gate decides against a fold and appends at a tip, and the repository the
+// result is checked against is the same one the event is written to. Nothing
+// else in this package needs to ask.
+//
+// `^{tree}` peels, so a commit's id answers for the tree that commit holds.
+// That is deliberate: it is the id a person has to hand after a run, and what
+// the question asks is whether this repository can produce the tree.
+//
+// rev-parse, not `cat-file -e`: measured on git 2.56.1, `cat-file -e
+// <id>^{tree}` exits 128 for an object the repository does not hold, which is
+// the exit a repository it cannot read makes as well -- so the two answers
+// pitmaster's exit codes most need apart would arrive as one. `rev-parse
+// --verify --quiet` exits 1 for an id that does not resolve, a blob, or
+// anything else that is not a tree, and keeps 128 for the repository itself
+// (exit.go, ExitRefused against ExitError).
+func (l *Log) holdsTree(tree string) (bool, error) {
+	// The spelling is refused here as well as by the writer's validation,
+	// because this is the function that hands the value to git: a tree is hex
+	// by construction or no question is asked at all, which is what keeps a
+	// value out of git's option parsing (def.go, ValidTree).
+	if err := ValidTree(tree); err != nil {
+		return false, err
+	}
+	missing, out, err := gitExpect(l.repo, "rev-parse", "--verify", "--quiet", tree+"^{tree}")
+	if err != nil {
+		// git's own message carries the argument, which is this tree -- and it
+		// is hex by construction, so the one value from outside this process
+		// in it prints as it stands (status.go, THE RULE).
+		return false, fmt.Errorf("asking whether %s holds a tree: %w", l.repo, err)
+	}
+	return !missing && len(bytes.TrimSpace(out)) > 0, nil
+}
+
 // isAncestor reports whether commit a is b or an ancestor of it, which is how
 // both "the log has moved on from this tip" and "the remote holds this
 // commit" are asked.
 func isAncestor(repo, a, b string) (bool, error) {
-	no, _, err := gitExpect(repo, 1, "merge-base", "--is-ancestor", a, b)
+	no, _, err := gitExpect(repo, "merge-base", "--is-ancestor", a, b)
 	if err != nil {
 		return false, err
 	}

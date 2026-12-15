@@ -27,6 +27,18 @@ type RenderOpts struct {
 	// rendering it did not choose.
 	Output Output
 
+	// Tags are the tags a task must carry to be on the board at all: every
+	// pair, ANDed. None of them selects every task.
+	//
+	// Unlike Group and Groups this is not a lens over the same tasks. It is
+	// which tasks are being asked about, so BOTH renderings apply it and the
+	// counts are the counts of what was asked for -- a board narrowed to a
+	// unit that says "12 tasks" about the whole log would be answering a
+	// question nobody asked. A value is compared as written, the empty one
+	// included: a tag that marks rather than measures carries one, and
+	// `--tag ready=` asks for exactly that.
+	Tags []Tag
+
 	// Group is the tag key the board is grouped by. Empty means DefaultGroup.
 	//
 	// It shapes the picture and nothing else: the YAML carries every task's own
@@ -140,12 +152,52 @@ type Counts struct {
 func Render(w io.Writer, b Board, opts RenderOpts) error {
 	switch opts.Output {
 	case OutputYAML:
-		return writeYAML(w, NewListing(b))
+		return writeYAML(w, NewListing(b, opts))
 	case OutputText:
 		return writeView(w, NewView(b, opts))
 	default:
 		return fmt.Errorf("no rendering is called %q; it is %q or %q", opts.Output, OutputText, OutputYAML)
 	}
+}
+
+// Selected is the tasks the options ask about: every task the board holds when
+// no tag was named, and otherwise the ones carrying every tag that was.
+//
+// What it narrows is the rows, never the fold. A dependency the selection
+// leaves out still holds the task that waits on it, and `blocked_on` still
+// names it: the board was narrowed to a question, and narrowing it must not
+// change the answer the log gives. The ids come back in the board's order,
+// which is id order, so a narrower board is the same board with rows missing
+// rather than a second ordering of one.
+//
+// A task no definition added carries no tags, so it is on a filtered board
+// only when nothing was filtered on. That is the honest answer -- nothing says
+// what tags it would carry -- and `status` with no --tag is still where the
+// whole log is read.
+func Selected(b Board, tags []Tag) []string {
+	ids := b.IDs()
+	if len(tags) == 0 {
+		return ids
+	}
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if carries(b, id, tags) {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// carries reports whether a task holds every tag named, by key and by value.
+func carries(b Board, id string, tags []Tag) bool {
+	def, _ := b.Def(id)
+	for _, t := range tags {
+		value, held := def.Tags[t.Key]
+		if !held || value != t.Value {
+			return false
+		}
+	}
+	return true
 }
 
 // NewView builds the grouped board the text rendering writes.
@@ -154,7 +206,7 @@ func NewView(b Board, opts RenderOpts) View {
 	if key == "" {
 		key = DefaultGroup
 	}
-	ids := b.IDs()
+	ids := Selected(b, opts.Tags)
 	grouped := make(map[string][]string, len(ids))
 	for _, id := range ids {
 		def, _ := b.Def(id)

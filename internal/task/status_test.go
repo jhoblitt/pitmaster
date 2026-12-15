@@ -86,6 +86,66 @@ var _ = Describe("the board's rendering", func() {
 		})
 	})
 
+	// A tag names which tasks are being asked about, where a grouping names
+	// how the same tasks are laid out, so a selection applies to both
+	// renderings and the counts are the counts of what was asked for.
+	Describe("the tags a board is narrowed to", func() {
+		rowIDs := func(rows []task.Row) []string {
+			out := make([]string, 0, len(rows))
+			for i := range rows {
+				out = append(out, rows[i].ID)
+			}
+			return out
+		}
+
+		It("selects every task when nothing is named", func() {
+			Expect(task.Selected(board, nil)).To(HaveLen(5))
+		})
+
+		It("keeps the tasks carrying every pair, ANDed", func() {
+			Expect(task.Selected(board, []task.Tag{{Key: "unit", Value: "S"}})).
+				To(Equal([]string{"S1", "S2"}))
+			Expect(task.Selected(board, []task.Tag{
+				{Key: "area", Value: "tooling"}, {Key: "unit", Value: "T"},
+			})).To(Equal([]string{"T-9"}), "both pairs are required, not either")
+			Expect(task.Selected(board, []task.Tag{
+				{Key: "area", Value: "tooling"}, {Key: "unit", Value: "S"},
+			})).To(BeEmpty(), "no task carries both")
+		})
+
+		It("compares a value as written, so a key alone is not a match", func() {
+			Expect(task.Selected(board, []task.Tag{{Key: "unit", Value: ""}})).To(BeEmpty())
+			Expect(task.Selected(board, []task.Tag{{Key: "unit", Value: "s"}})).
+				To(BeEmpty(), "a tag's value is not an id, and nothing folds its case")
+		})
+
+		It("counts what was asked for, in both renderings", func() {
+			tags := []task.Tag{{Key: "unit", Value: "S"}}
+			view := task.NewView(board, task.RenderOpts{Output: task.OutputText, Tags: tags})
+			Expect(view.Totals.Tasks).To(Equal(2))
+			Expect(view.Totals.Done).To(Equal(1))
+			Expect(view.Totals.Shipped).To(Equal(1))
+
+			listing := task.NewListing(board, task.RenderOpts{Output: task.OutputYAML, Tags: tags})
+			Expect(rowIDs(listing.Tasks)).To(Equal([]string{"S1", "S2"}))
+			Expect(listing.Totals.Tasks).To(Equal(2))
+		})
+
+		It("narrows the rows and not the fold, so what holds a task is still named", func() {
+			held := task.Fold([]task.Event{
+				tagged("V33", "the prerequisite", map[string]string{"unit": "V"}),
+				tagged("T-9", "waits on it", map[string]string{"unit": "T"}),
+				task.DependEvent("T-9", []string{"V33"}, "specs", ""),
+			})
+			listing := task.NewListing(held, task.RenderOpts{
+				Output: task.OutputYAML, Tags: []task.Tag{{Key: "unit", Value: "T"}},
+			})
+			Expect(rowIDs(listing.Tasks)).To(Equal([]string{"T-9"}))
+			Expect(listing.Tasks[0].BlockedOn).To(Equal([]string{"V33"}),
+				"the board was narrowed to a question, which does not change the answer the log gives")
+		})
+	})
+
 	Describe("the counts", func() {
 		It("add up to the tasks, every status counted once", func() {
 			view := task.NewView(board, task.RenderOpts{Output: task.OutputText})

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"slices"
 	"strings"
 
@@ -14,9 +15,9 @@ import (
 )
 
 // This file reads what a `-f` flag is given: the YAML `add` brings tasks into
-// existence from, and the list `criteria` states whole. The keys are the
-// design's, and they are task.Def's own, so the same names go out through
-// `show` as come in here.
+// existence from, the list `criteria` states whole, and the results `record`
+// and `close` write. The keys are the design's, and they are task.Def's and
+// task.Result's own, so the same names go out through `show` as come in here.
 //
 // Three properties the design states, and they are why this is more than one
 // Decode call:
@@ -48,21 +49,49 @@ import (
 // unreadable.
 
 // The keys a file is written with. They are the design's, and they are the
-// yaml tags of task.Def and task.Criterion -- a field added there with a tag
-// this list does not name is refused here, which is the safe direction and
-// says the key by name.
+// yaml tags of task.Def, task.Criterion and task.Result -- a field added there
+// with a tag this list does not name is refused here, which is the safe
+// direction and says the key by name.
 var (
 	taskKeys      = []string{"id", "title", "tags", "dependencies", "criteria"}
 	criterionKeys = []string{"name", "text", "command"}
+	resultKeys    = []string{"criterion", "tree", "data"}
 )
 
 // The keys that hold a list. A file states one task, or `tasks:` holding a
 // sequence of them; a criteria file states `criteria:`, the same key a task
-// carries its own criteria under, so a block moves between the two unedited.
+// carries its own criteria under, so a block moves between the two unedited;
+// and a results file states `results:`, which is what `record` and `close -f`
+// both read.
 const (
 	tasksKey    = "tasks"
 	criteriaKey = "criteria"
+	resultsKey  = "results"
 )
+
+// taskKey is the key a file may NOT carry: every verb that acts on a task
+// names it as a positional argument and -f supplies the rest, so a task named
+// in the file as well would be a second answer to a question already settled
+// (design, "The verbs"). `add -f` is the one exception, because it creates,
+// and there the id is a key of the task rather than a key beside it.
+const taskKey = "task"
+
+// readSource reads a file the caller named, or standard input for -.
+func readSource(src string, stdin io.Reader) ([]byte, error) {
+	if src == "-" {
+		data, err := io.ReadAll(stdin)
+		if err != nil {
+			return nil, fmt.Errorf("reading standard input: %w", err)
+		}
+		return data, nil
+	}
+	//nolint:gosec // the path is an argument of this command line, which is the one place a path is allowed to come from
+	data, err := os.ReadFile(src)
+	if err != nil {
+		return nil, fmt.Errorf("reading %s: %w", src, err)
+	}
+	return data, nil
+}
 
 // readTasks reads the tasks a file states: one mapping, or `tasks:` holding a
 // sequence of them.
@@ -124,6 +153,9 @@ func readCriteria(src string, stdin io.Reader) ([]task.Criterion, error) {
 	if err != nil {
 		return nil, err
 	}
+	if keyErr := statesNoTask(root, src, criteriaKey); keyErr != nil {
+		return nil, keyErr
+	}
 	if keyErr := knownKeys(root, src, []string{criteriaKey}); keyErr != nil {
 		return nil, keyErr
 	}
@@ -144,6 +176,100 @@ func readCriteria(src string, stdin io.Reader) ([]task.Criterion, error) {
 		criteria = append(criteria, c)
 	}
 	return criteria, nil
+}
+
+// readResults reads the results a file states: `results:` holding a sequence.
+//
+// It is ONE reader for both verbs that write a result. `record` writes results
+// for a task that stays in progress and `close` accepts, and the design says
+// the two differ only in what they do when the last criterion is answered --
+// so a second shape for the second verb would be the defect this project keeps
+// finding, two accounts of one thing that read alike until the day one of them
+// gains a field.
+//
+// It carries no `task:` key, as a criteria file does not, and the refusal says
+// so by name: the design's own example blocks still show one, so a reader
+// copying from the design writes it, and "which is not one of results" would
+// leave them to work out what to do instead.
+func readResults(src string, stdin io.Reader) ([]task.Result, error) {
+	data, err := readSource(src, stdin)
+	if err != nil {
+		return nil, err
+	}
+	root, err := document(data, src)
+	if err != nil {
+		return nil, err
+	}
+	if keyErr := statesNoTask(root, src, resultsKey); keyErr != nil {
+		return nil, keyErr
+	}
+	if keyErr := knownKeys(root, src, []string{resultsKey}); keyErr != nil {
+		return nil, keyErr
+	}
+	list, listed := mappingKey(root, resultsKey)
+	if !listed {
+		return nil, usagef("%s states no %s: list, and a results file is that list", src, resultsKey)
+	}
+	entries, err := sequence(list, src, resultsKey, "result")
+	if err != nil {
+		return nil, err
+	}
+	results := make([]task.Result, 0, len(entries))
+	for i, entry := range entries {
+		r, resErr := readResult(entry, fmt.Sprintf("result %d of %s", i+1, src))
+		if resErr != nil {
+			return nil, resErr
+		}
+		results = append(results, r)
+	}
+	return results, nil
+}
+
+// readResult reads one result mapping.
+//
+// The criterion and the data are required here as well as in the task layer,
+// which refuses both with a message naming the task. This one names the entry
+// and the file, so a reader of a file holding thirty results knows which one
+// to fix, and knows it before a log is read at all. What the task layer alone
+// answers is everything that needs the board: a criterion the task does not
+// declare, one answered twice in a single act, and a tree the repository does
+// not hold.
+//
+// `data` is checked for being there and for nothing else. It is free-form and
+// unbounded by design -- a build's output tail, by the design's own example --
+// and it is the widest untrusted surface this tool has; what this layer owes
+// it is that it is stored and never interpreted, never rendered, and never
+// echoed back (design, "It does not verify a result").
+func readResult(n *yaml.Node, where string) (task.Result, error) {
+	if err := knownKeys(n, where, resultKeys); err != nil {
+		return task.Result{}, err
+	}
+	var r task.Result
+	if err := n.Decode(&r); err != nil {
+		return task.Result{}, usagef("%s does not read: %s", where, unreadable(err))
+	}
+	switch {
+	case strings.TrimSpace(r.Criterion) == "":
+		return task.Result{}, usagef("%s names no criterion, and a result answers one of the task's criteria by name", where)
+	case len(r.Data) == 0:
+		return task.Result{}, usagef("%s carries no data: a result may say anything, and it may not say nothing", where)
+	}
+	return r, nil
+}
+
+// statesNoTask refuses a file that names the task the command line already
+// named, saying what to do instead rather than only what is wrong.
+//
+// Taking the file's answer would be worse than refusing: the two can disagree,
+// and a file that silently decided which task a result answered would be the
+// one input nobody reads twice. Taking the argument's and ignoring the key is
+// how a caller learns that pitmaster read half of what it said.
+func statesNoTask(root *yaml.Node, src, states string) error {
+	if _, named := mappingKey(root, taskKey); !named {
+		return nil
+	}
+	return usagef("%s holds the key %s, and the task is the argument rather than a key of the file:"+
+		" name it on the command line and state only %s: here", src, task.Shown(taskKey), states)
 }
 
 // typeErrorMax is how many of a decoder's complaints one message carries. A

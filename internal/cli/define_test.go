@@ -262,15 +262,25 @@ criteria:
 			Expect(got.stdout).To(Equal("added T-9: a title\n"))
 		})
 
-		// The same shape, in the one other place this package decodes a -f file.
-		It("neutralizes a close's evidence too", func() {
-			Expect(invoke(args("start", "S1")...).code).To(Equal(0))
+		// The same shape in the other file a -f reads, and it is the widest of
+		// the three: a result's data map is free-form by design, so a value
+		// the decoder cannot read into one is quoted back with the value in
+		// it. Both verbs read that file, so both are pinned.
+		DescribeTable("neutralizes the results file too",
+			func(verb, name string) {
+				Expect(invoke(args("start", "S1")...).code).To(Equal(0))
 
-			got := invoke(args("close", "S1", "--evidence", file("e.yaml", "- "+asked+"\n"))...)
-			Expect(got.code).To(Equal(2), "error: %v", got.err)
-			Expect(got.err.Error()).NotTo(ContainSubstring("\x1b"))
-			Expect(got.err.Error()).To(ContainSubstring(`\x1b`))
-		})
+				body := "results:\n  - criterion: suite\n    data: " + asked + "\n"
+				got := invoke(args(verb, "S1", "-f", file(name, body))...)
+				Expect(got.code).To(Equal(2), "error: %v", got.err)
+				Expect(got.err.Error()).NotTo(ContainSubstring("\x1b"),
+					"the escape reached the terminal through the message that was refusing it")
+				Expect(got.err.Error()).To(ContainSubstring(`\x1b`),
+					"what was there is said rather than done")
+			},
+			Entry("as record reads it", "record", "r.yaml"),
+			Entry("as close reads it", "close", "r2.yaml"),
+		)
 	})
 
 	// A misspelled key that was silently ignored would leave a field empty and

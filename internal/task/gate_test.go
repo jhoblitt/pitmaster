@@ -1,6 +1,8 @@
 package task_test
 
 import (
+	"strings"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
@@ -16,6 +18,20 @@ func refusalNames(refusals []task.Refusal) []string {
 	}
 	return out
 }
+
+// treeOf is a tree the repository actually holds: the fixture's own commit on
+// main. A result's tree is verified to resolve, so a spec naming an invented
+// one would be a spec about a repository nobody has.
+func treeOf(repo string) string { return plumb(repo, "", "rev-parse", "main^{tree}") }
+
+// emptyTreeOf is a second tree the repository holds, written for the specs
+// that need two answers to name different ones.
+func emptyTreeOf(repo string) string { return plumb(repo, "", "mktree") }
+
+// absentTree is a well-formed object id no repository holds. The zero id
+// resolves to nothing in any repository, which is the one id that can be
+// written down as absent rather than made absent.
+const absentTree = "0000000000000000000000000000000000000000"
 
 // seeded is a log holding the events given, and the board they fold to.
 func seeded(repo string, events ...task.Event) (*task.Log, task.Folded) {
@@ -128,9 +144,10 @@ var _ = Describe("the gates", func() {
 		})
 
 		It("accepts, pinning the criteria the judgment was made against", func() {
+			tree := treeOf(repo)
 			l, d := seeded(repo, withCriteria("T-9", "gc-column"), act("T-9", task.Started))
 			Expect(task.Close(l, d, "T-9", "the controller", "it holds", []task.Result{
-				{Criterion: "gc-column", Tree: "9a1f7b5", Data: map[string]any{"exit": 0}},
+				{Criterion: "gc-column", Tree: tree, Data: map[string]any{"exit": 0}},
 			})).To(Succeed())
 
 			after, err := task.FoldLog(l)
@@ -141,7 +158,7 @@ var _ = Describe("the gates", func() {
 
 			answer, answered := after.Board().Answer("T-9", "gc-column")
 			Expect(answered).To(BeTrue())
-			Expect(answer.Tree).To(Equal("9a1f7b5"), "the tree is kept verbatim")
+			Expect(answer.Tree).To(Equal(tree), "the tree is kept verbatim")
 		})
 
 		It("does not judge an answer: a failing result is as acceptable as a passing one", func() {
@@ -161,9 +178,10 @@ var _ = Describe("the gates", func() {
 
 	Describe("recording an answer at a time", func() {
 		It("leaves the task in progress and keeps the latest answer", func() {
+			monday, wednesday := treeOf(repo), emptyTreeOf(repo)
 			l, d := seeded(repo, withCriteria("T-9", "gc-column", "scripts"), act("T-9", task.Started))
 			Expect(task.Record(l, d, "T-9", "an implementer", []task.Result{
-				{Criterion: "gc-column", Tree: "9a1f7b5", Data: map[string]any{"exit": 1}},
+				{Criterion: "gc-column", Tree: monday, Data: map[string]any{"exit": 1}},
 			})).To(Succeed())
 
 			mid, err := task.FoldLog(l)
@@ -171,16 +189,130 @@ var _ = Describe("the gates", func() {
 			Expect(mid.Board().Status("T-9")).To(Equal(task.StatusInProgress))
 
 			Expect(task.Record(l, mid, "T-9", "an implementer", []task.Result{
-				{Criterion: "gc-column", Tree: "0b2c3d4", Data: map[string]any{"exit": 0}},
+				{Criterion: "gc-column", Tree: wednesday, Data: map[string]any{"exit": 0}},
 			})).To(Succeed())
 
 			after, err := task.FoldLog(l)
 			Expect(err).NotTo(HaveOccurred())
 			answer, _ := after.Board().Answer("T-9", "gc-column")
-			Expect(answer.Tree).To(Equal("0b2c3d4"))
+			Expect(answer.Tree).To(Equal(wednesday))
 			Expect(refusalNames(task.CloseRefusals(after.Board(), "T-9", nil))).
 				To(Equal([]string{"close:uncovered:scripts"}), "Monday's answer is not erased, and Wednesday's is read")
 		})
+
+		It("refuses a result with no data, which would answer a criterion and say nothing", func() {
+			l, d := seeded(repo, withCriteria("T-9", "gc-column"), act("T-9", task.Started))
+			Expect(task.Record(l, d, "T-9", "an implementer", []task.Result{
+				{Criterion: "gc-column"},
+			})).To(MatchError(task.ErrRejected))
+		})
+	})
+
+	// The design says a tree is verified to resolve, and this is where: at
+	// every write of a result, in both verbs that write one, so that no tree
+	// the log holds has ever failed to resolve (gate.go, resolving).
+	Describe("a result's tree", func() {
+		It("is refused by both verbs when the repository does not hold it", func() {
+			l, d := seeded(repo, withCriteria("T-9", "gc-column"), act("T-9", task.Started))
+			absent := []task.Result{
+				{Criterion: "gc-column", Tree: absentTree, Data: map[string]any{"exit": 0}},
+			}
+
+			Expect(task.Record(l, d, "T-9", "an implementer", absent)).
+				To(MatchError(ContainSubstring("does not hold")))
+			Expect(task.Close(l, d, "T-9", "the controller", "", absent)).
+				To(MatchError(ContainSubstring("does not hold")))
+		})
+
+		// It is the call being malformed and not the board saying no: a force
+		// over "the object is not here" would record an override of a fact.
+		It("is the call being malformed rather than a gate refusing", func() {
+			l, d := seeded(repo, withCriteria("T-9", "gc-column"), act("T-9", task.Started))
+			err := task.Record(l, d, "T-9", "an implementer", []task.Result{
+				{Criterion: "gc-column", Tree: absentTree, Data: map[string]any{"exit": 0}},
+			})
+			Expect(err).To(MatchError(task.ErrRejected))
+			Expect(err).NotTo(MatchError(task.ErrRefused))
+		})
+
+		It("writes nothing when it refuses, the log being where an answer is kept", func() {
+			l, d := seeded(repo, withCriteria("T-9", "gc-column"), act("T-9", task.Started))
+			before := l.Tip()
+			Expect(task.Record(l, d, "T-9", "an implementer", []task.Result{
+				{Criterion: "gc-column", Tree: absentTree, Data: map[string]any{"exit": 0}},
+			})).NotTo(Succeed())
+			Expect(l.Tip()).To(Equal(before))
+		})
+
+		// An abbreviation git resolves today becomes ambiguous as the
+		// repository grows, so a referent recorded now stops resolving later
+		// with the object still there.
+		It("is refused when it is an abbreviation, however resolvable", func() {
+			tree := treeOf(repo)
+			l, d := seeded(repo, withCriteria("T-9", "gc-column"), act("T-9", task.Started))
+			Expect(task.Record(l, d, "T-9", "an implementer", []task.Result{
+				{Criterion: "gc-column", Tree: tree[:7], Data: map[string]any{"exit": 0}},
+			})).To(MatchError(task.ErrRejected))
+		})
+
+		It("is refused when it is not an object id at all", func() {
+			l, d := seeded(repo, withCriteria("T-9", "gc-column"), act("T-9", task.Started))
+			for _, tree := range []string{
+				"--upload-pack=whatever", "main", strings.Repeat("z", 40),
+			} {
+				Expect(task.Record(l, d, "T-9", "an implementer", []task.Result{
+					{Criterion: "gc-column", Tree: tree, Data: map[string]any{"exit": 0}},
+				})).To(MatchError(task.ErrRejected), tree)
+			}
+		})
+
+		// A commit's id is what a person has to hand after a run, and `^{tree}`
+		// peels, so the question "can this repository produce the tree" is
+		// answered yes. The string the log keeps is the one that was given.
+		It("takes a commit's id, which peels to the tree that commit holds", func() {
+			commit := plumb(repo, "", "rev-parse", "main")
+			l, d := seeded(repo, withCriteria("T-9", "gc-column"), act("T-9", task.Started))
+			Expect(task.Record(l, d, "T-9", "an implementer", []task.Result{
+				{Criterion: "gc-column", Tree: commit, Data: map[string]any{"exit": 0}},
+			})).To(Succeed())
+
+			after, err := task.FoldLog(l)
+			Expect(err).NotTo(HaveOccurred())
+			answer, _ := after.Board().Answer("T-9", "gc-column")
+			Expect(answer.Tree).To(Equal(commit))
+		})
+
+		It("is optional: a task with no code has no tree, and forcing one would mean a lie", func() {
+			l, d := seeded(repo, withCriteria("T-9", "gc-column"), act("T-9", task.Started))
+			Expect(task.Record(l, d, "T-9", "an implementer", []task.Result{
+				{Criterion: "gc-column", Data: map[string]any{"attest": "the check was withdrawn"}},
+			})).To(Succeed())
+		})
+	})
+
+	Describe("the gate a refusal's name begins with", func() {
+		DescribeTable("is read out of the refusal, so a force does not name it twice",
+			func(refusal string, want task.Op) {
+				op, err := task.OpOf(refusal)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(op).To(Equal(want))
+			},
+			Entry("a start refusal with a subject", "start:blocked:T-7", task.OpStart),
+			Entry("a start refusal with none", "start:incomplete", task.OpStart),
+			Entry("an acceptance refusal", "close:uncovered:scripts", task.OpClose),
+		)
+
+		DescribeTable("is an error when it is no gate this binary has",
+			func(refusal string) {
+				_, err := task.OpOf(refusal)
+				Expect(err).To(HaveOccurred())
+				Expect(err).NotTo(MatchError(task.ErrRefused),
+					"a typo must not read as a gate's considered no")
+			},
+			Entry("a name with no separator at all", "incomplete"),
+			Entry("a gate nobody has", "frobnicate:incomplete"),
+			Entry("nothing", ""),
+		)
 	})
 
 	Describe("giving up a claim", func() {

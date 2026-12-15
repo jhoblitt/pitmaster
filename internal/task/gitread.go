@@ -89,15 +89,23 @@ func gitIn(repo string, stdin []byte, args ...string) ([]byte, error) {
 	return run(cmd)
 }
 
-// gitExpect runs git where one non-zero exit is an answer rather than a
-// failure, and reports whether that is the exit it got: rev-parse --verify
-// --quiet exits 1 for a ref the repository does not hold, and merge-base
-// --is-ancestor exits 1 for no. Any other non-zero exit is still a failure.
-func gitExpect(repo string, code int, args ...string) (matched bool, out []byte, err error) {
+// gitNo is the exit git's plumbing spells "no" with: rev-parse --verify
+// --quiet for a name the repository cannot resolve, merge-base --is-ancestor
+// for no. It is a constant and not a parameter because all three callers' is
+// the same, and a knob nothing varies is one a reader has to check every call
+// site to trust.
+const gitNo = 1
+
+// gitExpect runs git where that one non-zero exit is an answer rather than a
+// failure, and reports whether that is the exit it got. Any other non-zero
+// exit is still a failure, which is what keeps "the answer is no" apart from
+// "the repository could not be read" -- the distinction the exit-code contract
+// is built on (cli/exit.go).
+func gitExpect(repo string, args ...string) (matched bool, out []byte, err error) {
 	out, err = git(repo, args...)
 	if err != nil {
 		var exit *exec.ExitError
-		if errors.As(err, &exit) && exit.ExitCode() == code {
+		if errors.As(err, &exit) && exit.ExitCode() == gitNo {
 			return true, nil, nil
 		}
 		return false, nil, err
