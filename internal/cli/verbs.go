@@ -236,7 +236,9 @@ func evidence(v *viper.Viper, stdin io.Reader) ([]task.Result, error) {
 		dec := yaml.NewDecoder(strings.NewReader(string(data)))
 		dec.KnownFields(true)
 		if err := dec.Decode(&results); err != nil {
-			return nil, usagef("the evidence in %s is not a list of results: %w", src, err)
+			// The decoder's error quotes the bytes the file chose, so it is
+			// neutralized rather than wrapped: specfile.go, unreadable.
+			return nil, usagef("the evidence in %s is not a list of results: %s", src, unreadable(err))
 		}
 	}
 	for _, spec := range v.GetStringSlice("attest") {

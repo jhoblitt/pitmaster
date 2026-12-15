@@ -244,6 +244,15 @@ criteria:
 			Expect(got.stdout).To(Equal("added T-9: a title\n"))
 		})
 
+		// The same shape, in the one other place this package decodes a -f file.
+		It("neutralizes a close's evidence too", func() {
+			Expect(invoke(args("start", "S1")...).code).To(Equal(0))
+
+			got := invoke(args("close", "S1", "--evidence", file("e.yaml", "- "+asked+"\n"))...)
+			Expect(got.code).To(Equal(2), "error: %v", got.err)
+			Expect(got.err.Error()).NotTo(ContainSubstring("\x1b"))
+			Expect(got.err.Error()).To(ContainSubstring(`\x1b`))
+		})
 	})
 
 	// A misspelled key that was silently ignored would leave a field empty and
