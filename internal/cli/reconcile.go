@@ -38,23 +38,15 @@ request naming a task nobody registered is not a registration this verb may
 invent; it is what reconcile reports as naming a task on no board.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			s, err := load(v)
+			l, d, err := opened(v)
 			if err != nil {
 				return err
 			}
-			l, err := openLog(v)
+			since, err := boundary(v)
 			if err != nil {
 				return err
 			}
-			events, err := l.Read()
-			if err != nil {
-				return err
-			}
-			since, err := boundary(v, events)
-			if err != nil {
-				return err
-			}
-			prs, err := lookup(cmd.Context(), v, s, events, since)
+			prs, err := lookup(cmd.Context(), v, d.Board(), since)
 			if err != nil {
 				return err
 			}
@@ -123,10 +115,6 @@ It reads only: it writes no event, and the shipments it reasons about are
 sync's to record.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			s, err := load(v)
-			if err != nil {
-				return err
-			}
 			l, err := openLog(v)
 			if err != nil {
 				return err
@@ -135,41 +123,26 @@ sync's to record.`,
 			if err != nil {
 				return err
 			}
-			since, err := boundary(v, events)
+			since, err := boundary(v)
 			if err != nil {
 				return err
 			}
-			prs, err := lookup(cmd.Context(), v, s, events, since)
-			if err != nil {
-				return err
-			}
-			headings, err := task.PlanHeadings(s.repo, s.ref, s.cfg)
+			prs, err := lookup(cmd.Context(), v, task.Fold(events), since)
 			if err != nil {
 				return err
 			}
 
-			found, err := task.Reconcile(task.Records{
-				Defs:     s.defs,
-				Headings: headings,
-				Events:   events,
-				Graph:    s.graph,
-			}, prs)
+			found, err := task.Reconcile(task.Records{Events: events}, prs)
 			if err != nil {
 				return err
 			}
 
-			// The load's findings are reported beside the reconciliation's
-			// and read by the same ExitCode, which answers a kind it does not
-			// classify as a warning: a flagged dependency line, or the cycle
-			// this project's own main branch holds, must not make every
-			// reconciliation red (reconcile.go, severityOf).
-			all := slices.Concat(s.findings, found)
-			writeFindings(cmd.OutOrStdout(), all)
+			writeFindings(cmd.OutOrStdout(), found)
 			reportEdited(cmd.OutOrStdout(), prs)
-			if task.ExitCode(all) == 0 {
+			if task.ExitCode(found) == 0 {
 				return nil
 			}
-			return refusalf("%s; the records and the repository do not agree", countBySeverity(all))
+			return refusalf("%s; the records and the repository do not agree", countBySeverity(found))
 		},
 	}
 	addForgeFlags(cmd)
@@ -238,12 +211,6 @@ depended on every unrelated finding would make every merge wait on all of
 them, and a check that cannot start blocks every merge: nothing merged in this
 project for eight days because one could not.
 
-With --base it also lints the dependency declarations the pull request
-introduces, comparing its head against that merge base. It reports only the
-difference: the lines a pull request did not write are not its author's to
-settle, and a lint that read them all would fail every pull request from the
-day it landed.
-
 It reads only, and never writes the log.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -266,38 +233,18 @@ It reads only, and never writes the log.`,
 				}
 			}
 
-			s, err := load(v)
-			if err != nil {
-				return err
-			}
-			l, err := openLog(v)
-			if err != nil {
-				return err
-			}
-			d, err := task.FoldLog(l)
+			_, d, err := opened(v)
 			if err != nil {
 				return err
 			}
 
 			// The judgment is task.CheckProposal's, whole. It is the
 			// normative statement of what the merge gate accepts -- it tests
-			// the blockers of every task a trailer names, which is what
+			// the dependencies of every task a trailer names, which is what
 			// keeps starting a blocked task from being free -- and a second
 			// reading of a trailer at this layer would be a second answer to
 			// drift from it.
-			found := task.CheckProposal(proposal, s.graph, s.defs, d.States())
-
-			// And the dependency-line lint, where the caller named the merge
-			// base to compare against. Without it the one-time cleanup of
-			// the declarations decays at about the rate it was cleaned: 37 of
-			// the 78 lines added since 2026-11-16 are prose.
-			if base := strings.TrimSpace(v.GetString("base")); base != "" {
-				was, loadErr := loadAt(v, base)
-				if loadErr != nil {
-					return loadErr
-				}
-				found = append(found, task.CheckPlans(was.plans(), s.plans())...)
-			}
+			found := task.CheckProposal(proposal, d.Board())
 			writeFindings(cmd.OutOrStdout(), found)
 			if task.ExitCode(found) == 0 {
 				return nil
@@ -309,6 +256,5 @@ It reads only, and never writes the log.`,
 	flags.String("body", "", "the file holding the pull request's body, or - for standard input")
 	flags.String("author", "", "the pull request's author, so that a machine-composed body is read for nothing")
 	flags.String("pr", "", "the pull request this is, as owner/repo#number, which every finding names")
-	flags.String("base", "", "the pull request's merge base; with it, the dependency lines the head introduces are linted too")
 	return cmd
 }

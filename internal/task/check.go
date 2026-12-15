@@ -45,10 +45,10 @@ import (
 )
 
 // The kinds of finding the pull-request check produces. They sit beside the
-// load's kinds (def.go, FindingKind) and the reconciliation's (reconcile.go),
-// which this check does not produce; ExitCode reads any of the lists.
+// reconciliation's (reconcile.go), which this check does not produce;
+// ExitCode reads either list.
 //
-// All but two are errors, which is unlike the reconciliation's graded
+// All but one are errors, which is unlike the reconciliation's graded
 // severities and is deliberate. A reconciliation reports on a whole
 // repository, where a check that is red for the ordinary state of the board
 // is one people learn to ignore. This one reports on a single pull request,
@@ -61,8 +61,7 @@ const (
 	// what to write instead.
 	FindingTrailer FindingKind = "trailer"
 
-	// FindingAbsent reports a trailer naming a task on no board: no
-	// definition declares it and the log has never registered it. A typo is
+	// FindingAbsent reports a trailer naming a task no board holds. A typo is
 	// the ordinary cause, and a trailer nobody can look up records nothing.
 	//
 	// A reconciliation produces it too, for a MERGED body that named such an
@@ -73,33 +72,16 @@ const (
 	// board says does not.
 	FindingAbsent FindingKind = "absent"
 
-	// FindingUnclaimed reports a trailer naming a task whose claim is not
-	// live. This is what actually enforces claiming: withholding the brief
-	// never did, because the brief is plan text on the default branch that
-	// anybody can read (design, "Claiming is enforced by the check, not by
-	// withholding the brief").
+	// FindingUnclaimed reports a trailer naming a task nobody is working on.
+	// This is what actually enforces starting: withholding the brief never
+	// did, because the brief is plan text anybody can read.
 	FindingUnclaimed FindingKind = "unclaimed"
 
-	// FindingHeld reports a claimed task whose own prerequisites have not
-	// reached the release they name. Without it, "has a Claimed event" would
-	// be the whole of the claim test, which claiming a blocked task
-	// satisfies -- so starting a blocked task would be free, and the
-	// dependency order the plans spent 263 lines declaring would bind
-	// nothing.
+	// FindingHeld reports a task being worked on whose own dependencies are
+	// not done. Without it, "somebody started it" would be the whole of the
+	// claim test, which starting a blocked task satisfies -- so starting a
+	// blocked task would be free, and the dependency order would bind nothing.
 	FindingHeld FindingKind = "held"
-
-	// FindingUnread reports a claimed task whose dependency declaration
-	// pitmaster could not read in full, so this check cannot say whether the
-	// task's prerequisites are released: a flagged declaration yields no
-	// blockers at all (def.go, FindingKind), and an empty blocker list reads
-	// here exactly as a released one would.
-	//
-	// It is a warning and not an error because 27 of the first consumer's
-	// open declarations are flagged on the day this lands, and a check that
-	// is red for them teaches its readers to ignore it. It is reported
-	// rather than passed over so that what the check is not checking is
-	// visible.
-	FindingUnread FindingKind = "unread"
 
 	// FindingExempt reports a pull request whose body this check read nothing
 	// out of, because a machine composed it.
@@ -302,7 +284,7 @@ type Proposal struct {
 // and 24 of its tasks took two or more. Each named task is tested, and each
 // failure is reported, so that an author meeting two of them needs one round
 // trip rather than two.
-func CheckProposal(p Proposal, g Graph, defs map[string]Def, st map[string]State) []Finding {
+func CheckProposal(p Proposal, b Board) []Finding {
 	loc := p.PR.String()
 	if DependencyBot(p.Author) {
 		return []Finding{report(FindingExempt, "", loc, "a machine composed the body of this "+
@@ -325,142 +307,55 @@ func CheckProposal(p Proposal, g Graph, defs map[string]Def, st map[string]State
 
 	findings := make([]Finding, 0, len(named))
 	for _, id := range named {
-		findings = append(findings, taskFindings(g, defs, st, id, loc)...)
+		findings = append(findings, taskFindings(b, id, loc)...)
 	}
 	return findings
 }
 
 // taskFindings is the check's judgment of one task a trailer named.
-func taskFindings(g Graph, defs map[string]Def, st map[string]State, id, loc string) []Finding {
-	_, declared := defs[id]
-	if st[id].Status == statusUnregistered {
-		// Declared and never registered is a different sentence to say than
-		// declared nowhere: one is a task somebody has to put on the board,
-		// the other is almost always a typo in the trailer.
-		if !declared {
-			return []Finding{report(FindingAbsent, id, loc, "no task "+id+
-				" is on this board: no definition pitmaster read declares it and the log has never registered it, so naming it records nothing")}
-		}
-		return []Finding{report(FindingUnclaimed, id, loc, "the plans declare "+id+
-			" and the log has never registered it, so nobody has claimed it")}
+func taskFindings(b Board, id, loc string) []Finding {
+	if !b.Declares(id) {
+		return []Finding{report(FindingAbsent, id, loc, "no task "+id+
+			" is on this board, so naming it records nothing")}
 	}
 
-	// The refined status and not the folded one: the fold leaves a
-	// registered task at Draft whatever its blockers and its criteria say,
-	// and a message calling a blocked task a draft sends its reader to the
-	// wrong file (graph.go, Refine).
-	switch status := g.Refine(id, st); status {
+	// The board's status and not the fold's: the fold leaves a task at draft
+	// whatever its dependencies and its criteria say, and a message calling a
+	// blocked task a draft sends its reader to the wrong question
+	// (board.go, Board.Status).
+	switch status := b.Status(id); status {
 	case StatusShipped, StatusDone:
 		// A shipment or an acceptance satisfies the claim test, and not as a
-		// convenience: 179 of the first consumer's tasks are accepted from
-		// hand records in the migration, with no Claimed event anywhere,
-		// so a follow-up pull request honestly naming one would fail this
-		// check while `Task: none` passed it. A check that punishes the
-		// honest answer is a check that teaches the other one.
+		// convenience: a follow-up pull request honestly naming an accepted
+		// task would otherwise fail this check while `Task: none` passed it,
+		// and a check that punishes the honest answer is a check that teaches
+		// the other one.
 		//
-		// Their prerequisites are not re-tested either. The blocker test is
-		// about a task being STARTED behind a prerequisite that has not
-		// reached its release, and a task that has merged or been accepted
-		// is not being started; some of those 179 have prerequisites that
-		// are still open, so re-asking would fail exactly the follow-up this
-		// rule exists to pass.
+		// Their dependencies are not re-tested either. The dependency test is
+		// about a task being STARTED behind one that is not done, and a task
+		// that has merged or been accepted is not being started.
 		return nil
 	case StatusInProgress:
-		return heldFindings(g, st, id, loc)
+		return heldFindings(b, id, loc)
 	default:
 		return []Finding{report(FindingUnclaimed, id, loc, fmt.Sprintf(
-			"%s is %s and no claim on it is live, so this pull request is work nobody recorded starting", id, statusName(status)))}
+			"%s is %s and nobody is working on it, so this pull request is work nobody recorded starting", id, statusName(status)))}
 	}
 }
 
-// heldFindings is the other half of the claim test: a live claim on a task
-// whose prerequisites have not reached their release is a blocked task
-// somebody started, which is the thing "has a Claimed event" cannot tell
-// apart from an orderly one.
-func heldFindings(g Graph, st map[string]State, id, loc string) []Finding {
-	if g.Incomplete(id) {
-		return []Finding{report(FindingUnread, id, loc, "pitmaster did not read the whole of what "+id+
-			" declares, so this check cannot say its prerequisites are released; settle the declaration and it will")}
-	}
-	held := g.Unresolved(id, OpClaim, st)
+// heldFindings is the other half of the claim test: work in progress on a task
+// whose dependencies are not done is a blocked task somebody started, which is
+// the thing "somebody started it" cannot tell apart from an orderly one.
+func heldFindings(b Board, id, loc string) []Finding {
+	held := b.Unresolved(id)
 	if len(held) == 0 {
 		return nil
 	}
-	reached := "has"
+	is := "is"
 	if len(held) > 1 {
-		reached = "have"
+		is = "are"
 	}
 	return []Finding{report(FindingHeld, id, loc, fmt.Sprintf(
-		"%s is claimed and waits on %s, which %s not reached the release its declaration names",
-		id, strings.Join(held, ", "), reached))}
-}
-
-// Load is one ref's definitions and everything the load and the graph build
-// could not decide about them. Two of these -- one at the merge base, one at
-// the head -- are what the dependency-line lint compares.
-type Load struct {
-	// Defs are the definitions the ref's plans declare.
-	Defs map[string]Def
-
-	// Findings are the load's findings AND the graph's, which means
-	// BuildGraph's return and not LoadDefs'. A cycle is among the graph's,
-	// and a cycle closed by a line somebody added is one of the three things
-	// the lint exists to catch.
-	Findings []Finding
-}
-
-// CheckPlans is every dependency-line finding a pull request introduces.
-//
-// It is a comparison and not a reading, because the lines a pull request did
-// not write are not its author's to settle: the first consumer's default
-// branch holds a cycle and 27 flagged declarations today, and a lint that
-// reported them would fail every pull request from the day it landed. What
-// this reports is the difference -- a declaration the head cannot parse, a
-// prerequisite naming an id nothing declares, a cycle the head closes --
-// which is the whole of what the one-time cleanup has to stay cleaned
-// against. Measured on the first consumer: 37 of the 78 dependency lines
-// added since 2026-11-16 are prose, so a cleanup with no lint decays at about
-// the rate it was cleaned.
-//
-// The findings come back at error severity whatever their kind carries. The
-// same kind is a warning when a reconciliation reports it over a whole
-// repository, where it is a worklist, and an error here, where it is one line
-// in one pull request and the author is looking at it.
-//
-// A head that declares no task at all while its base declared some is the one
-// finding this reports without comparing: a lint over no definitions produces
-// no findings, and reading that as a pass is the vacuity this project's
-// checks have failed at twice (reconcile.go, FindingVacuous).
-func CheckPlans(base, head Load) []Finding {
-	if len(base.Defs) > 0 && len(head.Defs) == 0 {
-		return []Finding{report(FindingVacuous, "", "", fmt.Sprintf(
-			"the base of this pull request declares %d tasks and its head declares none, so this lint read no declaration at all; finding nothing to check is not finding nothing wrong",
-			len(base.Defs)))}
-	}
-	held := make(map[string]int, len(base.Findings))
-	for _, f := range base.Findings {
-		held[findingKey(f)]++
-	}
-	var introduced []Finding
-	for _, f := range head.Findings {
-		key := findingKey(f)
-		if held[key] > 0 {
-			held[key]--
-			continue
-		}
-		f.Severity = SeverityError
-		introduced = append(introduced, f)
-	}
-	return introduced
-}
-
-// findingKey is what makes two findings the same finding for the comparison
-// above: the kind, the task and the message, and not the location. A
-// declaration that moved because a paragraph above it grew is not a new
-// finding, and keying on the line number would report every line below an
-// inserted sentence as one. The message carries the declaration's own text
-// wherever a dialect could not read it, so an edited line is a different
-// message and is reported.
-func findingKey(f Finding) string {
-	return string(f.Kind) + "\x00" + f.Task + "\x00" + f.Msg
+		"%s is being worked on and waits on %s, which %s not done",
+		id, strings.Join(held, ", "), is))}
 }

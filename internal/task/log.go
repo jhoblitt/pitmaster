@@ -117,10 +117,6 @@ const (
 // write.
 var ErrForeignCommit = errors.New("the log holds a commit pitmaster did not write")
 
-// shownMax is how much of a value read off the branch a message carries. An
-// event id is 64 characters, so nothing pitmaster wrote is ever cut.
-const shownMax = 96
-
 // foreignNamed is how many commits a read names one by one before it counts
 // the rest.
 //
@@ -131,27 +127,6 @@ const shownMax = 96
 // rest counted is how the load reports its findings for the same reason
 // (cli/session.go, reportFindings).
 const foreignNamed = 3
-
-// shown renders a value this package read off the log branch -- a trailer, a
-// tree path, an event's kind -- for a message that has to quote it back.
-//
-// EVERY value read off the branch goes through this, and none reaches a
-// message as %s. The data is untrusted by construction: the whole premise of
-// the marker is that somebody else may have written the commit, so the one
-// string in this program most likely to be hostile is the one a refusal
-// prints. Quoted, because a value carrying terminal escapes would otherwise
-// move the cursor, recolour the output or overwrite the lines around it, and
-// the message reporting a hand-made commit must not be a way to disguise one;
-// strconv.Quote renders an escape as \x1b and a byte that is not valid UTF-8
-// as \x.., so cutting the value mid-rune below is safe as well. Truncated,
-// because a trailer can be a megabyte long and a refusal nobody can read on a
-// screen is its own kind of illegible board.
-func shown(value string) string {
-	if len(value) > shownMax {
-		return strconv.Quote(value[:shownMax]) + " (truncated)"
-	}
-	return strconv.Quote(value)
-}
 
 // remedy is what an operator who meets one of these can do about it. A
 // refusal that did not say would leave the one person who can repair the log
@@ -304,16 +279,16 @@ func (l *Log) Read() ([]Event, error) {
 		case i == 0 && mark != markerGenesis:
 			refusal = foreignf(l.ref, commit,
 				"it is the branch's first commit, which appends no event, and its %s trailer says %s rather than %s",
-				markerKey, shown(mark), shown(markerGenesis))
+				markerKey, Shown(mark), Shown(markerGenesis))
 		case i > 0 && mark == markerGenesis:
 			refusal = foreignf(l.ref, commit,
-				"its %s trailer says %s, which only the branch's first commit is", markerKey, shown(markerGenesis))
+				"its %s trailer says %s, which only the branch's first commit is", markerKey, Shown(markerGenesis))
 		case i > 0 && !isEventID(mark):
 			// Checked for shape before it is compared with an event id
 			// below, because what it is compared with is the log's own
 			// content and this is whatever somebody put in a message.
 			refusal = foreignf(l.ref, commit,
-				"its %s trailer says %s, which is not the id of an event", markerKey, shown(mark))
+				"its %s trailer says %s, which is not the id of an event", markerKey, Shown(mark))
 		}
 		if refusal != nil {
 			unmarked = append(unmarked, refusal)
@@ -357,7 +332,7 @@ func (l *Log) Read() ([]Event, error) {
 			if mark, carried := markers[chain[i]]; carried && mark != at[0].event.ID() {
 				refusals = append(refusals, foreignf(l.ref, chain[i],
 					"its %s trailer names the event %s and the commit appended %s",
-					markerKey, shown(mark), at[0].event.ID()))
+					markerKey, Shown(mark), at[0].event.ID()))
 				foreign = true
 			}
 		case 0:
@@ -402,15 +377,29 @@ func (l *Log) Read() ([]Event, error) {
 // caller re-reads and decides again; a log whose history no longer contains
 // tip is ErrRefDiverged. e.Parent is stamped with tip, because the two have
 // to agree and only one of them is the compare-and-swap's subject.
-func (l *Log) AppendAt(tip string, e Event) error {
+func (l *Log) AppendAt(tip string, events ...Event) error {
 	if err := writableRef(l.ref); err != nil {
 		return err
 	}
 	if tip == "" {
 		return errors.New("appending takes the tip the decision was made against, and none was given")
 	}
-	if !slices.Contains(kinds, e.Kind) {
-		return fmt.Errorf("the kind %q is not one the fold has rules for, so the log will not hold it", e.Kind)
+	if len(events) == 0 {
+		return errors.New("appending takes at least one event, and none was given")
+	}
+	// The same rules the reader applies, applied before anything is written.
+	// A write that admitted what a read refuses would make a log somebody can
+	// write and nobody can read -- and nothing could repair it from inside the
+	// tool, because every verb decides against a fold and the fold is the
+	// thing refusing. The write is the one moment whoever typed the input can
+	// still fix it (event.go, Event.validate).
+	for i := range events {
+		if !slices.Contains(kinds, events[i].Kind) {
+			return fmt.Errorf("the kind %q is not one the fold has rules for, so the log will not hold it", events[i].Kind)
+		}
+		if err := events[i].validate(); err != nil {
+			return err
+		}
 	}
 	current, err := resolveRef(l.repo, l.ref)
 	if err != nil {
@@ -430,13 +419,6 @@ func (l *Log) AppendAt(tip string, e Event) error {
 		return err
 	}
 
-	e.Parent = tip
-	line, err := e.Encode()
-	if err != nil {
-		return err
-	}
-	id := e.ID()
-
 	// The tree is read before anything is written, so that a refusal here
 	// leaves the object store as it was.
 	entries, err := treeEntries(l.repo, tip)
@@ -445,19 +427,18 @@ func (l *Log) AppendAt(tip string, e Event) error {
 	}
 	var listing strings.Builder
 	marked := false
+	held := make(map[string]struct{}, len(entries))
 	for _, entry := range entries {
-		held, ok := isEvent(entry)
+		id, ok := isEvent(entry)
 		if !ok {
 			return fmt.Errorf("the log on %s holds %s, which is not an event, so this binary will not append to it",
-				l.ref, shown(entry.path))
+				l.ref, Shown(entry.path))
 		}
-		if held == id {
-			return fmt.Errorf("the log on %s already holds the event %s", l.ref, id)
-		}
-		if held == mark {
+		if id == mark {
 			marked = true
 		}
-		fmt.Fprintf(&listing, "%s %s %s\t%s\n", entry.mode, entry.kind, entry.oid, held)
+		held[id] = struct{}{}
+		fmt.Fprintf(&listing, "%s %s %s\t%s\n", entry.mode, entry.kind, entry.oid, id)
 	}
 	// The head's marker has to agree with the head's own tree, or the trailer
 	// is a line somebody copied rather than one pitmaster wrote: a revert of
@@ -470,40 +451,79 @@ func (l *Log) AppendAt(tip string, e Event) error {
 			markerKey, markerGenesis, len(entries), remedy)
 	case mark != markerGenesis && !marked:
 		return foreignf(l.ref, tip, "its %s trailer names the event %s, which the tree it holds does not; %s",
-			markerKey, shown(mark), remedy)
+			markerKey, Shown(mark), remedy)
+	}
+
+	// One commit per event, chained, and one compare-and-swap at the end. The
+	// chain is what keeps "one commit appends one event" true for a batch --
+	// which is what the head marker names and what Read reads the order from
+	// -- so a reader never has to decide which of several blobs a commit added
+	// came first.
+	parent := tip
+	for i := range events {
+		next, id, err := l.commitEvent(parent, &listing, held, events[i])
+		if err != nil {
+			return err
+		}
+		held[id] = struct{}{}
+		parent = next
+	}
+
+	// The compare-and-swap: git moves the ref only if it still holds tip,
+	// which closes the window between the check above and this write. One swap
+	// for the whole batch is what makes a list of definitions land whole or
+	// not at all.
+	if _, err := git(l.repo, "update-ref", l.ref, parent, tip); err != nil {
+		// A ref that moved inside that window gets the same answer as one
+		// that had already moved when the check above ran.
+		if current, readErr := resolveRef(l.repo, l.ref); readErr == nil && current != tip {
+			return l.moved(tip, current)
+		}
+		return fmt.Errorf("appending %d events at %s: %w", len(events), tip, err)
+	}
+	l.tip = parent
+	return nil
+}
+
+// commitEvent writes one event's blob and the commit that adds it, on top of
+// parent, and reports the commit and the event's id.
+//
+// The listing grows as it goes, so each commit's tree holds every event the
+// log has: the log is the accumulated tree, and a commit that dropped the
+// events before it would be a log that lost them. Each commit carries the
+// marker naming the one event it appended, which is what a read checks it
+// against (headMarker).
+func (l *Log) commitEvent(parent string, listing *strings.Builder, held map[string]struct{}, e Event) (commit, id string, err error) {
+	e.Parent = parent
+	line, err := e.Encode()
+	if err != nil {
+		return "", "", err
+	}
+	id = e.ID()
+	if _, dup := held[id]; dup {
+		return "", "", fmt.Errorf("the log on %s already holds the event %s", l.ref, id)
 	}
 
 	// A blob holds one event and a newline, so that the file reads as a line
 	// of text in every tool that shows it.
 	blob, err := gitIn(l.repo, append(line, '\n'), "hash-object", "-w", "--stdin")
 	if err != nil {
-		return fmt.Errorf("writing the event %s: %w", id, err)
+		return "", "", fmt.Errorf("writing the event %s: %w", id, err)
 	}
-	fmt.Fprintf(&listing, "%s blob %s\t%s\n", blobMode, trimmed(blob), id)
+	fmt.Fprintf(listing, "%s blob %s\t%s\n", blobMode, trimmed(blob), id)
 	dir, err := gitIn(l.repo, []byte(listing.String()), "mktree")
 	if err != nil {
-		return fmt.Errorf("building the tree holding the event %s: %w", id, err)
+		return "", "", fmt.Errorf("building the tree holding the event %s: %w", id, err)
 	}
 	root, err := gitIn(l.repo, []byte(fmt.Sprintf("%s tree %s\t%s\n", treeMode, trimmed(dir), eventDir)), "mktree")
 	if err != nil {
-		return fmt.Errorf("building the tree holding the event %s: %w", id, err)
+		return "", "", fmt.Errorf("building the tree holding the event %s: %w", id, err)
 	}
-	commit, err := git(l.repo, "commit-tree", trimmed(root), "-p", tip, "-m", commitMessage(e, id))
+	made, err := git(l.repo, "commit-tree", trimmed(root), "-p", parent, "-m", commitMessage(e, id))
 	if err != nil {
-		return fmt.Errorf("committing the event %s: %w", id, err)
+		return "", "", fmt.Errorf("committing the event %s: %w", id, err)
 	}
-	// The compare-and-swap: git moves the ref only if it still holds tip,
-	// which closes the window between the check above and this write.
-	if _, err := git(l.repo, "update-ref", l.ref, trimmed(commit), tip); err != nil {
-		// A ref that moved inside that window gets the same answer as one
-		// that had already moved when the check above ran.
-		if current, readErr := resolveRef(l.repo, l.ref); readErr == nil && current != tip {
-			return l.moved(tip, current)
-		}
-		return fmt.Errorf("appending the event %s at %s: %w", id, tip, err)
-	}
-	l.tip = trimmed(commit)
-	return nil
+	return trimmed(made), id, nil
 }
 
 // commitMessage is what git log on the branch reads as: a subject, and the
@@ -828,10 +848,10 @@ func recordedAt(entry treeEntry, blob []byte) (recorded, error) {
 	id, ok := isEvent(entry)
 	if !ok {
 		return recorded{}, fmt.Errorf("%s (object %s) is not an event: the log holds one blob per event, at %s/<event id>",
-			shown(entry.path), entry.oid, eventDir)
+			Shown(entry.path), entry.oid, eventDir)
 	}
 	if blob == nil {
-		return recorded{}, fmt.Errorf("the object %s at %s could not be read", entry.oid, shown(entry.path))
+		return recorded{}, fmt.Errorf("the object %s at %s could not be read", entry.oid, Shown(entry.path))
 	}
 	e, err := Decode(blob)
 	if err != nil {
@@ -843,7 +863,7 @@ func recordedAt(entry treeEntry, blob []byte) (recorded, error) {
 	// object.
 	if !slices.Contains(kinds, e.Kind) {
 		return recorded{}, fmt.Errorf("the event in object %s records the kind %s, which the fold has no rule for; run %q if a newer binary wrote the log",
-			entry.oid, shown(string(e.Kind)), rebuild)
+			entry.oid, Shown(string(e.Kind)), rebuild)
 	}
 	if got := e.ID(); got != id {
 		return recorded{}, fmt.Errorf("the event in object %s is named %s and hashes to %s, so it was changed after it was written",
@@ -930,7 +950,7 @@ func headMarker(repo, ref, commit string) (string, error) {
 		// it looks up is whatever somebody wrote in a commit message.
 		return "", foreignf(ref, commit,
 			"its %s trailer says %s, which is neither the id of an event nor %s; %s",
-			markerKey, shown(mark), shown(markerGenesis), remedy)
+			markerKey, Shown(mark), Shown(markerGenesis), remedy)
 	}
 	return mark, nil
 }

@@ -9,61 +9,11 @@ import (
 	"strings"
 )
 
-// ErrNotInTree reports a path the named tree does not hold.
-var ErrNotInTree = errors.New("the tree does not hold that path")
-
-// Definitions and the config are read from a ref through git plumbing, never
-// from the working tree. A working tree decides against whatever happens to
-// be checked out in it, which in practice runs many commits behind the branch
-// the rest of the tool is reasoning about, so a filesystem read would gate a
-// task on a stale graph and nothing would say so.
-//
-// Both helpers below shell out rather than linking a git library: the
+// Every git operation here shells out rather than linking a git library: the
 // repository may be a worktree, a bare clone or an alternate, and git itself
 // is the only implementation that agrees with the git the rest of the tool
-// runs.
-
-// treePaths lists every blob ref's tree holds, as paths from the repository
-// root. The pathspecs narrow the listing; with none, it is the whole tree.
-func treePaths(repo, ref string, pathspecs ...string) ([]string, error) {
-	args := []string{"ls-tree", "-r", "-z", "--name-only", "--full-tree", ref}
-	if len(pathspecs) > 0 {
-		args = append(args, "--")
-		args = append(args, pathspecs...)
-	}
-	out, err := git(repo, args...)
-	if err != nil {
-		return nil, err
-	}
-	// ls-tree -z terminates each path with a NUL, so the split leaves a
-	// trailing empty field that is not a path.
-	paths := strings.Split(string(out), "\x00")
-	if n := len(paths); n > 0 && paths[n-1] == "" {
-		paths = paths[:n-1]
-	}
-	return paths, nil
-}
-
-// readBlob reads one blob out of ref's tree. A path the tree does not hold
-// yields ErrNotInTree, which lets a caller tell an absent file -- a
-// repository with no config, a task with no criteria -- from a git failure.
-func readBlob(repo, ref, path string) ([]byte, error) {
-	found, err := treePaths(repo, ref, path)
-	if err != nil {
-		return nil, err
-	}
-	if len(found) == 0 {
-		return nil, fmt.Errorf("reading %s at %s: %w", path, ref, ErrNotInTree)
-	}
-	return catBlob(repo, ref, path)
-}
-
-// catBlob reads a blob whose presence in the tree the caller already knows,
-// which is the common case: a load lists the tree once and then reads the
-// paths the listing gave it.
-func catBlob(repo, ref, path string) ([]byte, error) {
-	return git(repo, "cat-file", "blob", ref+":"+path)
-}
+// runs. It is also where the compare-and-swap an append rests on lives, as
+// git's own update-ref.
 
 // The log's commits are the tool's own: the actor a gate decision was made by
 // is a field of the event, and an identity taken from whatever shell happened

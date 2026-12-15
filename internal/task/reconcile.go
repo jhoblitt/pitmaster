@@ -1,8 +1,8 @@
 package task
 
 // Reconciliation reports where two assertions about the same work disagree:
-// what a pull request's body claims, what the plans declare, what the log
-// records, and what the forge says happened.
+// what a pull request's body claims, what the log records, and what the forge
+// says happened.
 //
 // It fires on an assertion and never on the ABSENCE of one, and that is the
 // whole of what it is for. Earlier drafts had it report every merged pull
@@ -23,16 +23,15 @@ package task
 // merges nothing, and the close gate has never asked for a merge (gate.go,
 // CloseRefusals): nothing here may ask for one either.
 //
-// What that leaves is disagreement. A body names a task no board holds; the
-// plans hold a heading no definition declares; a definition claims a heading
-// the plans dropped; a judgment is pinned to criteria that have since moved;
-// an override that should have lapsed has not. Each of those is two claims
-// that cannot both be right.
+// What that leaves is disagreement. A body names a task no board holds; a
+// judgment is pinned to criteria that have since moved; an override that
+// should have lapsed has not; work merged and nobody has accepted it. Each of
+// those is two claims that cannot both be right.
 //
 // The two exit rules are older than any of this and stand. A reconciliation
-// that loaded no definitions, or no headings, exits non-zero rather than
-// reporting a clean board, because finding nothing to check is not finding
-// nothing wrong. And a finding at error severity exits non-zero, because this
+// over a board with no tasks on it exits non-zero rather than reporting a
+// clean board, because finding nothing to check is not finding nothing wrong.
+// And a finding at error severity exits non-zero, because this
 // repository spent nine days unable to merge anything behind a required check
 // that never reported at all: it failed to start, produced no check run, and
 // so could never fail.
@@ -50,6 +49,43 @@ import (
 	"strings"
 	"time"
 )
+
+// FindingKind says what a Finding reports.
+//
+// There is no kind for data pitmaster read and could not use, because it reads
+// no data it did not write: a malformed input is refused by the verb that
+// would have written it, with an error and a non-zero exit, rather than
+// becoming a finding somebody has to triage later. What is left is
+// disagreement -- two records of reality differing -- which wants a person
+// rather than a fix.
+type FindingKind string
+
+// Finding is one thing a reconciliation, or the pull-request check, found two
+// records disagreeing about.
+type Finding struct {
+	Kind FindingKind
+
+	// Task is the task the finding is about, where there is one.
+	Task string
+
+	// Loc is where to look. It is the pull request where the finding is about
+	// one, and empty where the finding lies between records rather than at any
+	// one place.
+	Loc string
+
+	Msg string
+
+	// Severity is how much the finding matters, where its producer said. The
+	// zero value means it did not: read it through Level, which answers from
+	// the kind, and see Severity for what the levels mean and which of them
+	// makes a reconciliation exit non-zero.
+	Severity Severity
+}
+
+// String renders a finding as one line, for a report and for a golden file.
+func (f Finding) String() string {
+	return fmt.Sprintf("%s %s %s: %s", f.Kind, f.Task, f.Loc, f.Msg)
+}
 
 // Severity is how much a finding matters, and the only thing an exit code is
 // decided from.
@@ -110,31 +146,14 @@ func (f Finding) Level() Severity {
 	return severityOf(f.Kind)
 }
 
-// The kinds of finding a reconciliation produces. They sit beside the load's
-// own kinds (see FindingKind), which a reconciliation does not repeat: a
-// caller reports both lists and ExitCode reads either.
+// The kinds of finding a reconciliation produces. The pull-request check's own
+// kinds sit beside them (check.go), and ExitCode reads either list.
 const (
 	// FindingUnaccepted reports a task whose work merged and whom nobody has
 	// accepted. It is a warning and not an error on purpose: eighteen of them
 	// are true on the day the migration lands, and a check that is red for
 	// the ordinary state of the board is a check people learn to ignore.
 	FindingUnaccepted FindingKind = "unaccepted"
-
-	// FindingStale reports a definition claiming a heading the plans no
-	// longer hold, naming both. A definition with no heading at all yields
-	// nothing: a task may exist with no plan heading, because review findings
-	// become tasks continually and requiring a plan pull request to register
-	// one would reinstate the ceremony this design removes (design, "What is
-	// left to the builder").
-	FindingStale FindingKind = "stale"
-
-	// FindingUntracked reports a task-shaped heading in the plans that no
-	// definition declares. It is the one finding that answers for a
-	// definition the loader skipped in silence -- a heading whose id the
-	// configured pattern cannot spell is indistinguishable from prose to the
-	// dialect (markdown.go, Read) -- so it is an error: a task nobody is
-	// tracking is work the board cannot account for.
-	FindingUntracked FindingKind = "untracked"
 
 	// FindingDrift reports a closed task whose acceptance criteria have moved
 	// since the close pinned them. It is a warning because the design
@@ -161,24 +180,10 @@ const (
 // set none.
 //
 // A kind this does not list is a warning. A finding nobody has classified must
-// neither fail a check on its own nor pass as a note nobody reads, and that
-// includes every kind a load produces: those are a worklist (def.go,
-// FindingKind), and a flagged dependency line or the cycle this project's main
-// branch already holds would otherwise make every reconciliation red.
+// neither fail a check on its own nor pass as a note nobody reads.
 func severityOf(kind FindingKind) Severity {
 	switch kind {
-	case FindingUntracked, FindingVacuous:
-		return SeverityError
-	// A name that resolves to no definition: a prerequisite, a range endpoint
-	// or a criteria file. A dependency must name a task that is defined, and
-	// anything else is an error (owner, 2026-12-14). It was a warning, on the
-	// reasoning that nothing can be wrongly released behind an edge that never
-	// opens -- true, and useless for diagnosis: a BC-99 typed for BC-9 was
-	// accepted in silence, the task blocked for ever, and one warning among
-	// fifty was the whole signal. The way past a dangling edge somebody means
-	// to keep for now is a force, named and recorded, which is the hatch the
-	// owner asked for (gate.go, RefusalUndeclared).
-	case FindingUnknown:
+	case FindingVacuous:
 		return SeverityError
 	// The pull-request check's kinds (check.go). They are errors for a reason
 	// of their own, stated there: each one is answerable in one line of the
@@ -476,6 +481,13 @@ func ParseTrailer(body string) (tasks, noneCategories []string, err error) {
 			category, isNone := cutNone(field)
 			switch {
 			case !isNone:
+				// A body is written by whoever opened the pull request, so a
+				// name out of one is checked by the rule every other id is
+				// checked by -- a malformed one is a trailer that does not
+				// read, which is what its author can answer in one line.
+				if err := ValidID(field); err != nil {
+					return nil, nil, fmt.Errorf("a %s trailer names %s: %w", trailerLabel, Shown(field), err)
+				}
 				if !slices.Contains(named, field) {
 					named = append(named, field)
 				}
@@ -487,7 +499,7 @@ func ParseTrailer(body string) (tasks, noneCategories []string, err error) {
 		}
 	}
 	if len(named) > 0 && len(categories) > 0 {
-		return nil, nil, fmt.Errorf("a trailer names a task or says %s, and this one does both: %s", noneWord, strings.Join(named, ", "))
+		return nil, nil, fmt.Errorf("a trailer names a task or says %s, and this one does both: %s", noneWord, trailerNames(named))
 	}
 	return named, categories, nil
 }
@@ -589,26 +601,38 @@ func Sync(l *Log, prs PRLookup, since string) ([]Event, error) {
 		return nil, err
 	}
 
+	// Keyed by the id's comparison form, as the board keys its tasks, so that
+	// a shipment recorded against `t-9` is not written again for `T-9`. The
+	// spelling the lookup is asked with is the one the log used.
 	recorded := make(map[string]map[string]bool, len(events))
+	spelled := make(map[string]string, len(events))
 	for i := range events {
 		e := &events[i]
 		if e.Task == "" {
 			continue
 		}
-		if _, held := recorded[e.Task]; !held {
-			recorded[e.Task] = make(map[string]bool)
+		key := NormalizeID(e.Task)
+		if _, held := recorded[key]; !held {
+			recorded[key] = make(map[string]bool)
+			spelled[key] = e.Task
+		}
+		if e.Kind == Added {
+			// The spelling a task was added under is the one everything echoes
+			// back (def.go, Def.ID).
+			spelled[key] = e.Task
 		}
 		if e.Kind != Shipped {
 			continue
 		}
 		named := prsNamedIn(e.Reason)
 		for i := range named {
-			recorded[e.Task][named[i].String()] = true
+			recorded[key][named[i].String()] = true
 		}
 	}
 
 	var appended []Event
-	for _, id := range slices.Sorted(maps.Keys(recorded)) {
+	for _, key := range slices.Sorted(maps.Keys(recorded)) {
+		id := spelled[key]
 		merged, lookupErr := prs.MergedFor(id)
 		if lookupErr != nil {
 			return appended, fmt.Errorf("reading the merged pull requests of %s: %w", id, lookupErr)
@@ -616,7 +640,7 @@ func Sync(l *Log, prs PRLookup, since string) ([]Event, error) {
 		slices.SortFunc(merged, comparePR)
 		for i := range merged {
 			pr := merged[i]
-			if recorded[id][pr.String()] {
+			if recorded[key][pr.String()] {
 				continue
 			}
 			ship, scopeErr := shippable(pr, id, boundary)
@@ -632,7 +656,7 @@ func Sync(l *Log, prs PRLookup, since string) ([]Event, error) {
 				return appended, fmt.Errorf("recording %s as shipped in %s: %w", id, pr, appendErr)
 			}
 			appended = append(appended, e)
-			recorded[id][pr.String()] = true
+			recorded[key][pr.String()] = true
 		}
 	}
 	return appended, nil
@@ -736,12 +760,21 @@ func unedited(pr PR) (bool, error) {
 	}
 }
 
-// trailerNames says what a body named, for the message above.
+// trailerNames says what a body named, for a message.
+//
+// Quoted, because a pull request's body is written by whoever opened it: ids
+// out of one pass ValidID before they reach here, so what the quoting adds is
+// that a name reported in a refusal of that very check -- the one place a
+// name that failed it is printed -- cannot forge the line it is on (ParseTrailer).
 func trailerNames(named []string) string {
 	if len(named) == 0 {
 		return "no task"
 	}
-	return strings.Join(named, ", ")
+	quoted := make([]string, 0, len(named))
+	for _, name := range named {
+		quoted = append(quoted, Shown(name))
+	}
+	return strings.Join(quoted, ", ")
 }
 
 // shipReason is the Reason of a Shipped event: the pull request it was derived
@@ -758,180 +791,26 @@ func shipReason(pr PR) string {
 	return reason
 }
 
-// Heading is one task-shaped heading in the tracked repository's plans, found
-// by a scan that does not go through the dialect.
-type Heading struct {
-	// ID is the id the heading names.
-	ID string
-
-	// Text is the heading as written, which is what a definition's Heading
-	// field claims and so what a stale claim is compared against.
-	Text string
-
-	// Loc is the path and line somebody has to open.
-	Loc string
-}
-
-// PlanHeadings is every task-shaped heading the plans hold at ref.
-//
-// It exists because the definitions cannot answer for themselves. A heading
-// whose id the configured pattern cannot spell is indistinguishable from prose
-// to the dialect and is skipped in silence (markdown.go, Read), so counting
-// the definitions could never reveal a task nobody is tracking. This scan
-// therefore differs from the dialect in exactly one rule -- what an id looks
-// like -- and reconciliation compares the two sets.
-//
-// The shape it accepts is a heading whose text begins with at most one word
-// of label before the id, as the dialect's own reading does, where the id
-// starts with a capital and carries a digit or a hyphen. Measured against the
-// first consumer's phase-2 plan set: 194 candidates, every one of them a task
-// heading, and no task heading missed, including T-gate, whose id has no
-// digit at all. The cost is a prose heading written in that shape, which is
-// reported as untracked until somebody rewords it or widens the pattern; the
-// alternative is a task the board never mentions, which is the failure this
-// tool exists for.
-func PlanHeadings(repo, ref string, cfg Config) ([]Heading, error) {
-	exact, _, err := idPattern(cfg.Grammar.ID)
-	if err != nil {
-		return nil, err
-	}
-	paths, err := treePaths(repo, ref)
-	if err != nil {
-		return nil, fmt.Errorf("listing %s: %w", ref, err)
-	}
-	slices.Sort(paths)
-
-	var out []Heading
-	for _, p := range paths {
-		if !matchesAny(cfg.PlanGlobs, p) {
-			continue
-		}
-		data, readErr := catBlob(repo, ref, p)
-		if readErr != nil {
-			return nil, fmt.Errorf("reading headings: %w", readErr)
-		}
-		out = append(out, headingsIn(p, data, exact)...)
-	}
-	return out, nil
-}
-
-// headingsIn reads one file's task-shaped headings. Fenced content is skipped
-// for the dialect's reason: a plan's samples hold headings nobody wrote as
-// definitions.
-func headingsIn(path string, data []byte, exact *regexp.Regexp) []Heading {
-	var out []Heading
-	fence := ""
-	for i, line := range strings.Split(string(data), "\n") {
-		if marker := fenceMarker(line); marker != "" {
-			if fence == "" {
-				fence = marker
-			} else if strings.HasPrefix(marker, fence) {
-				fence = ""
-			}
-			continue
-		}
-		if fence != "" {
-			continue
-		}
-		head := headingRe.FindStringSubmatch(line)
-		if head == nil {
-			continue
-		}
-		text := strings.TrimSpace(head[2])
-		id, ok := headingID(text, exact)
-		if !ok {
-			continue
-		}
-		out = append(out, Heading{ID: id, Text: text, Loc: at(path, i+1)})
-	}
-	return out
-}
-
-// headingID reads the id a heading names. The structure is the dialect's --
-// at most one word of label before the id, which is what keeps a section
-// heading from reading as a definition -- and only the id test differs: the
-// configured pattern OR the shape below, so that the scan is a superset of
-// what the dialect reads.
-func headingID(text string, exact *regexp.Regexp) (string, bool) {
-	before, _, found := strings.Cut(text, ":")
-	if !found {
-		return "", false
-	}
-	words := strings.Fields(before)
-	if len(words) == 0 || len(words) > 2 {
-		return "", false
-	}
-	word := words[len(words)-1]
-	if exact.MatchString(word) || idShaped(word) {
-		return word, true
-	}
-	return "", false
-}
-
-// idShapeMax is the longest an id-shaped word may be. A longer one is a
-// sentence, not an id.
-const idShapeMax = 16
-
-// idShaped reports whether a word looks like a task id to a reader: it starts
-// with a capital, it carries a digit or a hyphen, and it holds nothing else a
-// word would not. The capital is what keeps "## Round 8: ..." and "## v1.2:
-// ..." out; the digit-or-hyphen is what keeps "## Scope: ..." out while
-// letting T-gate in.
-func idShaped(word string) bool {
-	if len(word) < 2 || len(word) > idShapeMax {
-		return false
-	}
-	if word[0] < 'A' || word[0] > 'Z' {
-		return false
-	}
-	marked := false
-	for i := range len(word) {
-		c := word[i]
-		switch {
-		case isDigit(c), c == '-':
-			marked = true
-		case isLetter(c), c == '.':
-		default:
-			return false
-		}
-	}
-	return marked
-}
-
 // Records is everything a reconciliation reads, other than the forge.
 type Records struct {
-	// Defs are the definitions a load read, and Headings the scan of the same
-	// ref's plans. Either being empty is FindingVacuous.
-	Defs     map[string]Def
-	Headings []Heading
-
-	// Events are the log, in the log's order. The states are folded here
-	// rather than taken as an argument, so that a reconciliation cannot be
-	// handed states that disagree with the events it reads.
+	// Events are the log, in the log's order. The board is folded from them
+	// here rather than taken as an argument, so that a reconciliation cannot
+	// be handed a board that disagrees with the events it reads.
 	Events []Event
-
-	// Graph is the graph built from Defs AND the load's findings. It must be
-	// that graph: an override is reported as standing because a gate would
-	// raise its refusal again, and a graph built without the findings reports
-	// a task whose dependency line nobody could read as complete (graph.go,
-	// BuildGraph).
-	Graph Graph
 }
 
 // Reconcile is every disagreement the records and the forge hold between them.
 //
-// The load's own findings are not repeated here. A caller reports them beside
-// these, and ExitCode reads either list.
-//
 // A lookup that cannot answer is an error and no findings at all. A partial
 // list read as complete is the silent pass this check exists to prevent.
 func Reconcile(r Records, prs PRLookup) ([]Finding, error) {
-	// Nothing to check is the first answer, and the only one. A
-	// reconciliation over an empty definition set would otherwise report one
-	// untracked heading per task in the plans and bury the one thing it has
-	// to say.
-	if len(r.Defs) == 0 || len(r.Headings) == 0 {
-		return []Finding{vacuity(r)}, nil
+	board := Fold(r.Events)
+	ids := board.IDs()
+	// Nothing to check is the first answer, and the only one. A board with no
+	// tasks on it has nothing to disagree with anybody about, and reporting it
+	// clean is how a check that cannot fail gets written.
+	if len(ids) == 0 {
+		return []Finding{vacuity()}, nil
 	}
 
 	misnamed, err := prs.MergedNamingUnknown()
@@ -940,26 +819,18 @@ func Reconcile(r Records, prs PRLookup) ([]Finding, error) {
 	}
 	findings := reconcileMisnamed(misnamed)
 
-	states := Fold(r.Events)
 	history := historyOf(r.Events)
-	for _, id := range slices.Sorted(maps.Keys(states)) {
-		findings = append(findings, reconcileTask(r, states, history[id], id)...)
+	for _, id := range ids {
+		findings = append(findings, reconcileTask(board, history[NormalizeID(id)], id)...)
 	}
-	return append(findings, reconcileHeadings(r)...), nil
+	return findings, nil
 }
 
 // vacuity is the one finding a reconciliation with nothing to check reports.
-func vacuity(r Records) Finding {
-	var msg string
-	switch {
-	case len(r.Defs) == 0 && len(r.Headings) == 0:
-		msg = "this reconciliation read no definition and found no heading, so it checked nothing at all"
-	case len(r.Defs) == 0:
-		msg = "this reconciliation read no definitions at all, so every check below it passed over an empty board"
-	default:
-		msg = "this reconciliation found no headings at all, so it cannot tell a task nobody tracks from a plan with no tasks in it"
-	}
-	return report(FindingVacuous, "", "", msg+"; finding nothing to check is not finding nothing wrong")
+func vacuity() Finding {
+	return report(FindingVacuous, "", "",
+		"this log holds no task at all, so this reconciliation checked nothing;"+
+			" finding nothing to check is not finding nothing wrong")
 }
 
 // reconcileMisnamed reports the merged pull requests whose trailers named a
@@ -980,7 +851,7 @@ func reconcileMisnamed(misnamed []Misnamed) []Finding {
 	for i := range misnamed {
 		m := &misnamed[i]
 		findings = append(findings, report(FindingAbsent, "", m.PR.String(), fmt.Sprintf(
-			"%s names %s, and no task of that name is on this board: no definition pitmaster read declares it and the log has never registered it, so the trailer records nothing and the shipment it meant was never written",
+			"%s names %s, and no task of that name is on this board, so the trailer records nothing and the shipment it meant was never written",
 			m.PR, trailerNames(m.Named))))
 	}
 	return findings
@@ -1008,31 +879,30 @@ func reconcileMisnamed(misnamed []Misnamed) []Finding {
 // from its reviewed table. A check that cannot tell those apart would
 // manufacture exactly the errors this change removes. Asking it takes a
 // per-pull-request query the lookup does not make.
-func reconcileTask(r Records, states map[string]State, h judgment, id string) []Finding {
+func reconcileTask(b Board, h judgment, id string) []Finding {
 	var findings []Finding
-	st := states[id]
+	st := b.State(id)
 
 	if st.Status == StatusShipped {
 		findings = append(findings, report(FindingUnaccepted, id, "", fmt.Sprintf(
 			"%s merged in %s and nobody has accepted it", id, prList(h.shipped))))
 	}
 
-	// A judgment that pinned nothing has nothing to compare: an adoption
-	// close carries no criteria, because none existed when the work merged.
-	if def, declared := r.Defs[id]; declared && st.Status == StatusDone && st.DefHash != "" {
-		if CriteriaPin(id, def.Criteria) != st.DefHash {
+	// A judgment that pinned nothing has nothing to compare.
+	if def, declared := b.Def(id); declared && st.Status == StatusDone && st.CriteriaPin != "" {
+		if CriteriaPin(def.ID, def.Criteria) != st.CriteriaPin {
 			findings = append(findings, report(FindingDrift, id, "", fmt.Sprintf(
-				"the acceptance criteria of %s are not the ones its acceptance pinned, so what was accepted and what the definition now asks for are two different lists", id)))
+				"the acceptance criteria of %s are not the ones its acceptance pinned, so what was accepted and what the task now asks for are two different lists", id)))
 		}
 	}
 
-	for _, name := range Unlapsed(r.Graph, r.Defs, states, id) {
+	for _, name := range Unlapsed(b, id) {
 		findings = append(findings, report(FindingForced, id, "", fmt.Sprintf(
 			"the override of %s on %s still stands: %s", name, id, forcedReason(h.forced[name]))))
 	}
 
 	if h.withdrawn {
-		for _, d := range ClaimedDependents(r.Graph, states, id) {
+		for _, d := range StartedDependents(b, id) {
 			findings = append(findings, report(FindingDependent, d.Task, "", fmt.Sprintf(
 				"%s is %s and waits on %s, whose judgment was withdrawn and not reached again", d.Task, statusName(d.Status), id)))
 		}
@@ -1042,61 +912,31 @@ func reconcileTask(r Records, states map[string]State, h judgment, id string) []
 
 // forcedReason is the reason a force recorded, for a message. A force this
 // package writes carries one; one written by hand may not.
+//
+// A reason is free-form text out of the log, which is a branch people push to,
+// so it is quoted and bounded: the id and the refusal name beside it in that
+// message are constrained by the decoder and this is not (event.go,
+// Event.validate; status.go, THE RULE).
 func forcedReason(reason string) string {
 	if strings.TrimSpace(reason) == "" {
 		return "no reason was recorded"
 	}
-	return reason
-}
-
-// reconcileHeadings compares the definitions with the plans' headings, in both
-// directions.
-func reconcileHeadings(r Records) []Finding {
-	held := make(map[string]bool, len(r.Headings))
-	for _, h := range r.Headings {
-		held[h.Text] = true
-	}
-	claimed := make(map[string]bool, len(r.Defs))
-	for _, def := range r.Defs {
-		if def.Heading != "" {
-			claimed[def.Heading] = true
-		}
-	}
-
-	var findings []Finding
-	for _, id := range slices.Sorted(maps.Keys(r.Defs)) {
-		// A definition with no heading is not a finding: a task may exist
-		// with no plan heading at all.
-		if heading := r.Defs[id].Heading; heading != "" && !held[heading] {
-			findings = append(findings, report(FindingStale, id, "", fmt.Sprintf(
-				"the definition of %s claims the heading %q, which the plans no longer hold", id, heading)))
-		}
-	}
-	for _, h := range r.Headings {
-		// A heading whose id a definition declares is that definition's
-		// heading, reworded: the stale claim above is the one finding for it,
-		// and reporting this end of it as well would double every rewrite.
-		if _, declared := r.Defs[h.ID]; declared || claimed[h.Text] {
-			continue
-		}
-		findings = append(findings, report(FindingUntracked, h.ID, h.Loc, fmt.Sprintf(
-			"the plans hold the heading %q and no definition declares %s, so pitmaster is tracking no such task", h.Text, h.ID)))
-	}
-	return findings
+	return Shown(reason)
 }
 
 // judgment is what the log's ORDER says about one task, which the fold does
-// not keep: which kind of close it last had, whether a withdrawal came after
-// it, the pull requests its shipments name, and the reason of the latest force
-// over each refusal.
+// not keep: whether it was ever accepted, whether a withdrawal came after that,
+// the pull requests its shipments name, and the reason of the latest force over
+// each refusal.
 type judgment struct {
-	closed    EventKind
+	accepted  bool
 	withdrawn bool
 	shipped   []PR
 	forced    map[string]string
 }
 
-// historyOf reads the log once for every task's judgment.
+// historyOf reads the log once for every task's judgment, keyed by the id's
+// comparison form, as the board keys its tasks.
 func historyOf(events []Event) map[string]judgment {
 	out := make(map[string]judgment, len(events))
 	for i := range events {
@@ -1104,19 +944,20 @@ func historyOf(events []Event) map[string]judgment {
 		if e.Task == "" {
 			continue
 		}
-		h, held := out[e.Task]
+		key := NormalizeID(e.Task)
+		h, held := out[key]
 		if !held {
 			h.forced = make(map[string]string)
 		}
 		switch e.Kind {
-		case Done, ClosedAtAdoption:
-			h.closed = e.Kind
+		case Closed:
+			h.accepted = true
 			h.withdrawn = false
 		case Retracted:
-			// A retraction withdraws the task's last advancing judgment,
-			// which on a task with no close is the claim. A withdrawn claim
-			// released no dependent, so it is not what this reports.
-			if h.closed != "" {
+			// Only an acceptance is a judgment a dependent could have been
+			// released by. Giving up a claim is Stopped, and it released
+			// nothing.
+			if h.accepted {
 				h.withdrawn = true
 			}
 		case Shipped:
@@ -1125,10 +966,10 @@ func historyOf(events []Event) map[string]judgment {
 			if e.Overrides != "" {
 				h.forced[e.Overrides] = e.Reason
 			}
-		case Registered, Claimed, Released, Adoption:
+		case Added, Depended, Undepended, CriteriaSet, Tagged, Untagged, Started, Stopped, Recorded:
 			// These say nothing about a judgment.
 		}
-		out[e.Task] = h
+		out[key] = h
 	}
 	return out
 }

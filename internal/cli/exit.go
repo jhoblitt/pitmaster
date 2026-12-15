@@ -104,6 +104,12 @@ func ExitCode(err error) int {
 		return ExitRefused
 	case errors.Is(err, task.ErrRefused), errors.Is(err, task.ErrLostRace):
 		return ExitRefused
+	// A change the board will not take is the call being malformed: a
+	// duplicate id, a dependency on a task nothing declares, evidence naming a
+	// criterion that does not exist. It is not a gate saying no and not
+	// pitmaster failing to carry the call out (task/board.go, ErrRejected).
+	case errors.Is(err, task.ErrRejected):
+		return ExitUsage
 	default:
 		return ExitError
 	}
