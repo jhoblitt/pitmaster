@@ -18,7 +18,14 @@ what they take: an id, or nothing.
 
 ```
 Working on a task:
-pitmaster add <id> <title>          put a task on the board
+pitmaster add <id> <title> [--tag k=v]   put a task on the board
+pitmaster add -f <file>             ... or a file stating one task or many
+pitmaster depend <id> --on <other>  make it wait for another, repeatable
+pitmaster undepend <id> --on <other>   drop that edge
+pitmaster criteria <id> --name N --text T [--command C]
+pitmaster criteria <id> -f <file>   ... or the whole list, from a file
+pitmaster tag <id> k=v [k=v ...]    label it
+pitmaster untag <id> <key>          drop a label
 pitmaster start <id>                start it, and print its brief
 pitmaster stop <id> --reason R      give the claim up
 pitmaster close <id> --evidence E   accept it against its criteria
@@ -107,10 +114,18 @@ a board read around a refusal for a board read whole.
 `reconcile` exits `1` on any finding at error severity **and** when the board
 holds no task at all: finding nothing to check is not finding nothing wrong.
 
-Verbs the design names that are not built yet: `depend`, `undepend`,
-`criteria`, `tag` and `record`, which are what write a task's dependencies, its
-criteria, its tags and a result at a time. Until they land, `add` puts a task
-on the board with its id and title and nothing else.
+`add`, `depend`, `undepend`, `criteria`, `tag` and `untag` write what a task
+is, each as its own recorded act. A `-f` file is input and not state: its
+content is recorded and its path is not, so editing it afterwards changes
+nothing and feeding the same `add` file again is a duplicate-id error rather
+than an update. A list is validated whole and written whole — a defect on the
+three-hundredth entry leaves nothing written, and the refusal names which
+entry — and an unknown key is refused, because a misspelled key that was
+silently ignored would leave a field empty and nobody would notice.
+
+One verb the design names is not built yet: `record`, which answers one
+acceptance criterion at a time. Until it lands, `close --evidence` is the only
+thing that records a result.
 
 ## Development
 
