@@ -40,8 +40,12 @@ const (
 	// argument, a force naming neither a reason nor a refusal.
 	ExitUsage = 2
 
-	// ExitError is everything else: the log is missing or diverged, the ref
-	// does not exist, git failed, a file would not read. It is kept apart
+	// ExitError is everything else: the log is missing or diverged, it holds
+	// a commit pitmaster did not write, the ref does not exist, git failed, a
+	// file would not read. The foreign commit belongs here and not in
+	// ExitRefused for the reason the rest of them do -- it is the tool unable
+	// to act on the log at all, not the board's answer about a task, and no
+	// force covers it (task/log.go, remedy). It is kept apart
 	// from ExitRefused because "the tool says no" and "the tool could not
 	// look" are different answers, and a caller that cannot tell them apart
 	// reads a broken checkout as a board with nothing on it.

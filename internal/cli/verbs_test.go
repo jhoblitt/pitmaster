@@ -547,6 +547,61 @@ var _ = Describe("the command tree", func() {
 		})
 	})
 
+	// The log branch is one anybody with a push can write to, and what the
+	// verbs do about a commit pitmaster did not write: a write refuses, a
+	// read reports, and no flag gets past it (task/log.go, markerKey).
+	Describe("a commit pitmaster did not write", func() {
+		// handCommitOnLog puts a commit somebody made themselves on the head
+		// of the log branch: the tip's tree, unchanged, under a message that
+		// carries no marker.
+		handCommitOnLog := func() string {
+			logRef := task.BranchRef(task.DefaultBranch)
+			tip := git(repo, "rev-parse", logRef)
+			hand := git(repo, "commit-tree", tip+"^{tree}", "-p", tip, "-m", "a hand edit")
+			git(repo, "update-ref", logRef, hand, tip)
+			return hand
+		}
+
+		It("renders the board and still exits non-zero, so the log stays legible", func() {
+			Expect(invoke(args("add", "S1", "a title")...).code).To(Equal(0))
+			hand := handCommitOnLog()
+
+			got := invoke(args("status")...)
+			Expect(got.err).To(MatchError(task.ErrForeignCommit))
+			Expect(got.code).To(Equal(3), "error: %v", got.err)
+			Expect(got.stdout).To(ContainSubstring("S1"),
+				"a board nobody can read is the worse answer for the one person who has to repair this")
+			Expect(got.stderr).To(ContainSubstring(hand), "the commit to undo is named")
+			Expect(got.stderr).To(ContainSubstring("force does not cover this"))
+		})
+
+		It("refuses a write, and the refusal is not a gate's", func() {
+			hand := handCommitOnLog()
+
+			got := invoke(args("add", "S2", "a title")...)
+			Expect(got.err).To(MatchError(task.ErrForeignCommit))
+			Expect(got.err).NotTo(MatchError(task.ErrRefused),
+				"a refusal about the log's integrity is not the board saying no about a task")
+			Expect(got.code).To(Equal(3), "error: %v", got.err)
+			Expect(got.err.Error()).To(ContainSubstring(hand))
+			Expect(git(repo, "rev-parse", task.BranchRef(task.DefaultBranch))).To(Equal(hand),
+				"the branch moved")
+		})
+
+		It("lets no force past it, which is what would make the check decorative", func() {
+			Expect(invoke(args("add", "S0", "no criteria")...).code).To(Equal(0))
+			hand := handCommitOnLog()
+
+			got := invoke(args("claim", "S0", "--force",
+				"--reason", "the criteria land in the task's own pull request",
+				"--overrides", "claim:criteria")...)
+			Expect(got.err).To(MatchError(task.ErrForeignCommit))
+			Expect(got.code).To(Equal(3), "error: %v", got.err)
+			Expect(git(repo, "rev-parse", task.BranchRef(task.DefaultBranch))).To(Equal(hand),
+				"the force recorded itself at a head pitmaster did not write")
+		})
+	})
+
 	Describe("push", func() {
 		It("publishes the log and reports what the remote holds", func() {
 			parent := GinkgoT().TempDir()

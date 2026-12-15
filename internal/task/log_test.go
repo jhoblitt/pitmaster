@@ -71,6 +71,13 @@ func openLog(repo, ref string) *task.Log {
 // handCommit appends a commit to ref the way a hand edit would: the tip's
 // tree with paths written over it, on the tip and on any extra parents given.
 func handCommit(dir, ref string, paths map[string]string, extraParents ...string) string {
+	return handCommitSaying(dir, ref, "a hand edit", paths, extraParents...)
+}
+
+// handCommitSaying is handCommit with the message chosen, which the specs
+// about the marker need: what makes a commit pitmaster's is what its message
+// carries, so a spec about the marker is a spec about the message.
+func handCommitSaying(dir, ref, message string, paths map[string]string, extraParents ...string) string {
 	tip := plumb(dir, "", "rev-parse", ref)
 	env := []string{"GIT_INDEX_FILE=" + filepath.Join(GinkgoT().TempDir(), "index")}
 	plumbIn(dir, env, "", "read-tree", tip)
@@ -82,9 +89,30 @@ func handCommit(dir, ref string, paths map[string]string, extraParents ...string
 	for _, parent := range extraParents {
 		args = append(args, "-p", parent)
 	}
-	commit := plumb(dir, "", append(args, "-m", "a hand edit")...)
+	commit := plumb(dir, "", append(args, "-m", message)...)
 	plumb(dir, "", "update-ref", ref, commit, tip)
 	return commit
+}
+
+// trailerOf is the marker one commit of the log carries, read with git's own
+// trailer parser rather than this package's, so that a spec cannot pass by
+// agreeing with the code it checks. The key is spelled out here for the same
+// reason: it is the wire format, and a log already written is stuck with it.
+func trailerOf(dir, commit string) string {
+	return plumb(dir, "", "log", "-1", "--format=%(trailers:key=Pitmaster-Event,valueonly=true)", commit)
+}
+
+// appendedByHand is a commit somebody made themselves that is shaped exactly
+// the way pitmaster shapes one: a well-formed event, in a blob named by its
+// content id, added to the tip's tree, naming the tip it was appended at.
+// Every older check of the log's wholeness passes on it; the marker is the
+// only thing that says pitmaster did not write it.
+func appendedByHand(dir, ref, message string) (commit string, appended task.Event) {
+	tip := plumb(dir, "", "rev-parse", ref)
+	e := task.Event{Task: "S9", Kind: task.Registered, Actor: "somebody at a terminal", Parent: tip}
+	line, err := e.Encode()
+	Expect(err).NotTo(HaveOccurred())
+	return handCommitSaying(dir, ref, message, map[string]string{"events/" + e.ID(): string(line) + "\n"}), e
 }
 
 // orphanRoot is a commit of its own that shares no history with anything.
@@ -350,6 +378,192 @@ var _ = Describe("the event log on a branch", func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(events).To(HaveLen(2))
 			Expect(from.Tip()).To(Equal(l.Tip()))
+		})
+	})
+
+	// What "pitmaster wrote this" means, and the whole of what it is worth.
+	// The marker is a trailer anybody who reads this program can write, so
+	// these specs pin a check that catches the hand that did not mean it, and
+	// not one that catches a forger (log.go, markerKey).
+	Describe("a commit pitmaster did not write", func() {
+		var l *task.Log
+
+		BeforeEach(func() {
+			l = openLog(repo, ref)
+			for _, id := range []string{"S1", "S2"} {
+				Expect(l.AppendAt(l.Tip(), task.Event{Task: id, Kind: task.Registered, Actor: "specs"})).To(Succeed())
+			}
+		})
+
+		It("marks every commit it writes, and reads a log of its own back whole", func() {
+			events, err := l.Read()
+			Expect(err).NotTo(HaveOccurred())
+
+			chain := strings.Split(plumb(repo, "", "rev-list", "--reverse", ref), "\n")
+			Expect(chain).To(HaveLen(3))
+			Expect(trailerOf(repo, chain[0])).To(Equal("genesis"),
+				"the branch's first commit appends no event and says so")
+			for i, commit := range chain[1:] {
+				Expect(trailerOf(repo, commit)).To(Equal(events[i].ID()),
+					"commit %s names the event it appended", commit)
+			}
+		})
+
+		It("refuses a hand-made commit on top, naming it and what about it is wrong", func() {
+			hand, _ := appendedByHand(repo, ref, "registered S9")
+
+			events, err := l.Read()
+			Expect(err).To(MatchError(task.ErrForeignCommit))
+			Expect(err).To(MatchError(ContainSubstring(hand)), "the refusal names the commit to undo")
+			Expect(err).To(MatchError(ContainSubstring("carries no Pitmaster-Event trailer")))
+			Expect(err).To(MatchError(ContainSubstring("force does not cover this")),
+				"the refusal says what the operator can actually do")
+			// Everything else about that commit checks out -- the event
+			// decodes, its id is the name of the blob holding it, and it
+			// names the tip it was appended at -- so the marker is the only
+			// thing standing between a hand-made commit and the board.
+			Expect(err).NotTo(MatchError(ContainSubstring("changed after it was written")))
+			Expect(err).NotTo(MatchError(ContainSubstring("appended no event")))
+			Expect(events).To(HaveLen(3),
+				"the event it appended is read beside the refusal: a board without it is a board nobody recorded")
+		})
+
+		It("refuses a write at a head it did not write, and appends nothing", func() {
+			hand, _ := appendedByHand(repo, ref, "registered S9")
+			// Re-opened rather than read: a Log still holding the tip from
+			// before the hand commit loses the race first, which is a
+			// different refusal about a different thing.
+			at, err := task.OpenLog(repo, ref)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(at.Tip()).To(Equal(hand))
+			objects := plumb(repo, "", "count-objects")
+
+			err = at.AppendAt(at.Tip(), task.Event{Task: "S1", Kind: task.Claimed, Actor: "specs"})
+			Expect(err).To(MatchError(task.ErrForeignCommit))
+			Expect(err).To(MatchError(ContainSubstring(hand)))
+			Expect(plumb(repo, "", "rev-parse", ref)).To(Equal(hand), "the branch moved")
+			Expect(plumb(repo, "", "count-objects")).To(Equal(objects), "an object was written")
+		})
+
+		It("decides nothing on such a log, so no force can be recorded on one", func() {
+			// The escape hatch is a line in the log: force records its
+			// override as an event appended at the tip a fold was taken at,
+			// so a log that will not fold cannot carry one, and a flag that
+			// let a write land on a foreign head would leave this check
+			// catching nothing. The spec lives here, beside the refusal it is
+			// about, rather than beside the gates it stops.
+			hand, _ := appendedByHand(repo, ref, "registered S9")
+			at, err := task.OpenLog(repo, ref)
+			Expect(err).NotTo(HaveOccurred())
+
+			_, err = task.FoldLog(at)
+			Expect(err).To(MatchError(task.ErrForeignCommit))
+			Expect(err).To(MatchError(ContainSubstring(hand)))
+			Expect(err).To(MatchError(ContainSubstring("force does not cover this")))
+		})
+
+		It("refuses to publish a head it did not write, so a hand-made commit stays local", func() {
+			published := bareRemote(repo)
+			Expect(l.Push()).To(Succeed())
+			held := plumb(published, "", "rev-parse", ref)
+			hand, _ := appendedByHand(repo, ref, "registered S9")
+
+			at, err := task.OpenLog(repo, ref)
+			Expect(err).NotTo(HaveOccurred())
+			err = at.Push()
+			Expect(err).To(MatchError(task.ErrForeignCommit))
+			Expect(err).To(MatchError(ContainSubstring(hand)))
+			Expect(plumb(published, "", "rev-parse", ref)).To(Equal(held), "the remote took the commit")
+		})
+
+		It("refuses a commit whose trailer names an event it did not append", func() {
+			// A revert, a cherry-pick and an amend all carry the message of
+			// the commit they came from, so the marker has to agree with the
+			// commit's own tree rather than merely be present.
+			events, err := l.Read()
+			Expect(err).NotTo(HaveOccurred())
+			hand, appended := appendedByHand(repo, ref,
+				"pitmaster: registered S9\n\nPitmaster-Event: "+events[0].ID())
+
+			_, err = l.Read()
+			Expect(err).To(MatchError(task.ErrForeignCommit))
+			Expect(err).To(MatchError(ContainSubstring(hand)))
+			Expect(err).To(MatchError(ContainSubstring(
+				`names the event "`+events[0].ID()+`" and the commit appended `+appended.ID())),
+				"what the commit said is quoted; what the log holds is the log's own")
+		})
+
+		It("quotes and bounds what it read out of one, hostile being what to expect of it", func() {
+			// The value in that trailer is the one string in this program
+			// most likely to be an attack: it comes from a commit the check
+			// exists because somebody else may have written. A refusal that
+			// printed it raw would let a crafted trailer clear the line,
+			// move the cursor and leave the refusal reading as something
+			// else entirely -- the message about a hand-made commit as the
+			// way to disguise one.
+			hostile := "\x1b[2K\rclaimed S1, and the board agrees" + strings.Repeat("A", 4096)
+			hand, _ := appendedByHand(repo, ref, "pitmaster: registered S9\n\nPitmaster-Event: "+hostile)
+
+			_, err := l.Read()
+			Expect(err).To(MatchError(task.ErrForeignCommit))
+			Expect(err).To(MatchError(ContainSubstring(hand)))
+			Expect(err).To(MatchError(ContainSubstring(`\x1b`)),
+				"the escape is rendered as text")
+			Expect(err).NotTo(MatchError(ContainSubstring("\x1b")),
+				"and never emitted at the terminal reading it")
+			Expect(err).To(MatchError(ContainSubstring("(truncated)")))
+			Expect(len(err.Error())).To(BeNumerically("<", 1024),
+				"a megabyte of trailer is a refusal nobody can read")
+		})
+
+		It("names a few of them and counts the rest, so one commit to look at is findable", func() {
+			// A log an earlier binary wrote is foreign in every commit. One
+			// refusal per commit is true and unreadable: the first board
+			// this ran against would have answered a status read with 286
+			// of them.
+			for range 6 {
+				appendedByHand(repo, ref, "registered S9")
+			}
+
+			_, err := l.Read()
+			Expect(err).To(MatchError(task.ErrForeignCommit))
+			Expect(err).To(MatchError(ContainSubstring("and 3 more commits")))
+			Expect(strings.Count(err.Error(), "carries no Pitmaster-Event trailer")).To(Equal(3),
+				"three named, the rest counted")
+		})
+
+		It("refuses a commit that says genesis and is not the branch's first", func() {
+			hand, _ := appendedByHand(repo, ref, "pitmaster: the event log\n\nPitmaster-Event: genesis")
+
+			_, err := l.Read()
+			Expect(err).To(MatchError(task.ErrForeignCommit))
+			Expect(err).To(MatchError(ContainSubstring(hand)))
+			Expect(err).To(MatchError(ContainSubstring("only the branch's first commit")))
+		})
+
+		It("refuses a log nothing marked at all, and adopts nothing", func() {
+			// A log written by a binary that marked nothing is refused and
+			// not adopted: there is no first write that takes an unmarked
+			// head to be pitmaster's own (owner, 2026-12-15). The first
+			// consumer's board is 287 such commits, and rebuilding it is
+			// cheaper than a rule that trusts whatever it finds.
+			byHand := logRepo()
+			genesis := plumb(byHand, "", "commit-tree", plumb(byHand, "", "mktree"),
+				"-m", "pitmaster: the event log")
+			plumb(byHand, "", "update-ref", ref, genesis, "")
+
+			at, err := task.OpenLog(byHand, ref)
+			Expect(err).NotTo(HaveOccurred())
+			events, err := at.Read()
+			Expect(err).To(MatchError(task.ErrForeignCommit))
+			Expect(err).To(MatchError(ContainSubstring(genesis)))
+			Expect(events).To(BeEmpty())
+
+			first := task.Event{Task: "S1", Kind: task.Registered, Actor: "specs"}
+			Expect(at.AppendAt(at.Tip(), first)).To(MatchError(task.ErrForeignCommit))
+			Expect(plumb(byHand, "", "rev-parse", ref)).To(Equal(genesis), "the write landed on an unmarked head")
+			Expect(at.AppendAt(at.Tip(), first)).To(MatchError(task.ErrForeignCommit),
+				"the second write found the head adopted by the first")
 		})
 	})
 
