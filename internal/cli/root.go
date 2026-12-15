@@ -6,9 +6,9 @@
 // then defaults, and every value is read back through viper.
 //
 // The gate verbs are in verbs.go, the three that read the forge in
-// reconcile.go, the migration in migrate.go, and what every one of them loads
-// first in session.go; exit.go owns the exit-code contract, which is the part
-// of this layer a script depends on.
+// reconcile.go, and what every one of them loads first in session.go;
+// exit.go owns the exit-code contract, which is the part of this layer a
+// script depends on.
 //
 // One verb the plan names is not here: graph, whose exporter is the deferred
 // DAG task (plan, round 8). It is a command constructor and one line in
@@ -101,24 +101,60 @@ request -- 2 the call was malformed, 3 pitmaster could not carry it out.`,
 	pf.String("branch", task.DefaultBranch, "the branch the event log lives on (PITMASTER_BRANCH)")
 	pf.String("actor", "", "who is acting, recorded on every event written (PITMASTER_ACTOR)")
 
-	cmd.AddCommand(
-		newRegisterCmd(v),
+	// The verbs are grouped because the split is real and already in their
+	// argument shape: one group acts on a task and takes its id, the other
+	// acts on the board or the record and takes none. A flat list of
+	// thirteen made a reader find that out by reading all thirteen.
+	cmd.AddGroup(
+		&cobra.Group{ID: groupTask, Title: "Working on a task:"},
+		&cobra.Group{ID: groupBoard, Title: "The board and the record:"},
+	)
+	addGrouped(cmd, groupTask,
+		newAddCmd(v),
 		newClaimCmd(v),
 		newUnclaimCmd(v),
 		newCloseCmd(v),
 		newRetractCmd(v),
 		newForceCmd(v),
-		newStatusCmd(v),
 		newShowCmd(v),
+	)
+	addGrouped(cmd, groupBoard,
+		newInitCmd(v),
+		newStatusCmd(v),
 		newPushCmd(v),
 		newSyncCmd(v),
 		newCheckCmd(v),
 		newReconcileCmd(v),
-		newMigrateCmd(v),
 	)
+	// cobra's own two go in the second group as well. Left ungrouped they
+	// print under "Additional Commands", which reads as a third kind of verb
+	// that this tool does not have.
+	cmd.SetHelpCommandGroupID(groupBoard)
+	cmd.SetCompletionCommandGroupID(groupBoard)
 
 	r.cmd = cmd
 	return r
+}
+
+// The verb groups the help renders under.
+const (
+	// groupTask is every verb that takes a task id and records a judgment
+	// about that one task.
+	groupTask = "task"
+
+	// groupBoard is every verb that takes no task: what makes the board, what
+	// reads it, and what compares it with the world.
+	groupBoard = "board"
+)
+
+// addGrouped puts each verb in the tree under one group, so that no verb can
+// be added without saying which group it belongs to -- an ungrouped one
+// prints under a heading cobra invents.
+func addGrouped(parent *cobra.Command, group string, verbs ...*cobra.Command) {
+	for _, verb := range verbs {
+		verb.GroupID = group
+		parent.AddCommand(verb)
+	}
 }
 
 // configure binds the command's flags and the environment into v, reads the

@@ -54,9 +54,24 @@ grammar:
 `
 )
 
-// trackedRepo is a repository pitmaster can read: the config, one plan file
-// and one criteria file, committed on main.
+// trackedRepo is a repository pitmaster can read and act on: the config, one
+// plan file and one criteria file, committed on main, and the event log
+// branch created as `init` creates it.
+//
+// The log is part of the fixture because no verb but `init` creates one. A
+// spec about a verb that acts on a board is not a spec about getting the
+// board made, and the specs that ARE about an absent log say so by starting
+// from unopenedRepo.
 func trackedRepo() string {
+	dir := unopenedRepo()
+	_, err := task.InitLog(dir, task.BranchRef(task.DefaultBranch))
+	Expect(err).NotTo(HaveOccurred())
+	return dir
+}
+
+// unopenedRepo is trackedRepo before `init`: a repository pitmaster can read
+// and whose log does not exist yet.
+func unopenedRepo() string {
 	dir := GinkgoT().TempDir()
 	writeFixture(dir, ".pitmaster.yml", fixtureConfig)
 	writeFixture(dir, "plans/S-storage.md", fixturePlan)
@@ -77,6 +92,8 @@ func bareRepo() string {
 	git(dir, "init", "-q", "-b", "main")
 	git(dir, "add", "-A")
 	git(dir, "commit", "-q", "-m", "a repository with no plans")
+	_, err := task.InitLog(dir, task.BranchRef(task.DefaultBranch))
+	Expect(err).NotTo(HaveOccurred())
 	return dir
 }
 
@@ -150,13 +167,13 @@ var _ = Describe("the command tree", func() {
 
 	Describe("the exit-code contract", func() {
 		It("exits 0 when the verb did what it was asked", func() {
-			got := invoke(args("register", "S1", "criteria and no prerequisite")...)
+			got := invoke(args("add", "S1", "criteria and no prerequisite")...)
 			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
 			Expect(got.code).To(Equal(0))
 		})
 
 		It("exits 1 when a gate refused, and says which refusals it raised", func() {
-			Expect(invoke(args("register", "S0", "no criteria")...).code).To(Equal(0))
+			Expect(invoke(args("add", "S0", "no criteria")...).code).To(Equal(0))
 
 			got := invoke(args("claim", "S0")...)
 			Expect(got.err).To(MatchError(task.ErrRefused))
@@ -175,8 +192,8 @@ var _ = Describe("the command tree", func() {
 			Entry("a verb this binary does not have", "frobnicate", "S1"),
 			Entry("a flag this binary does not have", "status", "--glitter"),
 			Entry("a flag value no rendering implements", "status", "--format", "yaml"),
-			Entry("register with no title", "register", "S1"),
-			Entry("register with more than an id and a title", "register", "S1", "a title", "extra"),
+			Entry("add with no title", "add", "S1"),
+			Entry("add with more than an id and a title", "add", "S1", "a title", "extra"),
 			Entry("claim with no task", "claim"),
 			Entry("a force naming a gate this binary does not have",
 				"force", "frobnicate", "S1", "--reason", "r", "--overrides", "claim:criteria"),
@@ -185,7 +202,7 @@ var _ = Describe("the command tree", func() {
 		)
 
 		It("exits 2 when a verb that writes an event is told no actor", func() {
-			got := invoke("--repo", repo, "--ref", "main", "--log-level", "error", "register", "S1", "a title")
+			got := invoke("--repo", repo, "--ref", "main", "--log-level", "error", "add", "S1", "a title")
 			Expect(got.code).To(Equal(2), "error: %v", got.err)
 			Expect(got.err.Error()).To(ContainSubstring("--actor"))
 		})
@@ -200,12 +217,45 @@ var _ = Describe("the command tree", func() {
 			got := invoke("--help")
 			Expect(got.err).NotTo(HaveOccurred())
 			Expect(got.code).To(Equal(0))
-			Expect(got.stdout).To(ContainSubstring("register"))
+			Expect(got.stdout).To(ContainSubstring("put a task on the board"),
+				"the help lists the verbs")
+		})
+
+		It("groups the verbs in the help by whether they take a task", func() {
+			// A flat list of thirteen made a reader find the split out by
+			// reading all thirteen, and cobra's own two verbs print under a
+			// heading it invents unless they are given a group.
+			got := invoke("--help")
+			Expect(got.stdout).To(ContainSubstring("Working on a task:"))
+			Expect(got.stdout).To(ContainSubstring("The board and the record:"))
+			Expect(got.stdout).NotTo(ContainSubstring("Additional Commands"))
+			Expect(strings.Index(got.stdout, "Working on a task:")).
+				To(BeNumerically("<", strings.Index(got.stdout, "The board and the record:")))
+		})
+
+		It("lists every verb under a heading, cobra's own two included", func() {
+			// An ungrouped verb prints under "Additional Commands", which
+			// reads as a third kind of verb this tool does not have. cobra's
+			// help and completion are the two that get there by default.
+			got := invoke("--help")
+			board := strings.Index(got.stdout, "The board and the record:")
+			for _, verb := range []string{
+				"add", "claim", "unclaim", "close", "retract", "force", "show",
+				"init", "status", "push", "sync", "check", "reconcile", "help", "completion",
+			} {
+				Expect(got.stdout).To(ContainSubstring("\n  "+verb+" "), "the %s verb is listed", verb)
+			}
+			for _, verb := range []string{"help", "completion"} {
+				Expect(strings.Index(got.stdout, "\n  "+verb+" ")).To(BeNumerically(">", board),
+					"cobra's %s verb is in the second group", verb)
+			}
 		})
 
 		It("keeps a failure it could not carry out apart from both of those", func() {
 			// No log on the branch, which is neither a refusal nor a
 			// malformed call: pitmaster could not do the work.
+			at = []string{"--repo", unopenedRepo(), "--ref", "main", "--actor", "the specs", "--log-level", "error"}
+
 			got := invoke(args("status")...)
 			Expect(got.err).To(MatchError(task.ErrRefMissing))
 			Expect(got.code).NotTo(Equal(0))
@@ -215,10 +265,14 @@ var _ = Describe("the command tree", func() {
 	})
 
 	Describe("status", func() {
-		It("refuses to print a board when the log is missing", func() {
+		It("refuses to print a board when the log is missing, and says what makes one", func() {
+			at = []string{"--repo", unopenedRepo(), "--ref", "main", "--actor", "the specs", "--log-level", "error"}
+
 			got := invoke(args("status")...)
 			Expect(got.err).To(MatchError(task.ErrRefMissing))
 			Expect(got.code).NotTo(Equal(0))
+			Expect(got.err.Error()).To(ContainSubstring("pitmaster init"),
+				"a diagnosis that does not say what to run is a dead end with better wording")
 			// An absent log and an empty one are different facts, and a
 			// board printed for the first would be the most convincing lie
 			// this tool could tell.
@@ -226,12 +280,15 @@ var _ = Describe("the command tree", func() {
 		})
 
 		It("creates no log of its own, so a second read reports the same absence", func() {
+			unopened := unopenedRepo()
+			at = []string{"--repo", unopened, "--ref", "main", "--actor", "the specs", "--log-level", "error"}
+
 			Expect(invoke(args("status")...).code).NotTo(Equal(0))
-			Expect(git(repo, "branch", "--list", task.DefaultBranch)).To(BeEmpty())
+			Expect(git(unopened, "branch", "--list", task.DefaultBranch)).To(BeEmpty())
 		})
 
 		It("renders a unit no definition names, rather than losing it", func() {
-			Expect(invoke(args("register", "S1", "a title")...).code).To(Equal(0))
+			Expect(invoke(args("add", "S1", "a title")...).code).To(Equal(0))
 
 			got := invoke(args("status", "--unit", "Q", "--unit", "S")...)
 			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
@@ -242,8 +299,8 @@ var _ = Describe("the command tree", func() {
 		})
 
 		It("hands the audit view the events, not only the folded states", func() {
-			Expect(invoke(args("register", "S1", "a title")...).code).To(Equal(0))
-			Expect(invoke(args("register", "S2", "another title")...).code).To(Equal(0))
+			Expect(invoke(args("add", "S1", "a title")...).code).To(Equal(0))
+			Expect(invoke(args("add", "S2", "another title")...).code).To(Equal(0))
 			Expect(invoke(args("claim", "S1")...).code).To(Equal(0))
 
 			got := invoke(args("status", "--audit", "--format", "json")...)
@@ -259,7 +316,7 @@ var _ = Describe("the command tree", func() {
 		})
 
 		It("renders the board as JSON a reader parses back", func() {
-			Expect(invoke(args("register", "S1", "a title")...).code).To(Equal(0))
+			Expect(invoke(args("add", "S1", "a title")...).code).To(Equal(0))
 
 			got := invoke(args("status", "--format", "json")...)
 			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
@@ -272,9 +329,61 @@ var _ = Describe("the command tree", func() {
 		})
 	})
 
-	Describe("register", func() {
+	Describe("init", func() {
+		It("creates the log branch, so a fresh repository has a board to act on", func() {
+			unopened := unopenedRepo()
+			at = []string{"--repo", unopened, "--ref", "main", "--actor", "the specs", "--log-level", "error"}
+
+			got := invoke(args("init")...)
+			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
+			Expect(got.stdout).To(ContainSubstring("created the log"))
+			Expect(git(unopened, "branch", "--list", task.DefaultBranch)).NotTo(BeEmpty())
+			Expect(invoke(args("status")...).code).To(Equal(0), "an empty board is a board")
+		})
+
+		It("writes no file in the tracked repository and no event", func() {
+			unopened := unopenedRepo()
+			at = []string{"--repo", unopened, "--ref", "main", "--actor", "the specs", "--log-level", "error"}
+
+			Expect(invoke(args("init")...).code).To(Equal(0))
+			Expect(git(unopened, "status", "--porcelain")).To(BeEmpty())
+
+			board := invoke(args("status", "--format", "json")...)
+			var b task.Board
+			Expect(json.Unmarshal([]byte(board.stdout), &b)).To(Succeed())
+			Expect(b.Totals.Unregistered).To(Equal(b.Totals.Tasks), "init registers nothing")
+		})
+
+		It("reports an existing log and writes nothing, so running it twice is no mistake", func() {
+			before := git(repo, "rev-parse", task.BranchRef(task.DefaultBranch))
+
+			got := invoke(args("init")...)
+			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
+			Expect(got.stdout).To(ContainSubstring("already"))
+			Expect(git(repo, "rev-parse", task.BranchRef(task.DefaultBranch))).To(Equal(before))
+		})
+
+		It("takes no argument, init being the one verb that is not about a task", func() {
+			Expect(invoke(args("init", "S1")...).code).To(Equal(2))
+		})
+	})
+
+	Describe("add", func() {
+		It("refuses on a repository with no log, naming the verb that makes one", func() {
+			// A write that created the branch it could not find would turn a
+			// mistyped --branch into a second, empty board beside the real
+			// one, with nothing to say so.
+			unopened := unopenedRepo()
+			at = []string{"--repo", unopened, "--ref", "main", "--actor", "the specs", "--log-level", "error"}
+
+			got := invoke(args("add", "S1", "a title")...)
+			Expect(got.err).To(MatchError(task.ErrRefMissing))
+			Expect(got.err.Error()).To(ContainSubstring("pitmaster init"))
+			Expect(git(unopened, "branch", "--list", task.DefaultBranch)).To(BeEmpty())
+		})
+
 		It("writes no file, so capture costs one command and never a pull request", func() {
-			got := invoke(args("register", "V42", "a task nobody has planned yet")...)
+			got := invoke(args("add", "V42", "a task nobody has planned yet")...)
 			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
 			Expect(git(repo, "status", "--porcelain")).To(BeEmpty())
 			Expect(git(repo, "rev-parse", "main")).To(Equal(git(repo, "rev-parse", "main")))
@@ -291,8 +400,8 @@ var _ = Describe("the command tree", func() {
 
 	Describe("show", func() {
 		BeforeEach(func() {
-			Expect(invoke(args("register", "S1", "a title")...).code).To(Equal(0))
-			Expect(invoke(args("register", "S2", "another title")...).code).To(Equal(0))
+			Expect(invoke(args("add", "S1", "a title")...).code).To(Equal(0))
+			Expect(invoke(args("add", "S2", "another title")...).code).To(Equal(0))
 		})
 
 		It("prints the criteria, the blockers and the heading the plan declares", func() {
@@ -317,7 +426,7 @@ var _ = Describe("the command tree", func() {
 
 	Describe("claim, close and retract", func() {
 		BeforeEach(func() {
-			Expect(invoke(args("register", "S1", "a title")...).code).To(Equal(0))
+			Expect(invoke(args("add", "S1", "a title")...).code).To(Equal(0))
 		})
 
 		It("claims a task and hands back its brief", func() {
@@ -372,7 +481,7 @@ var _ = Describe("the command tree", func() {
 		})
 
 		It("withdraws a judgment and reports the dependents that had started", func() {
-			Expect(invoke(args("register", "S2", "another title")...).code).To(Equal(0))
+			Expect(invoke(args("add", "S2", "another title")...).code).To(Equal(0))
 			Expect(invoke(args("claim", "S1")...).code).To(Equal(0))
 
 			tree := git(repo, "rev-parse", "main^{tree}")
@@ -391,7 +500,7 @@ var _ = Describe("the command tree", func() {
 
 	Describe("force", func() {
 		BeforeEach(func() {
-			Expect(invoke(args("register", "S0", "no criteria")...).code).To(Equal(0))
+			Expect(invoke(args("add", "S0", "no criteria")...).code).To(Equal(0))
 		})
 
 		DescribeTable("requires a reason and the refusal it overrides",
@@ -444,7 +553,7 @@ var _ = Describe("the command tree", func() {
 			git(parent, "init", "-q", "--bare", "remote.git")
 			remote := filepath.Join(parent, "remote.git")
 			git(repo, "remote", "add", "origin", remote)
-			Expect(invoke(args("register", "S1", "a title")...).code).To(Equal(0))
+			Expect(invoke(args("add", "S1", "a title")...).code).To(Equal(0))
 
 			got := invoke(args("push")...)
 			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)

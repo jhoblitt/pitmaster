@@ -7,7 +7,8 @@
 //
 // Usage:
 //
-//	pitmaster register <id> <title>     put a task on the board
+//	pitmaster init                      create the event log branch
+//	pitmaster add <id> <title>          put a task on the board
 //	pitmaster claim <id>                start it, and print its brief
 //	pitmaster unclaim <id> --reason R   give the claim up
 //	pitmaster close <id> --evidence E   accept it against its criteria
@@ -19,7 +20,6 @@
 //	pitmaster sync --forge owner/repo   record what has merged
 //	pitmaster reconcile --forge owner/repo
 //	pitmaster check --body <file|->     judge one pull request's body
-//	pitmaster migrate --plans D --hand F --ledgers D --since T [--dry-run]
 //
 // Exit codes: 0 did it, 1 refused -- a gate, a reconciliation that found the
 // records and the repository disagreeing, a check that failed a pull request

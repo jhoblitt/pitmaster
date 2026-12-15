@@ -116,7 +116,7 @@ var _ = Describe("the verbs that read the forge", func() {
 	Describe("sync", func() {
 		It("records what the forge says merged, and is what makes a task shipped", func() {
 			stubGH(mergedPR(42, "2026-12-05T10:00:00Z", "", "a change\n\nTask: S1\n"))
-			Expect(invoke(args("register", "S1", "a title")...).code).To(Equal(0))
+			Expect(invoke(args("add", "S1", "a title")...).code).To(Equal(0))
 
 			got := invoke(append(forgeArgs(), "sync")...)
 			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
@@ -130,7 +130,7 @@ var _ = Describe("the verbs that read the forge", func() {
 
 		It("is idempotent, so a timer and a merge notification can both run it", func() {
 			stubGH(mergedPR(42, "2026-12-05T10:00:00Z", "", "a change\n\nTask: S1\n"))
-			Expect(invoke(args("register", "S1", "a title")...).code).To(Equal(0))
+			Expect(invoke(args("add", "S1", "a title")...).code).To(Equal(0))
 			Expect(invoke(append(forgeArgs(), "sync")...).code).To(Equal(0))
 
 			again := invoke(append(forgeArgs(), "sync")...)
@@ -139,7 +139,7 @@ var _ = Describe("the verbs that read the forge", func() {
 		})
 
 		It("exits 2 where no boundary bounds it", func() {
-			Expect(invoke(args("register", "S1", "a title")...).code).To(Equal(0))
+			Expect(invoke(args("add", "S1", "a title")...).code).To(Equal(0))
 
 			got := invoke(args("sync", "--forge", "jhoblitt/rgw-go")...)
 			Expect(got.code).To(Equal(2), "error: %v", got.err)
@@ -147,7 +147,7 @@ var _ = Describe("the verbs that read the forge", func() {
 		})
 
 		It("exits 2 where no repository is named to ask about", func() {
-			Expect(invoke(args("register", "S1", "a title")...).code).To(Equal(0))
+			Expect(invoke(args("add", "S1", "a title")...).code).To(Equal(0))
 
 			got := invoke(args("sync", "--since", "2026-12-01T00:00:00Z")...)
 			Expect(got.code).To(Equal(2), "error: %v", got.err)
@@ -164,7 +164,7 @@ var _ = Describe("the verbs that read the forge", func() {
 			// claim gates.
 			stubGH(mergedPR(42, "2026-12-05T10:00:00Z", "2026-12-06T09:00:00Z",
 				"a change\n\nTask: S1\n"))
-			Expect(invoke(args("register", "S1", "a title")...).code).To(Equal(0))
+			Expect(invoke(args("add", "S1", "a title")...).code).To(Equal(0))
 
 			got := invoke(append(forgeArgs(), "sync")...)
 			// No shipment, and no error either: the skip is reported and the
@@ -185,8 +185,8 @@ var _ = Describe("the verbs that read the forge", func() {
 		// body could stop the recording of the whole record indefinitely.
 		It("records every other shipment in the same window", func() {
 			stubGH(twoMerged("2026-12-06T09:00:00Z"))
-			Expect(invoke(args("register", "S1", "a title")...).code).To(Equal(0))
-			Expect(invoke(args("register", "S2", "another title")...).code).To(Equal(0))
+			Expect(invoke(args("add", "S1", "a title")...).code).To(Equal(0))
+			Expect(invoke(args("add", "S2", "another title")...).code).To(Equal(0))
 
 			got := invoke(append(forgeArgs(), "sync")...)
 			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
@@ -216,7 +216,7 @@ var _ = Describe("the verbs that read the forge", func() {
 				`{"number":43,"body":"a change\n\nTask: S1\n","mergedAt":"2026-12-05T10:00:00Z",` +
 				`"mergeCommit":{"oid":"cccccccccccccccccccccccccccccccccccccccc"},` +
 				`"author":{"login":"jhoblitt"}}]}}}`)
-			Expect(invoke(args("register", "S1", "a title")...).code).To(Equal(0))
+			Expect(invoke(args("add", "S1", "a title")...).code).To(Equal(0))
 
 			got := invoke(append(forgeArgs(), "sync")...)
 			Expect(got.err).To(MatchError(ContainSubstring("neither the body")))
@@ -231,7 +231,7 @@ var _ = Describe("the verbs that read the forge", func() {
 		It("records a shipment for a body edited before its merge, which is the ordinary flow", func() {
 			stubGH(mergedPR(42, "2026-12-05T10:00:00Z", "2026-12-05T09:00:00Z",
 				"a change\n\nTask: S1\n"))
-			Expect(invoke(args("register", "S1", "a title")...).code).To(Equal(0))
+			Expect(invoke(args("add", "S1", "a title")...).code).To(Equal(0))
 
 			got := invoke(append(forgeArgs(), "sync")...)
 			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
@@ -246,7 +246,7 @@ var _ = Describe("the verbs that read the forge", func() {
 
 		It("does not un-ship a shipment it already recorded", func() {
 			stubGH(mergedPR(42, "2026-12-05T10:00:00Z", "", "a change\n\nTask: S1\n"))
-			Expect(invoke(args("register", "S1", "a title")...).code).To(Equal(0))
+			Expect(invoke(args("add", "S1", "a title")...).code).To(Equal(0))
 			Expect(invoke(append(forgeArgs(), "sync")...).code).To(Equal(0))
 
 			// Now the body is edited. The log is append-only and this control
@@ -270,7 +270,7 @@ var _ = Describe("the verbs that read the forge", func() {
 	Describe("reconcile", func() {
 		It("exits 0 where the records and the repository agree", func() {
 			stubGH(noMerges)
-			Expect(invoke(args("register", "S1", "a title")...).code).To(Equal(0))
+			Expect(invoke(args("add", "S1", "a title")...).code).To(Equal(0))
 
 			got := invoke(append(forgeArgs(), "reconcile")...)
 			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
@@ -283,7 +283,7 @@ var _ = Describe("the verbs that read the forge", func() {
 			// not a finding at all -- see the spec below it -- so the body a
 			// reconciliation is made red by is one that asserts something.
 			stubGH(mergedPR(77, "2026-12-05T10:00:00Z", "", "a change\n\nTask: V99\n"))
-			Expect(invoke(args("register", "S1", "a title")...).code).To(Equal(0))
+			Expect(invoke(args("add", "S1", "a title")...).code).To(Equal(0))
 
 			got := invoke(append(forgeArgs(), "reconcile")...)
 			Expect(got.code).To(Equal(1), "error: %v", got.err)
@@ -297,7 +297,7 @@ var _ = Describe("the verbs that read the forge", func() {
 			// verb: eleven of the first consumer's merges are exactly this,
 			// and every one of them used to be an error.
 			stubGH(mergedPR(77, "2026-12-05T10:00:00Z", "", "a one-character typo fix\n"))
-			Expect(invoke(args("register", "S1", "a title")...).code).To(Equal(0))
+			Expect(invoke(args("add", "S1", "a title")...).code).To(Equal(0))
 
 			got := invoke(append(forgeArgs(), "reconcile")...)
 			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
@@ -312,7 +312,7 @@ var _ = Describe("the verbs that read the forge", func() {
 			// as success.
 			bare := bareRepo()
 			bareAt := []string{"--repo", bare, "--ref", "main", "--actor", "the specs", "--log-level", "error"}
-			Expect(invoke(append(bareAt, "register", "S1", "a title")...).code).To(Equal(0))
+			Expect(invoke(append(bareAt, "add", "S1", "a title")...).code).To(Equal(0))
 
 			got := invoke(append(bareAt,
 				"reconcile", "--forge", "jhoblitt/rgw-go", "--since", "2026-12-01T00:00:00Z")...)
@@ -322,7 +322,7 @@ var _ = Describe("the verbs that read the forge", func() {
 		})
 
 		It("exits 2 where no boundary bounds it", func() {
-			Expect(invoke(args("register", "S1", "a title")...).code).To(Equal(0))
+			Expect(invoke(args("add", "S1", "a title")...).code).To(Equal(0))
 
 			got := invoke(args("reconcile", "--forge", "jhoblitt/rgw-go")...)
 			Expect(got.code).To(Equal(2), "error: %v", got.err)
@@ -330,7 +330,7 @@ var _ = Describe("the verbs that read the forge", func() {
 
 		It("writes no event", func() {
 			stubGH(noMerges)
-			Expect(invoke(args("register", "S1", "a title")...).code).To(Equal(0))
+			Expect(invoke(args("add", "S1", "a title")...).code).To(Equal(0))
 			before := git(repo, "rev-parse", task.BranchRef(task.DefaultBranch))
 
 			Expect(invoke(append(forgeArgs(), "reconcile")...).code).To(Equal(0))
@@ -340,7 +340,7 @@ var _ = Describe("the verbs that read the forge", func() {
 		It("reports a body edited after its merge as a skip, and not as a finding", func() {
 			stubGH(mergedPR(88, "2026-12-05T10:00:00Z", "2026-12-06T09:00:00Z",
 				"a change\n\nTask: S1\n"))
-			Expect(invoke(args("register", "S1", "a title")...).code).To(Equal(0))
+			Expect(invoke(args("add", "S1", "a title")...).code).To(Equal(0))
 
 			got := invoke(append(forgeArgs(), "reconcile")...)
 			// It used to be an error: merged work nobody could account for.
@@ -363,8 +363,8 @@ var _ = Describe("the verbs that read the forge", func() {
 		}
 
 		BeforeEach(func() {
-			Expect(invoke(args("register", "S1", "a title")...).code).To(Equal(0))
-			Expect(invoke(args("register", "S2", "another title")...).code).To(Equal(0))
+			Expect(invoke(args("add", "S1", "a title")...).code).To(Equal(0))
+			Expect(invoke(args("add", "S2", "another title")...).code).To(Equal(0))
 		})
 
 		It("passes a body naming a task somebody has started", func() {

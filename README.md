@@ -19,21 +19,33 @@ declaration reads, how a task id is spelled. [`docs/config.md`](docs/config.md)
 is that format. Without it pitmaster knows nothing about the repository, and
 says so rather than loading nothing.
 
+The verbs split by whether they are about one task, which is also the split in
+what they take: an id, or nothing.
+
 ```
-pitmaster register <id> <title>     put a task on the board
+Working on a task:
+pitmaster add <id> <title>          put a task on the board
 pitmaster claim <id>                start it, and print its brief
 pitmaster unclaim <id> --reason R   give the claim up
 pitmaster close <id> --evidence E   accept it against its criteria
 pitmaster retract <id> --reason R   withdraw an acceptance
 pitmaster force <claim|close> <id> --reason R --overrides N
-pitmaster status [--format json] [--audit] [--unit U]
 pitmaster show <id>                 print one task's brief, read-only
+
+The board and the record:
+pitmaster init                      create the event log branch
+pitmaster status [--format json] [--audit] [--unit U]
 pitmaster push                      publish the log to the remote
 pitmaster sync --forge owner/repo   record what has merged
 pitmaster reconcile --forge owner/repo
 pitmaster check --body <file|-> [--base <ref>]   judge one pull request
-pitmaster migrate --plans D --hand F --ledgers D --since T [--dry-run]
 ```
+
+`pitmaster init` creates the branch the log lives on, and is the only verb
+that creates it. Every other verb opens it: an absent log and an empty one are
+different facts, so a verb that created the log it could not find would turn
+the first into the second, and a mistyped `--branch` into a second, empty
+board beside the real one.
 
 `--repo` is the repository, `--ref` the ref its definitions are read from
 (`origin/main`), `--branch` the branch the log lives on, and `--actor` who the
@@ -43,10 +55,11 @@ events record. Every flag reads `PITMASTER_<FLAG>` from the environment and a
 `sync` and `reconcile` ask GitHub through `gh`, once per `--forge` repository
 however many tasks they are asking about, and both work to the **adoption
 boundary**: the time before which the work was tracked by hand. That is the
-whole of what it means. `migrate` writes it as the log's first event, so
-neither verb has to be told it again; with no boundary either in the log or in
-`--since`, both refuse rather than read every merge the repository has ever had
-for trailers that cannot name a task the board holds.
+whole of what it means. A log whose first event pins one -- the one-shot
+importer wrote it, and that verb is gone -- needs no telling again; otherwise
+`--since` says it, and with no boundary in either place both verbs refuse
+rather than read every merge the repository has ever had for trailers that
+cannot name a task the board holds.
 
 `sync` fails closed. A pull request whose body was edited **after** it merged
 mints no shipment — what the body claims now is not evidence of what it
