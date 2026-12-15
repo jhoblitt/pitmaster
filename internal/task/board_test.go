@@ -1,0 +1,221 @@
+package task_test
+
+import (
+	"fmt"
+	"time"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+
+	"github.com/jhoblitt/pitmaster/internal/task"
+)
+
+var _ = Describe("the board", func() {
+	Describe("Validate", func() {
+		It("refuses a second task with one id, compared case-insensitively", func() {
+			b := task.Fold([]task.Event{added("T-9", "the first")})
+			err := b.Validate([]task.Event{added("t-9", "the second")})
+			Expect(err).To(MatchError(ContainSubstring("already holds T-9")))
+			Expect(err).To(MatchError(ContainSubstring("an update is depend, criteria or tag")))
+		})
+
+		It("refuses a dependency on a task the board does not hold", func() {
+			b := task.Fold([]task.Event{added("BC-9", "the real one")})
+			Expect(b.Validate([]task.Event{
+				task.DependEvent("BC-9", []string{"BC-99"}, "specs", ""),
+			})).To(MatchError(ContainSubstring("BC-99, which no definition declares")))
+		})
+
+		It("refuses an edge that closes a cycle, naming the loop", func() {
+			b := task.Fold([]task.Event{
+				added("BC-26", "one"), added("BC-27", "the other"),
+				task.DependEvent("BC-26", []string{"BC-27"}, "specs", ""),
+			})
+			Expect(b.Validate([]task.Event{
+				task.DependEvent("BC-27", []string{"BC-26"}, "specs", ""),
+			})).To(MatchError(ContainSubstring("BC-27 -> BC-26 -> BC-27")))
+		})
+
+		It("refuses removing a dependency the task does not hold", func() {
+			b := task.Fold([]task.Event{added("T-9", "a task"), added("V33", "another")})
+			Expect(b.Validate([]task.Event{
+				task.UndependEvent("T-9", []string{"V33"}, "specs", ""),
+			})).To(MatchError(ContainSubstring("does not depend on V33")))
+		})
+
+		It("refuses removing a tag the task does not carry", func() {
+			b := task.Fold([]task.Event{added("T-9", "a task")})
+			Expect(b.Validate([]task.Event{
+				task.UntagEvent("T-9", []string{"unit"}, "specs", ""),
+			})).To(MatchError(ContainSubstring(`carries no tag "unit"`)))
+		})
+
+		It("refuses any change to a task the board does not hold", func() {
+			b := task.Fold(nil)
+			for _, e := range []task.Event{
+				task.DependEvent("T-9", []string{"V33"}, "specs", ""),
+				task.CriteriaEvent("T-9", []task.Criterion{{Name: "c", Text: "t"}}, "specs", ""),
+				task.TagEvent("T-9", map[string]string{"unit": "T"}, "specs", ""),
+			} {
+				Expect(b.Validate([]task.Event{e})).To(MatchError(ContainSubstring("holds no task T-9")), string(e.Kind))
+			}
+		})
+
+		It("refuses changing the criteria an acceptance was pinned to", func() {
+			b := task.Fold([]task.Event{
+				withCriteria("T-9", "gc-column"), act("T-9", task.Started), act("T-9", task.Closed),
+			})
+			Expect(b.Validate([]task.Event{
+				task.CriteriaEvent("T-9", []task.Criterion{{Name: "other", Text: "t"}}, "specs", ""),
+			})).To(MatchError(ContainSubstring("withdraw the judgment")))
+		})
+
+		It("judges a batch in order, so a list may depend on itself", func() {
+			b := task.Fold(nil)
+			Expect(b.Validate([]task.Event{
+				added("S1", "the first"),
+				task.AddEvent(task.Def{ID: "S2", Title: "the second", Dependencies: []string{"S1"}}, "specs", ""),
+			})).To(Succeed())
+
+			// And the other way round, where the prerequisite comes after.
+			Expect(b.Validate([]task.Event{
+				task.AddEvent(task.Def{ID: "S2", Title: "the second", Dependencies: []string{"S1"}}, "specs", ""),
+				added("S1", "the first"),
+			})).To(MatchError(ContainSubstring("S1, which no definition declares")))
+		})
+
+		It("refuses evidence naming a criterion the task does not declare", func() {
+			b := task.Fold([]task.Event{withCriteria("T-9", "gc-column")})
+			Expect(b.Validate([]task.Event{{
+				Task: "T-9", Kind: task.Recorded, Actor: "specs",
+				Results: []task.Result{{Criterion: "scripts", Data: map[string]any{"exit": 0}}},
+			}})).To(MatchError(ContainSubstring("does not declare")))
+		})
+
+		It("says nothing about where a task stands, which is the gates' question", func() {
+			b := task.Fold([]task.Event{added("T-9", "no criteria at all")})
+			Expect(b.Validate([]task.Event{act("T-9", task.Started)})).To(Succeed())
+			Expect(task.StartRefusals(b, "T-9")).NotTo(BeEmpty())
+		})
+	})
+
+	Describe("Unresolved", func() {
+		It("holds a task behind a dependency that is not done, and releases it when it is", func() {
+			open := task.Fold([]task.Event{
+				withCriteria("V33", "c"), withCriteria("T-9", "c"),
+				task.DependEvent("T-9", []string{"V33"}, "specs", ""),
+				act("V33", task.Started), act("V33", task.Shipped),
+			})
+			Expect(open.Unresolved("T-9")).To(Equal([]string{"V33"}),
+				"merged is not accepted, and only accepted releases a dependency")
+			Expect(open.Status("T-9")).To(Equal(task.StatusBlocked))
+
+			accepted := task.Fold([]task.Event{
+				withCriteria("V33", "c"), withCriteria("T-9", "c"),
+				task.DependEvent("T-9", []string{"V33"}, "specs", ""),
+				act("V33", task.Started), act("V33", task.Closed),
+			})
+			Expect(accepted.Unresolved("T-9")).To(BeEmpty())
+			Expect(accepted.Status("T-9")).To(Equal(task.StatusReady))
+		})
+
+		It("holds a task behind a dependency nothing declares, whatever the log says of that id", func() {
+			b := task.Fold([]task.Event{
+				task.AddEvent(task.Def{
+					ID: "T-9", Title: "a dangling edge", Dependencies: []string{"BC-99"},
+					Criteria: []task.Criterion{{Name: "c", Text: "t"}},
+				}, "specs", ""),
+				// An event about BC-99 that no definition ever added.
+				act("BC-99", task.Closed),
+			})
+			Expect(b.Declares("BC-99")).To(BeFalse())
+			Expect(b.Unresolved("T-9")).To(Equal([]string{"BC-99"}))
+			Expect(b.Status("T-9")).To(Equal(task.StatusBlocked), "the fail-safe direction holds the task")
+		})
+	})
+
+	Describe("a log that declares a cycle", func() {
+		// Every write refuses a cycle, and a write-time check protects no
+		// reader: the log is a branch, so a hand-made commit carrying one
+		// reaches the fold anyway, and a foreign commit's events are rendered
+		// rather than dropped. The fold has to survive it.
+		cyclic := func() task.Board {
+			return task.Fold([]task.Event{
+				withCriteria("BC-26", "c"),
+				withCriteria("BC-27", "c"),
+				task.DependEvent("BC-26", []string{"BC-27"}, "a hand", ""),
+				task.DependEvent("BC-27", []string{"BC-26"}, "a hand", ""),
+			})
+		}
+
+		It("folds without running the stack out, and holds every task in the loop", func() {
+			b := cyclic()
+			Expect(b.Status("BC-26")).To(Equal(task.StatusBlocked))
+			Expect(b.Status("BC-27")).To(Equal(task.StatusBlocked))
+			Expect(b.Unresolved("BC-26")).To(Equal([]string{"BC-27"}))
+			Expect(b.Unresolved("BC-27")).To(Equal([]string{"BC-26"}))
+		})
+
+		It("reports the loop, rather than leaving a board blocked with nothing saying why", func() {
+			b := cyclic()
+			Expect(b.Cycles()).To(Equal([]string{"BC-26", "BC-27"}))
+			Expect(b.Loop("BC-26")).To(Equal([]string{"BC-26", "BC-27", "BC-26"}))
+		})
+
+		It("refuses to start either of them, the refusal naming what it waits on", func() {
+			Expect(refusalNames(task.StartRefusals(cyclic(), "BC-26"))).
+				To(Equal([]string{"start:blocked:BC-27"}))
+		})
+
+		It("folds a deep chain in reasonable time, deciding each status once", func() {
+			const depth = 2000
+			events := make([]task.Event, 0, 2*depth)
+			for i := range depth {
+				events = append(events, withCriteria(fmt.Sprintf("S%d", i), "c"))
+				if i > 0 {
+					events = append(events, task.DependEvent(
+						fmt.Sprintf("S%d", i), []string{fmt.Sprintf("S%d", i-1)}, "specs", ""))
+				}
+			}
+			start := time.Now()
+			b := task.Fold(events)
+			Expect(time.Since(start)).To(BeNumerically("<", 10*time.Second))
+			Expect(b.Status(fmt.Sprintf("S%d", depth-1))).To(Equal(task.StatusBlocked),
+				"S0 carries criteria and nothing holds it, but nothing has accepted it either")
+			Expect(b.Status("S0")).To(Equal(task.StatusReady))
+		})
+	})
+
+	Describe("Dependents", func() {
+		It("names every task that waits on one, once each and in order", func() {
+			b := task.Fold([]task.Event{
+				added("V33", "the prerequisite"), added("T-9", "one"), added("T-10", "another"),
+				task.DependEvent("T-9", []string{"V33"}, "specs", ""),
+				task.DependEvent("T-10", []string{"V33"}, "specs", ""),
+			})
+			Expect(b.Dependents("V33")).To(Equal([]string{"T-10", "T-9"}))
+			Expect(b.Dependents("T-9")).To(BeEmpty())
+		})
+	})
+
+	Describe("what it hands back", func() {
+		It("lends no slice or map a caller could write through", func() {
+			b := task.Fold([]task.Event{
+				task.AddEvent(task.Def{
+					ID: "T-9", Title: "t", Tags: map[string]string{"unit": "T"},
+					Criteria: []task.Criterion{{Name: "c", Text: "t"}},
+				}, "specs", ""),
+				added("V33", "the prerequisite"),
+				task.DependEvent("T-9", []string{"V33"}, "specs", ""),
+			})
+
+			def, _ := b.Def("T-9")
+			def.Tags["unit"] = "edited"
+			def.Dependencies[0] = "edited"
+
+			again, _ := b.Def("T-9")
+			Expect(again.Tags).To(Equal(map[string]string{"unit": "T"}))
+			Expect(again.Dependencies).To(Equal([]string{"V33"}))
+		})
+	})
+})

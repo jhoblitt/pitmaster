@@ -1,432 +1,465 @@
 package task
 
 import (
-	"bytes"
-	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"fmt"
-	"path"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
-
-	"go.yaml.in/yaml/v3"
+	"unicode"
 )
 
-// Release is when a blocker's prerequisite counts as released.
-type Release string
-
-// The release conditions. A dependency that waits for acceptance and one
-// that waits only for a merge are different edges, and conflating them blocks
-// a task's own follow-ups behind its acceptance.
-const (
-	// ReleaseMerged opens once the prerequisite's work has merged, before
-	// anyone has accepted it.
-	ReleaseMerged Release = "merged"
-
-	// ReleaseDone opens only once the prerequisite is accepted. It is the
-	// default: a declaration that says nothing about release says done.
-	ReleaseDone Release = "done"
-)
-
-// GateOp is the operation a blocker holds.
-type GateOp string
-
-// The gated operations. One blocker primitive expresses both, so "this must
-// land before I start" and "someone must accept this before I finish" are the
-// same kind of edge with a different operation.
-const (
-	// OpClaim refuses a start while the blocker is unresolved.
-	OpClaim GateOp = "claim"
-
-	// OpClose refuses an acceptance while the blocker is unresolved.
-	OpClose GateOp = "close"
-)
-
-// Blocker is one edge: the task it waits on, the operation it holds, and when
-// the prerequisite counts as released.
-type Blocker struct {
-	Task string
-	On   GateOp
-	Rel  Release
-}
-
-// Criterion is one acceptance obligation. Command is the check that settles
-// it where a command can; a criterion with no command is settled by a stated
-// attestation instead.
-type Criterion struct {
-	Text    string   `yaml:"text"`
-	Command []string `yaml:"command"`
-}
-
-// Def is one task as the tracked repository defines it.
+// Def is one task as the log defines it: the whole of what the task IS.
 //
-// Unit comes from the definition, never from the id's prefix: a repository is
-// free to define a WP- task inside its T unit, and the first consumer does.
-// Heading is where the definition was found, so a later reconciliation can
-// report a definition claiming a heading that no longer exists.
+// Every field here is folded from events and written only by pitmaster's own
+// verbs. Status is not among them -- it is the fold of the log and never a
+// stored field (fold.go, Status).
+//
+// The YAML keys are the ones `add -f` reads and `show` writes, and they are
+// the same in both directions.
 type Def struct {
-	ID       string
-	Title    string
-	Unit     string
-	Heading  string
-	Criteria []Criterion
-	Blockers []Blocker
-}
+	// ID is unique and compared case-insensitively: `show t-9` finds `T-9`,
+	// and a board may not hold both. The spelling here is the one the board
+	// was given, and the one everything echoes back.
+	ID string `json:"id" yaml:"id"`
 
-// FindingKind says what a Finding reports. Reporting is a later task's; this
-// is the minimum a load needs to say what it could not decide.
-type FindingKind string
+	// Title is free text, capitals and all.
+	Title string `json:"title,omitzero" yaml:"title,omitempty"`
 
-// The kinds of finding a load produces.
-//
-// Flagged and Unparsed both mean the same thing to a gate: the definition's
-// blocker list is INCOMPLETE, so the task must never read as startable. The
-// load cannot record that on Def, whose shape is fixed, so a caller that
-// derives startability reads these findings alongside the definitions.
-const (
-	// FindingFlagged reports a declaration that was read but not settled, so
-	// its blockers were deliberately not taken. A rationale tail naming an id
-	// the head does not is the measured case: 35 of the first consumer's 263
-	// lines do it, and parsing the head alone would drop a real edge with
-	// nothing left to reveal it.
-	FindingFlagged FindingKind = "flagged"
+	// Tags are `key: value` pairs with Kubernetes label semantics, any number
+	// of them. A unit is one of these -- `unit: T` -- and not a field: in the
+	// first consumer the unit was read from the name of the plan file somebody
+	// filed the heading in, so which unit a task belonged to depended on where
+	// it had been filed.
+	Tags map[string]string `json:"tags,omitzero" yaml:"tags,omitempty"`
 
-	// FindingUnparsed reports a declaration, or a criteria file, that could
-	// not be read at all.
-	FindingUnparsed FindingKind = "unparsed"
-
-	// FindingUnknown reports a reference to a task id no definition declares:
-	// a prerequisite, a range endpoint, or a criteria file. It is an ERROR,
-	// not a worklist entry -- a dependency must name a task that is defined,
-	// and anything else is an error (owner, 2026-12-14) -- so a load that
-	// produces one makes a reconciliation red and the gates refuse the task by
-	// name (reconcile.go, severityOf; gate.go, RefusalUndeclared).
+	// Dependencies are task ids, each of which must be done before this task
+	// may start. A dependency is one task id and nothing else: an earlier
+	// design carried a gate dimension and a release condition, and measured
+	// across the first consumer's 446 dependencies, 425 used the default pair,
+	// 21 used one variant and none used the other at all.
 	//
-	// The edge is kept and not dropped. A blocker whose task nothing declares
-	// is unresolved, which holds the task; dropping it would release one whose
-	// prerequisite nobody can find.
-	FindingUnknown FindingKind = "unknown"
+	// They are held in the order the fold added them, once each, in the
+	// spelling they were written with.
+	Dependencies []string `json:"dependencies,omitzero" yaml:"dependencies,omitempty"`
 
-	// FindingDuplicate reports two definitions claiming one id. Without it the
-	// later definition would overwrite the earlier in the map and neither
-	// would say so.
-	FindingDuplicate FindingKind = "duplicate"
-)
-
-// Finding is one thing a load could not decide for itself, or one thing a
-// reconciliation found the records and the world disagreeing about.
-type Finding struct {
-	Kind FindingKind
-
-	// Task is the definition the finding is about, where there is one.
-	Task string
-
-	// Loc is where to look: a path from the repository root, and a line
-	// number where the finding has one. It is the pull request where the
-	// finding is about one, and empty where the finding lies between records
-	// rather than on any line (graph.go, cycleFinding).
-	Loc string
-
-	Msg string
-
-	// Severity is how much the finding matters, where its producer said. The
-	// zero value means it did not: read it through Level, which answers from
-	// the kind, and see reconcile.go, Severity, for what the levels mean and
-	// which of them makes a reconciliation exit non-zero.
-	Severity Severity
+	// Criteria are the acceptance criteria: what finishing the task means.
+	// Ordered, and each is named.
+	Criteria []Criterion `json:"criteria,omitzero" yaml:"criteria,omitempty"`
 }
 
-// String renders a finding as one line, for a report and for the golden file.
-func (f Finding) String() string {
-	return fmt.Sprintf("%s %s %s: %s", f.Kind, f.Task, f.Loc, f.Msg)
-}
-
-// at renders a location for Finding.Loc.
-func at(p string, line int) string {
-	if line <= 0 {
-		return p
-	}
-	return fmt.Sprintf("%s:%d", p, line)
-}
-
-// Source is one definition file, read from a ref.
-type Source struct {
-	// Path is the file's path from the repository root.
-	Path string
-
-	Data []byte
-}
-
-// Declared is one definition as a grammar read it, with its dependency
-// declaration still as written.
-type Declared struct {
-	// Def is the definition. Its Blockers are empty: they come from Dep, and
-	// only once every definition is known.
-	Def Def
-
-	// Dep is the dependency declaration as written, continuation lines
-	// already joined.
-	Dep string
-
-	// HasDep is false when the definition carries no declaration at all,
-	// which is not the same as a declaration naming nothing: one says the
-	// prerequisites are none, the other that nobody wrote them down.
-	HasDep bool
-
-	// Path, DepLine and HeadingLine locate the definition, so a finding can
-	// name the line somebody has to read.
-	Path        string
-	DepLine     int
-	HeadingLine int
-}
-
-// Grammar reads one repository's dialect of task definitions.
+// Criterion is one acceptance obligation.
 //
-// pitmaster knows no repository's conventions. Where definitions live and how
-// a dependency declaration reads are the tracked repository's own answers,
-// named in its config, and markdownBoldField is the first dialect rather than
-// this tool's built-in behavior. LoadDefs names no dialect: a second one is
-// a constructor registered in NewGrammar and a file beside markdown.go.
-//
-// Reading is two steps because a declaration cannot become blockers until
-// every definition is known: a range expands over the ids that exist, and a
-// prerequisite no definition declares is a finding rather than a blocker
-// invented out of a typo.
-type Grammar interface {
-	// Read reads one source into the definitions it declares, each paired
-	// with its dependency declaration. A heading the dialect does not
-	// recognize as a definition is not a finding: plan files are full of
-	// prose headings.
-	Read(src Source) ([]Declared, []Finding)
+// The name is what a result answers. A result that referred to a criterion by
+// position would mean that inserting one silently renumbered every reference
+// already recorded, and the records this tool replaces failed in exactly that
+// shape: a reference whose meaning moved under it.
+type Criterion struct {
+	Name string `json:"name" yaml:"name"`
 
-	// Blockers reads one declaration against every definition the set holds.
-	// It returns no blockers for a declaration it flags: a task whose
-	// prerequisites are not understood must not read as startable.
-	Blockers(dec Declared, defs map[string]Def) ([]Blocker, []Finding)
+	Text string `json:"text" yaml:"text"`
+
+	// Command is the check that settles the criterion where a command can. The
+	// tool never runs it: a multi-minute build would queue behind whatever lock
+	// the host uses and would run against a tree some other change may have
+	// broken, so a close records a run that already happened. It is carried so
+	// that the obligation says what would answer it.
+	Command string `json:"command,omitzero" yaml:"command,omitempty"`
 }
 
-// LoadDefs reads every definition cfg names out of ref.
-//
-// The findings are the load's worklist, not errors: a prerequisite naming an
-// unknown id, a declaration a human must settle, a criteria file that will
-// not parse. Only a failure to read the tree at all is an error. A caller
-// that reports status must read the findings too -- see FindingKind -- and
-// one that checks for vacuity must compare the counts itself, since a tree
-// holding no definitions is not this function's error to raise.
-func LoadDefs(repo, ref string, cfg Config) (map[string]Def, []Finding, error) {
-	g, err := NewGrammar(cfg.Grammar)
-	if err != nil {
-		return nil, nil, err
-	}
-	return loadDefs(repo, ref, cfg, g)
-}
-
-// loadDefs is LoadDefs against a grammar already built. Everything here is
-// dialect-independent: finding the sources, ordering them, refusing a repeated
-// id, attaching criteria. The dialect is reached only through the interface.
-func loadDefs(repo, ref string, cfg Config, g Grammar) (map[string]Def, []Finding, error) {
-	paths, err := treePaths(repo, ref)
-	if err != nil {
-		return nil, nil, fmt.Errorf("listing %s: %w", ref, err)
-	}
-	slices.Sort(paths)
-
-	var findings []Finding
-	declared := make([]Declared, 0, len(paths))
-	for _, p := range paths {
-		if !matchesAny(cfg.PlanGlobs, p) {
-			continue
-		}
-		// catBlob, not readBlob: the path came out of the listing above, so
-		// its existence does not need another git process to confirm.
-		data, readErr := catBlob(repo, ref, p)
-		if readErr != nil {
-			return nil, nil, fmt.Errorf("reading definitions: %w", readErr)
-		}
-		decs, found := g.Read(Source{Path: p, Data: data})
-		declared = append(declared, decs...)
-		findings = append(findings, found...)
-	}
-
-	defs := make(map[string]Def, len(declared))
-	where := make(map[string]string, len(declared))
-	kept := make([]Declared, 0, len(declared))
-	for i := range declared {
-		id := declared[i].Def.ID
-		loc := at(declared[i].Path, declared[i].HeadingLine)
-		if first, dup := where[id]; dup {
-			findings = append(findings, Finding{
-				Kind: FindingDuplicate,
-				Task: id,
-				Loc:  loc,
-				Msg:  "a second definition claims this id; the one at " + first + " is the one loaded",
-			})
-			continue
-		}
-		defs[id] = declared[i].Def
-		where[id] = loc
-		kept = append(kept, declared[i])
-	}
-
-	critFindings, err := loadCriteria(repo, ref, cfg, paths, defs)
-	if err != nil {
-		return nil, nil, err
-	}
-	findings = append(findings, critFindings...)
-
-	// Blockers come last: every definition is in the map by now, which is what
-	// a range expansion and an unknown-id check both read.
-	for i := range kept {
-		blockers, found := g.Blockers(kept[i], defs)
-		findings = append(findings, found...)
-		id := kept[i].Def.ID
-		def := defs[id]
-		def.Blockers = blockers
-		defs[id] = def
-	}
-	return defs, findings, nil
-}
-
-// matchesAny reports whether p matches one of the globs. The patterns are
-// path.Match's, so a `*` stops at a slash and there is no `**`: a config
-// naming a directory of plans lists it, and a load that silently walked below
-// it would parse files nobody meant it to.
-func matchesAny(globs []string, p string) bool {
-	for _, glob := range globs {
-		if ok, err := path.Match(glob, p); err == nil && ok {
-			return true
-		}
-	}
-	return false
-}
-
-// criteriaExt is the extension of a criteria file, whose base name is the
-// task's id.
-const criteriaExt = ".yml"
-
-// loadCriteria attaches each definition's criteria. A task with no criteria
-// file loads fine and has none; a criteria file naming no definition is a
-// finding, because criteria nothing reads are criteria a close will never
-// check.
-func loadCriteria(repo, ref string, cfg Config, paths []string, defs map[string]Def) ([]Finding, error) {
-	if cfg.CriteriaDir == "" {
-		return nil, nil
-	}
-	var findings []Finding
-	for _, p := range paths {
-		dir, file := path.Split(p)
-		if strings.TrimSuffix(dir, "/") != strings.TrimSuffix(cfg.CriteriaDir, "/") {
-			continue
-		}
-		id, ok := strings.CutSuffix(file, criteriaExt)
-		if !ok {
-			continue
-		}
-		def, defined := defs[id]
-		if !defined {
-			findings = append(findings, Finding{
-				Kind: FindingUnknown,
-				Task: id,
-				Loc:  p,
-				Msg:  "a criteria file names a task no definition declares",
-			})
-			continue
-		}
-		data, err := catBlob(repo, ref, p)
-		if err != nil {
-			return nil, fmt.Errorf("reading criteria: %w", err)
-		}
-		criteria, err := parseCriteria(data)
-		if err != nil {
-			findings = append(findings, Finding{
-				Kind: FindingUnparsed,
-				Task: id,
-				Loc:  p,
-				Msg:  fmt.Sprintf("the criteria file does not parse: %v", err),
-			})
-			continue
-		}
-		def.Criteria = criteria
-		defs[id] = def
-	}
-	return findings, nil
-}
-
-// parseCriteria reads a criteria file: a YAML sequence of criteria, in the
-// order a result's position refers to. An unknown key is refused rather than
-// dropped, so a misspelled field cannot quietly become a criterion with no
-// command.
-func parseCriteria(data []byte) ([]Criterion, error) {
-	dec := yaml.NewDecoder(bytes.NewReader(data))
-	dec.KnownFields(true)
-	var criteria []Criterion
-	if err := dec.Decode(&criteria); err != nil {
-		return nil, err
-	}
-	for i, c := range criteria {
-		if strings.TrimSpace(c.Text) == "" {
-			return nil, fmt.Errorf("criterion %d has no text", i)
-		}
-	}
-	return criteria, nil
-}
-
-// defDomain separates this hash from the event id's: see Event.ID.
-const defDomain = "pitmaster.def"
-
-// Hash fingerprints the part of a definition a gate reads: the task's id, its
-// acceptance criteria and its blockers.
-//
-// No event pins it. Both judgments -- the claim and the close -- pin the
-// criteria alone, because a hash that moves when a dependency line is
-// rewritten says nothing about what the task had to satisfy, and comparing the
-// two judgments through this one would report a difference on every plan edit
-// (owner, 2026-12-11; gate.go, CriteriaPin). What this hash answers is whether
-// two readings of the tracked repository read the same definition.
-//
-// The title, the unit and the heading are deliberately out, so that rewrapping
-// a plan paragraph is not a change to the definition a gate read. The id is
-// in, so that two tasks with identical criteria and blockers cannot share a
-// hash and let a mix-up between them pass unseen.
-//
-// Whitespace inside a criterion's text is normalized away for the same
-// reason: reflowing a line is not a change to what the task must satisfy.
-// A command's arguments are hashed exactly, since whitespace in an argument
-// is part of the argument.
-//
-// Blockers are sorted first, so declaring the same prerequisites in another
-// order is not a change either.
-func (d Def) Hash() string {
-	buf := make([]byte, 0, 256)
-	buf = appendFramed(buf, defDomain)
-	buf = appendFramed(buf, d.ID)
-
-	buf = appendFramed(buf, strconv.Itoa(len(d.Criteria)))
+// Criterion reports the obligation of that name, and whether the task declares
+// one. The comparison is exact: a criterion's name is written by the same hand
+// that writes the result answering it, and a case-insensitive match here would
+// make two criteria that differ only in case one obligation with two answers.
+func (d Def) Criterion(name string) (Criterion, bool) {
 	for _, c := range d.Criteria {
-		buf = appendFramed(buf, strings.Join(strings.Fields(c.Text), " "))
-		buf = appendFramed(buf, strconv.Itoa(len(c.Command)))
-		for _, arg := range c.Command {
-			buf = appendFramed(buf, arg)
+		if c.Name == name {
+			return c, true
 		}
 	}
+	return Criterion{}, false
+}
 
-	blockers := slices.Clone(d.Blockers)
-	slices.SortFunc(blockers, func(a, b Blocker) int {
-		return cmp.Or(
-			cmp.Compare(a.Task, b.Task),
-			cmp.Compare(a.On, b.On),
-			cmp.Compare(a.Rel, b.Rel),
-		)
-	})
-	buf = appendFramed(buf, strconv.Itoa(len(blockers)))
-	for _, b := range blockers {
-		buf = appendFramed(buf, b.Task)
-		buf = appendFramed(buf, string(b.On))
-		buf = appendFramed(buf, string(b.Rel))
+// DependsOn reports whether the task holds a dependency on id. Ids compare
+// case-insensitively, so a dependency written `v33` is the one on `V33`.
+func (d Def) DependsOn(id string) bool {
+	return slices.ContainsFunc(d.Dependencies, func(on string) bool { return SameID(on, id) })
+}
+
+// clone copies a definition deeply, so that a Def handed to a caller shares no
+// slice or map with the fold's accumulator. A caller that sorted the
+// dependencies of a Def it was lent would reorder the board's own record of
+// them.
+func (d Def) clone() Def {
+	out := d
+	out.Tags = maps.Clone(d.Tags)
+	out.Dependencies = slices.Clone(d.Dependencies)
+	out.Criteria = slices.Clone(d.Criteria)
+	return out
+}
+
+// NormalizeID is the key one task id is compared under: the id folded to lower
+// case.
+//
+// It is case-insensitivity and nothing else -- no trimming, no punctuation
+// rules -- because a comparison that normalized more than case would make two
+// ids somebody meant as two into one, and ValidID is what refuses the
+// spellings that would need normalizing.
+func NormalizeID(id string) string { return strings.ToLower(id) }
+
+// SameID reports whether two spellings name one task.
+func SameID(a, b string) bool { return NormalizeID(a) == NormalizeID(b) }
+
+// refusalSep separates the parts of a refusal's name, and is therefore a
+// character neither an id nor a criterion's name may hold: a force quotes a
+// refusal by name and the gate compares the quote for equality, so an id
+// carrying the separator would give one refusal two readings (gate.go,
+// Refusal.Name).
+const refusalSep = ":"
+
+// ValidID refuses an id nothing downstream could handle.
+//
+// The rules are thin on purpose. Ids come from whoever is planning the work --
+// `V32`, `BC-28d`, `WP-10` -- and pitmaster has no business spelling them; what
+// it does have business refusing is an id that would break something it has
+// promised. An id with a space in it cannot be typed as one argument, one with
+// the refusal separator in it makes a refusal name ambiguous, and one that is
+// not printable would forge a line of the board.
+func ValidID(id string) error {
+	switch {
+	case id == "":
+		return errors.New("a task id is required, and this one is empty")
+	case strings.TrimSpace(id) != id:
+		return fmt.Errorf("the task id %q is padded with whitespace, and an id is compared as written", id)
+	case strings.Contains(id, refusalSep):
+		return fmt.Errorf("the task id %q holds %q, which separates the parts of a refusal's name, so an override quoting one could not be read back",
+			id, refusalSep)
 	}
+	for _, r := range id {
+		if unicode.IsSpace(r) {
+			return fmt.Errorf("the task id %q holds %q, which a shell splits rather than passing as one argument", id, r)
+		}
+	}
+	return printable("task id", id)
+}
 
+// ValidActor refuses an actor nothing downstream could handle.
+//
+// An actor is provenance and free text -- a login, a session label, "pitmaster
+// sync" -- so a space is fine and the rules are only what something
+// downstream has promised. It may not carry the refusal separator, because a
+// claim is refused as `start:claimed:<actor>` and a force quotes that name
+// back; and it may not carry a character a terminal acts on, because an actor
+// is printed in a refusal, on the board and in a finding.
+func ValidActor(actor string) error {
+	if strings.TrimSpace(actor) != actor {
+		return fmt.Errorf("the actor %q is padded with whitespace, and an actor is recorded as written", actor)
+	}
+	if strings.Contains(actor, refusalSep) {
+		return fmt.Errorf("the actor %q holds %q, which separates the parts of a refusal's name, so an override quoting one could not be read back",
+			actor, refusalSep)
+	}
+	return printable("actor", actor)
+}
+
+// printable refuses a value holding a character a terminal acts on rather than
+// prints. It is the one rule every constrained field shares, and what makes
+// "printable by construction" a fact the decoder guarantees rather than a hope
+// a print site expresses (status.go, THE RULE).
+func printable(subject, value string) error {
+	for _, r := range value {
+		if !unicode.IsPrint(r) {
+			return fmt.Errorf("the %s %q holds %q, which a terminal acts on rather than printing", subject, value, r)
+		}
+	}
+	return nil
+}
+
+// tagPartMax is the longest a tag's key name, its value, or one label of its
+// prefix may be. It is Kubernetes' limit, which this borrows whole.
+const tagPartMax = 63
+
+// tagPrefixMax is the longest a tag key's optional DNS-subdomain prefix may be,
+// again Kubernetes'.
+const tagPrefixMax = 253
+
+// ValidTag refuses a tag that does not read as `key: value` under Kubernetes
+// label semantics.
+//
+// Those semantics are borrowed rather than invented for one reason: the people
+// who will type these already know them, and a board that groups by `unit: T`
+// is a label selector with a different name. The key may carry an optional
+// DNS-subdomain prefix and a slash, its name and the value are at most 63
+// characters of alphanumerics, dashes, underscores and dots, beginning and
+// ending alphanumeric, and the value may also be empty.
+func ValidTag(key, value string) error {
+	name := key
+	if prefix, rest, cut := strings.Cut(key, "/"); cut {
+		if err := validTagPrefix(key, prefix); err != nil {
+			return err
+		}
+		name = rest
+	}
+	if name == "" {
+		return fmt.Errorf("the tag key %q names nothing: a key is a name, optionally behind a prefix and a slash", key)
+	}
+	if err := validTagPart("tag key", key, name); err != nil {
+		return err
+	}
+	if value == "" {
+		// An empty value is a tag that marks rather than measures, and
+		// Kubernetes allows one. The key is what identifies a tag, so a
+		// removal carries the key and an empty value too (event.go, Tag).
+		return nil
+	}
+	return validTagPart("tag value", value, value)
+}
+
+// validTagPrefix checks the DNS-subdomain prefix of a tag key.
+func validTagPrefix(key, prefix string) error {
+	if prefix == "" {
+		return fmt.Errorf("the tag key %q begins with a slash, so its prefix is empty", key)
+	}
+	if len(prefix) > tagPrefixMax {
+		return fmt.Errorf("the prefix of the tag key %q is %d characters, and %d is the most", key, len(prefix), tagPrefixMax)
+	}
+	for label := range strings.SplitSeq(prefix, ".") {
+		if label == "" {
+			return fmt.Errorf("the prefix of the tag key %q holds an empty label", key)
+		}
+		if err := validTagPart("tag key prefix", key, label); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validTagPart checks one name: a tag key's name, a tag value, or one label of
+// a key's prefix. subject names what is being checked and whole is the string
+// a message quotes, so that a reader is shown the tag they typed rather than
+// the fragment this is looking at.
+func validTagPart(subject, whole, part string) error {
+	if len(part) > tagPartMax {
+		return fmt.Errorf("the %s %q is %d characters, and %d is the most", subject, whole, len(part), tagPartMax)
+	}
+	for i, r := range part {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		case (r == '-' || r == '_' || r == '.') && i > 0 && i < len(part)-1:
+		default:
+			return fmt.Errorf("the %s %q holds %q, and a name is alphanumerics, dashes, underscores and dots, beginning and ending alphanumeric",
+				subject, whole, r)
+		}
+	}
+	return nil
+}
+
+// ValidateDef refuses a definition pitmaster could not hold, naming the field
+// at fault.
+//
+// It is every rule about one definition in isolation. What it cannot see is
+// the board: whether the id is already taken, whether a dependency names a
+// task that exists, whether an edge closes a cycle. Board.Validate asks those,
+// against the board the events would be written to.
+func ValidateDef(d Def) error {
+	if err := ValidID(d.ID); err != nil {
+		return err
+	}
+	if err := validateTags(d.Tags); err != nil {
+		return fmt.Errorf("%s: %w", d.ID, err)
+	}
+	if err := validateDependencies(d.ID, d.Dependencies); err != nil {
+		return err
+	}
+	return validateCriteria(d.ID, d.Criteria)
+}
+
+// validateTags checks a whole set of tags.
+func validateTags(tags map[string]string) error {
+	for _, key := range slices.Sorted(maps.Keys(tags)) {
+		if err := ValidTag(key, tags[key]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validateDependencies checks a list of dependencies as a list: every id
+// readable, none naming the task itself, and none named twice.
+//
+// A self-dependency is refused here rather than reported as a cycle. It is a
+// cycle of one, and a message naming the task twice says less than one saying
+// a task cannot wait for itself.
+func validateDependencies(id string, deps []string) error {
+	seen := make(map[string]struct{}, len(deps))
+	for _, on := range deps {
+		if err := ValidID(on); err != nil {
+			return fmt.Errorf("%s declares a dependency that is not a task id: %w", id, err)
+		}
+		if SameID(on, id) {
+			return fmt.Errorf("%s declares a dependency on itself, and a task cannot wait for itself", id)
+		}
+		key := NormalizeID(on)
+		if _, dup := seen[key]; dup {
+			return fmt.Errorf("%s declares a dependency on %s twice, and a dependency is one edge", id, on)
+		}
+		seen[key] = struct{}{}
+	}
+	return nil
+}
+
+// validateCriteria checks a whole criteria list: every criterion named, every
+// name usable in a refusal, every name once, and every criterion saying
+// something.
+//
+// Names are compared exactly, as Def.Criterion compares them. Two criteria
+// called `Scripts` and `scripts` are two obligations, and a result naming one
+// answers one; folding their case together here would refuse a list nothing
+// downstream is confused by.
+func validateCriteria(id string, criteria []Criterion) error {
+	seen := make(map[string]struct{}, len(criteria))
+	for i, c := range criteria {
+		if c.Name == "" {
+			return fmt.Errorf("criterion %d of %s has no name, and a result answers a criterion by name", i+1, id)
+		}
+		if err := ValidCriterionName(c.Name); err != nil {
+			return fmt.Errorf("%s: %w", id, err)
+		}
+		if strings.TrimSpace(c.Text) == "" {
+			return fmt.Errorf("the criterion %q of %s has no text, so nothing says what it asks for", c.Name, id)
+		}
+		if _, dup := seen[c.Name]; dup {
+			return fmt.Errorf("%s declares two criteria called %q, and a result names one of them", id, c.Name)
+		}
+		seen[c.Name] = struct{}{}
+	}
+	return nil
+}
+
+// ValidCriterionName refuses a name nothing downstream could handle: a name is
+// what a result quotes, what a refusal carries -- `close:uncovered:scripts` --
+// and what a reader types back into a force.
+func ValidCriterionName(name string) error {
+	switch {
+	case name == "":
+		return errors.New("a criterion is named, and this name is empty")
+	case strings.TrimSpace(name) != name:
+		return fmt.Errorf("the criterion name %q is padded with whitespace, and a name is compared as written", name)
+	case strings.Contains(name, refusalSep):
+		return fmt.Errorf("the criterion name %q holds %q, which separates the parts of a refusal's name, so an override quoting one could not be read back",
+			name, refusalSep)
+	}
+	for _, r := range name {
+		if unicode.IsSpace(r) {
+			return fmt.Errorf("the criterion name %q holds %q, which a shell splits rather than passing as one argument", name, r)
+		}
+	}
+	return printable("criterion name", name)
+}
+
+// ValidateResults refuses evidence a task's criteria cannot take.
+//
+// Three rules, and the design states all three. A result names a criterion the
+// task declares, because evidence filed against an obligation that does not
+// exist is evidence nothing reads. It says something: `data` is required and
+// non-empty, since a result that said nothing would record that somebody
+// answered a criterion and nothing whatever about how. And one act answers a
+// criterion once -- two results for one criterion inside one event leave
+// nothing to say which of them answered it, while the same criterion answered
+// again in a LATER event is ordinary and expected: the later answer is the one
+// the gate reads and the earlier one stays in the log.
+//
+// What it does not do is judge an answer. `exit: 0` and `exit: 1` are both
+// acceptable, and the gate is bookkeeping (design, "It does not verify a
+// result").
+func ValidateResults(d Def, results []Result) error {
+	seen := make(map[string]struct{}, len(results))
+	for i, r := range results {
+		switch {
+		case r.Criterion == "":
+			return fmt.Errorf("result %d names no criterion, and a result answers one of %s's criteria by name", i+1, d.ID)
+		case len(r.Data) == 0:
+			return fmt.Errorf("the result for %q of %s carries no data: a result may say anything, and it may not say nothing",
+				r.Criterion, d.ID)
+		}
+		if _, declared := d.Criterion(r.Criterion); !declared {
+			return fmt.Errorf("the result for %q of %s names a criterion the task does not declare; it declares %s",
+				r.Criterion, d.ID, criteriaNames(d.Criteria))
+		}
+		if _, dup := seen[r.Criterion]; dup {
+			return fmt.Errorf("two results in one act answer %q of %s, and nothing would say which of them answered it",
+				r.Criterion, d.ID)
+		}
+		seen[r.Criterion] = struct{}{}
+		if _, err := json.Marshal(r.Data); err != nil {
+			return fmt.Errorf("the data of the result for %q of %s does not encode: %w", r.Criterion, d.ID, err)
+		}
+	}
+	return nil
+}
+
+// criteriaNames lists a task's criteria for a message that says what a
+// mistyped name could have meant.
+func criteriaNames(criteria []Criterion) string {
+	if len(criteria) == 0 {
+		return "none at all"
+	}
+	names := make([]string, 0, len(criteria))
+	for _, c := range criteria {
+		names = append(names, strconv.Quote(c.Name))
+	}
+	return strings.Join(names, ", ")
+}
+
+// criteriaDomain separates this hash from the event id's: see Event.ID.
+const criteriaDomain = "pitmaster.criteria"
+
+// CriteriaPin pins the obligations a judgment was made against: a task's id and
+// its acceptance criteria, and nothing else.
+//
+// It is not a hash of the whole definition. A judgment pinned to that one is
+// unpinned by a rewritten dependency or a new tag, neither of which says
+// anything about what the task had to satisfy, and comparing two judgments
+// through it would report a difference on every edit. The id is in so that two
+// tasks with identical criteria cannot share a pin and let a mix-up between
+// them pass unseen.
+//
+// Whitespace inside a criterion's text is normalized away, because reflowing a
+// line is not a change to the obligation; a name and a command are pinned
+// exactly, a name being what a result quotes and a command being what somebody
+// would run.
+//
+// The schema version is deliberately not hashed, for Event.ID's reason: a pin
+// is quoted by events already written, and a version in the rendering would
+// re-spell every one of them the first time the encoding changed.
+func CriteriaPin(id string, criteria []Criterion) string {
+	buf := make([]byte, 0, 256)
+	buf = appendFramed(buf, criteriaDomain)
+	buf = appendFramed(buf, id)
+	buf = appendFramed(buf, strconv.Itoa(len(criteria)))
+	for _, c := range criteria {
+		buf = appendFramed(buf, c.Name)
+		buf = appendFramed(buf, normalized(c.Text))
+		buf = appendFramed(buf, c.Command)
+	}
 	sum := sha256.Sum256(buf)
 	return hex.EncodeToString(sum[:])
+}
+
+// normalized collapses the whitespace inside a criterion's text, so that
+// reflowing a line is not a change to the obligation it states.
+func normalized(text string) string { return strings.Join(strings.Fields(text), " ") }
+
+// TagsOf renders a tag map as the sorted list an event carries, so that one
+// set of tags has one rendering whatever order a caller built the map in.
+func TagsOf(tags map[string]string) []Tag {
+	out := make([]Tag, 0, len(tags))
+	for _, key := range slices.Sorted(maps.Keys(tags)) {
+		out = append(out, Tag{Key: key, Value: tags[key]})
+	}
+	return out
 }

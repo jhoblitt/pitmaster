@@ -109,7 +109,7 @@ func trailerOf(dir, commit string) string {
 // only thing that says pitmaster did not write it.
 func appendedByHand(dir, ref, message string) (commit string, appended task.Event) {
 	tip := plumb(dir, "", "rev-parse", ref)
-	e := task.Event{Task: "S9", Kind: task.Registered, Actor: "somebody at a terminal", Parent: tip}
+	e := task.Event{Task: "S9", Kind: task.Added, Actor: "somebody at a terminal", Parent: tip}
 	line, err := e.Encode()
 	Expect(err).NotTo(HaveOccurred())
 	return handCommitSaying(dir, ref, message, map[string]string{"events/" + e.ID(): string(line) + "\n"}), e
@@ -190,7 +190,7 @@ var _ = Describe("the event log on a branch", func() {
 	Describe("AppendAt", func() {
 		It("appends events and reads them back in the log's order", func() {
 			l := openLog(repo, ref)
-			want := []task.EventKind{task.Registered, task.Claimed, task.Shipped}
+			want := []task.EventKind{task.Added, task.Started, task.Shipped}
 			tips := make([]string, 0, len(want))
 			for _, kind := range want {
 				tips = append(tips, l.Tip())
@@ -204,14 +204,45 @@ var _ = Describe("the event log on a branch", func() {
 				Expect(e.Kind).To(Equal(want[i]), "event %d", i)
 				Expect(e.Parent).To(Equal(tips[i]), "event %d was appended at %s", i, tips[i])
 			}
-			Expect(task.Fold(events)).To(HaveKeyWithValue("S1", task.State{
+			Expect(task.Fold(events).State("S1")).To(Equal(task.State{
 				Status: task.StatusShipped, Claimant: "specs",
 			}))
 		})
 
+		It("appends a batch as a chain of commits and one compare-and-swap", func() {
+			l := openLog(repo, ref)
+			tip := l.Tip()
+			Expect(l.AppendAt(tip,
+				task.Event{Task: "S1", Kind: task.Added, Actor: "specs", Title: "the first"},
+				task.Event{Task: "S2", Kind: task.Added, Actor: "specs", Title: "the second"},
+				task.Event{Task: "S3", Kind: task.Added, Actor: "specs", Title: "the third"},
+			)).To(Succeed())
+
+			events, err := l.Read()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(events).To(HaveLen(3), "one commit appends one event, so a batch is a chain of them")
+			Expect([]string{events[0].Task, events[1].Task, events[2].Task}).
+				To(Equal([]string{"S1", "S2", "S3"}), "the chain is the batch's order")
+			Expect(events[0].Parent).To(Equal(tip))
+			Expect(events[1].Parent).NotTo(Equal(tip), "each event names the commit it was appended at")
+			Expect(task.Fold(events).IDs()).To(Equal([]string{"S1", "S2", "S3"}))
+		})
+
+		It("writes nothing at all when one event of a batch cannot be appended", func() {
+			l := openLog(repo, ref)
+			tip := l.Tip()
+			err := l.AppendAt(tip,
+				task.Event{Task: "S1", Kind: task.Added, Actor: "specs"},
+				task.Event{Task: "S2", Kind: "frobnicated", Actor: "specs"},
+			)
+			Expect(err).To(MatchError(ContainSubstring("frobnicated")))
+			Expect(plumb(repo, "", "rev-parse", ref)).To(Equal(tip), "the batch moved the branch")
+			Expect(treeFiles(repo, ref)).To(BeEmpty())
+		})
+
 		It("stamps the tip into the event, so one action appended twice is two events", func() {
 			l := openLog(repo, ref)
-			e := task.Event{Task: "S1", Kind: task.Released, Actor: "specs", Reason: "a prerequisite merged"}
+			e := task.Event{Task: "S1", Kind: task.Shipped, Actor: "specs", Reason: "a prerequisite merged"}
 			Expect(l.AppendAt(l.Tip(), e)).To(Succeed())
 			Expect(l.AppendAt(l.Tip(), e)).To(Succeed())
 
@@ -226,11 +257,11 @@ var _ = Describe("the event log on a branch", func() {
 		It("gives the second append from one tip ErrLostRace and writes nothing", func() {
 			l := openLog(repo, ref)
 			decided := l.Tip()
-			Expect(l.AppendAt(decided, task.Event{Task: "S1", Kind: task.Claimed, Actor: "first"})).To(Succeed())
+			Expect(l.AppendAt(decided, task.Event{Task: "S1", Kind: task.Started, Actor: "first"})).To(Succeed())
 			landed := plumb(repo, "", "rev-parse", ref)
 			objects := plumb(repo, "", "count-objects")
 
-			err := l.AppendAt(decided, task.Event{Task: "S1", Kind: task.Claimed, Actor: "second"})
+			err := l.AppendAt(decided, task.Event{Task: "S1", Kind: task.Started, Actor: "second"})
 			Expect(err).To(MatchError(task.ErrLostRace))
 			Expect(plumb(repo, "", "rev-parse", ref)).To(Equal(landed), "the branch moved")
 			Expect(plumb(repo, "", "count-objects")).To(Equal(objects), "an object was written")
@@ -246,7 +277,7 @@ var _ = Describe("the event log on a branch", func() {
 			decided := l.Tip()
 			plumb(repo, "", "update-ref", ref, orphanRoot(repo), decided)
 
-			err := l.AppendAt(decided, task.Event{Task: "S1", Kind: task.Claimed})
+			err := l.AppendAt(decided, task.Event{Task: "S1", Kind: task.Started})
 			Expect(err).To(MatchError(task.ErrRefDiverged))
 		})
 
@@ -259,7 +290,7 @@ var _ = Describe("the event log on a branch", func() {
 
 		It("writes to a branch and reads from any ref, a fetched copy included", func() {
 			l := openLog(repo, ref)
-			Expect(l.AppendAt(l.Tip(), task.Event{Task: "S1", Kind: task.Registered})).To(Succeed())
+			Expect(l.AppendAt(l.Tip(), task.Event{Task: "S1", Kind: task.Added})).To(Succeed())
 			fetched := "refs/remotes/origin/" + task.DefaultBranch
 			plumb(repo, "", "update-ref", fetched, l.Tip())
 
@@ -268,7 +299,7 @@ var _ = Describe("the event log on a branch", func() {
 			events, err := copied.Read()
 			Expect(err).NotTo(HaveOccurred())
 			Expect(events).To(HaveLen(1))
-			Expect(copied.AppendAt(copied.Tip(), task.Event{Task: "S1", Kind: task.Claimed})).
+			Expect(copied.AppendAt(copied.Tip(), task.Event{Task: "S1", Kind: task.Started})).
 				To(MatchError(ContainSubstring("refs/heads/")))
 		})
 	})
@@ -279,7 +310,28 @@ var _ = Describe("the event log on a branch", func() {
 		BeforeEach(func() {
 			l = openLog(repo, ref)
 			for _, id := range []string{"S1", "S2"} {
-				Expect(l.AppendAt(l.Tip(), task.Event{Task: id, Kind: task.Registered, Actor: "specs"})).To(Succeed())
+				Expect(l.AppendAt(l.Tip(), task.Event{Task: id, Kind: task.Added, Actor: "specs"})).To(Succeed())
+			}
+		})
+
+		It("refuses an event a hand wrote whose actor a terminal would act on", func() {
+			// A hand-made commit's events are read rather than dropped, so
+			// this is the boundary that keeps a hostile value from reaching a
+			// print site at all: the decoder applies the same rules a write
+			// does, and an event that fails them is refused by the object it
+			// came from while the rest of the log still folds.
+			hostile := task.Event{
+				Task: "S3", Kind: task.Started, Actor: "an\x1bactor",
+				Parent: plumb(repo, "", "rev-parse", ref),
+			}
+			line, err := hostile.Encode()
+			Expect(err).NotTo(HaveOccurred())
+			handCommit(repo, ref, map[string]string{"events/" + hostile.ID(): string(line) + "\n"})
+
+			events, readErr := l.Read()
+			Expect(readErr).To(MatchError(ContainSubstring("terminal acts on")))
+			for _, e := range events {
+				Expect(e.Actor).NotTo(ContainSubstring("\x1b"), "a hostile event reached the board")
 			}
 		})
 
@@ -391,7 +443,7 @@ var _ = Describe("the event log on a branch", func() {
 		BeforeEach(func() {
 			l = openLog(repo, ref)
 			for _, id := range []string{"S1", "S2"} {
-				Expect(l.AppendAt(l.Tip(), task.Event{Task: id, Kind: task.Registered, Actor: "specs"})).To(Succeed())
+				Expect(l.AppendAt(l.Tip(), task.Event{Task: id, Kind: task.Added, Actor: "specs"})).To(Succeed())
 			}
 		})
 
@@ -438,7 +490,7 @@ var _ = Describe("the event log on a branch", func() {
 			Expect(at.Tip()).To(Equal(hand))
 			objects := plumb(repo, "", "count-objects")
 
-			err = at.AppendAt(at.Tip(), task.Event{Task: "S1", Kind: task.Claimed, Actor: "specs"})
+			err = at.AppendAt(at.Tip(), task.Event{Task: "S1", Kind: task.Started, Actor: "specs"})
 			Expect(err).To(MatchError(task.ErrForeignCommit))
 			Expect(err).To(MatchError(ContainSubstring(hand)))
 			Expect(plumb(repo, "", "rev-parse", ref)).To(Equal(hand), "the branch moved")
@@ -559,7 +611,7 @@ var _ = Describe("the event log on a branch", func() {
 			Expect(err).To(MatchError(ContainSubstring(genesis)))
 			Expect(events).To(BeEmpty())
 
-			first := task.Event{Task: "S1", Kind: task.Registered, Actor: "specs"}
+			first := task.Event{Task: "S1", Kind: task.Added, Actor: "specs"}
 			Expect(at.AppendAt(at.Tip(), first)).To(MatchError(task.ErrForeignCommit))
 			Expect(plumb(byHand, "", "rev-parse", ref)).To(Equal(genesis), "the write landed on an unmarked head")
 			Expect(at.AppendAt(at.Tip(), first)).To(MatchError(task.ErrForeignCommit),
@@ -576,7 +628,7 @@ var _ = Describe("the event log on a branch", func() {
 		BeforeEach(func() {
 			l = openLog(repo, ref)
 			remote = bareRemote(repo)
-			Expect(l.AppendAt(l.Tip(), task.Event{Task: "S1", Kind: task.Registered, Actor: "specs"})).To(Succeed())
+			Expect(l.AppendAt(l.Tip(), task.Event{Task: "S1", Kind: task.Added, Actor: "specs"})).To(Succeed())
 		})
 
 		It("publishes the branch and confirms it by reading the remote back", func() {
@@ -623,7 +675,7 @@ var _ = Describe("the event log on a branch", func() {
 			plumb(remote, "", "config", "core.hooksPath", hooks)
 			Expect(os.WriteFile(filepath.Join(hooks, "pre-receive"),
 				[]byte("#!/bin/sh\nexit 1\n"), 0o700)).To(Succeed())
-			Expect(l.AppendAt(l.Tip(), task.Event{Task: "S1", Kind: task.Claimed, Actor: "specs"})).To(Succeed())
+			Expect(l.AppendAt(l.Tip(), task.Event{Task: "S1", Kind: task.Started, Actor: "specs"})).To(Succeed())
 
 			err := l.Push()
 			Expect(err).To(MatchError(ContainSubstring("nothing was published")))
@@ -648,7 +700,7 @@ var _ = Describe("the event log on a branch", func() {
 		It("shows a local copy the remote has not caught up with", func() {
 			Expect(l.Push()).To(Succeed())
 			published := l.Tip()
-			Expect(l.AppendAt(l.Tip(), task.Event{Task: "S1", Kind: task.Claimed, Actor: "specs"})).To(Succeed())
+			Expect(l.AppendAt(l.Tip(), task.Event{Task: "S1", Kind: task.Started, Actor: "specs"})).To(Succeed())
 
 			local, behind, err := l.PushStatus()
 			Expect(err).NotTo(HaveOccurred())

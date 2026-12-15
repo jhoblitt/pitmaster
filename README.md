@@ -3,7 +3,7 @@
 [![ci](https://github.com/jhoblitt/pitmaster/actions/workflows/ci.yml/badge.svg)](https://github.com/jhoblitt/pitmaster/actions/workflows/ci.yml)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/jhoblitt/pitmaster/badge)](https://scorecard.dev/viewer/?uri=github.com/jhoblitt/pitmaster)
 
-pitmaster tracks task state in an append-only, content-addressed event log on a git ref. Status is folded from the log rather than stored, tasks form a dependency DAG, a task cannot be claimed until its prerequisites are released, and marking one done requires its acceptance obligations to have been checked. Overrides are possible and always recorded. It is meant to be driven both by a human at a terminal and by an agent, and it keeps no state of its own outside the repository it tracks.
+pitmaster records what happened to a task, and derives the rest. Everything about a task — its id, its title, its tags, what it depends on and the acceptance criteria that say what finishing it means — lives in an append-only, content-addressed event log on a branch of the repository the tasks belong to, and is written only by pitmaster's own verbs. Status is folded from that log rather than stored, a task cannot be started until every task it depends on is done, and accepting one requires an answer to each of its criteria. Overrides are possible and always recorded. It is meant to be driven both by a human at a terminal and by an agent, and it reads no repository's documentation: editing a plan file changes nothing pitmaster consults.
 
 ## Install
 
@@ -13,32 +13,26 @@ build takes a slot in the host's build semaphore, so a status read behind
 
 ## Usage
 
-The repository whose tasks these are states its own conventions in a
-`.pitmaster.yml` at its root — where its plan files live, how a dependency
-declaration reads, how a task id is spelled. [`docs/config.md`](docs/config.md)
-is that format. Without it pitmaster knows nothing about the repository, and
-says so rather than loading nothing.
-
 The verbs split by whether they are about one task, which is also the split in
 what they take: an id, or nothing.
 
 ```
 Working on a task:
 pitmaster add <id> <title>          put a task on the board
-pitmaster claim <id>                start it, and print its brief
-pitmaster unclaim <id> --reason R   give the claim up
+pitmaster start <id>                start it, and print its brief
+pitmaster stop <id> --reason R      give the claim up
 pitmaster close <id> --evidence E   accept it against its criteria
 pitmaster retract <id> --reason R   withdraw an acceptance
-pitmaster force <claim|close> <id> --reason R --overrides N
+pitmaster force <start|close> <id> --reason R --overrides N
 pitmaster show <id>                 print one task's brief, read-only
 
 The board and the record:
 pitmaster init                      create the event log branch
-pitmaster status [--format json] [--audit] [--unit U]
+pitmaster status [--format json] [--group-by TAG] [--group G]
 pitmaster push                      publish the log to the remote
 pitmaster sync --forge owner/repo   record what has merged
 pitmaster reconcile --forge owner/repo
-pitmaster check --body <file|-> [--base <ref>]   judge one pull request
+pitmaster check --body <file|->     judge one pull request
 ```
 
 `pitmaster init` creates the branch the log lives on, and is the only verb
@@ -65,19 +59,17 @@ catches nobody who means it: the trailer is one line of a program anybody can
 read, and a forger copies it. pitmaster is not a security boundary, and this
 does not make it one.
 
-`--repo` is the repository, `--ref` the ref its definitions are read from
-(`origin/main`), `--branch` the branch the log lives on, and `--actor` who the
-events record. Every flag reads `PITMASTER_<FLAG>` from the environment and a
-`--config` file too, in that order of precedence.
+`--repo` is the repository, `--branch` the branch the log lives on, and
+`--actor` who the events record. Every flag reads `PITMASTER_<FLAG>` from the
+environment and a `--config` file too, in that order of precedence.
+
+A **unit is a tag**, not a field: `status --group-by` groups the board by any
+tag key, and `unit` is the one it groups by when nobody says.
 
 `sync` and `reconcile` ask GitHub through `gh`, once per `--forge` repository
-however many tasks they are asking about, and both work to the **adoption
-boundary**: the time before which the work was tracked by hand. That is the
-whole of what it means. A log whose first event pins one -- the one-shot
-importer wrote it, and that verb is gone -- needs no telling again; otherwise
-`--since` says it, and with no boundary in either place both verbs refuse
-rather than read every merge the repository has ever had for trailers that
-cannot name a task the board holds.
+however many tasks they are asking about, and both work to a window `--since`
+bounds. With none they refuse rather than read every merge the repository has
+ever had for trailers that cannot name a task the board holds.
 
 `sync` fails closed. A pull request whose body was edited **after** it merged
 mints no shipment — what the body claims now is not evidence of what it
@@ -94,9 +86,6 @@ board. A task is likewise completable with no pull request at all: `close`
 judges a task's criteria and has never asked for a merge.
 
 `check` judges one pull request and runs no repository-wide reconciliation.
-With `--base <ref>` it also lints the dependency declarations the pull request
-introduces, comparing its head against that merge base and reporting only the
-difference.
 
 **Exit codes are contract**, because a script has to tell an answer from a
 mistake:
@@ -115,12 +104,13 @@ act on — a commit pitmaster did not write, an object it refuses — it prints
 the board, prints the refusal, and still exits `3`: nothing automated may take
 a board read around a refusal for a board read whole.
 
-`reconcile` exits `1` on any finding at error severity **and** when it loaded
-no definitions or found no headings at all: finding nothing to check is not
-finding nothing wrong.
+`reconcile` exits `1` on any finding at error severity **and** when the board
+holds no task at all: finding nothing to check is not finding nothing wrong.
 
-One verb the design names is not built yet: `graph`, whose exporter is a
-deferred task.
+Verbs the design names that are not built yet: `depend`, `undepend`,
+`criteria`, `tag` and `record`, which are what write a task's dependencies, its
+criteria, its tags and a result at a time. Until they land, `add` puts a task
+on the board with its id and title and nothing else.
 
 ## Development
 

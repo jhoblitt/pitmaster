@@ -3,107 +3,117 @@ package cli
 import (
 	"fmt"
 	"io"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/jhoblitt/pitmaster/internal/task"
 )
 
-// writeBrief writes what an implementer of one task needs: what the
-// definition says finishing it means, what it waits for, what the log says
-// about it, and whatever either gate refuses right now.
+// writeBrief writes what somebody working on one task needs: what finishing it
+// means, what it waits for, what has already been answered, and whatever
+// either gate refuses right now.
 //
-// It is what show prints and what a claim that landed prints back. The two
+// It is what show prints and what a start that landed prints back. The two
 // share it on purpose: an implementer re-dispatched onto a task it already
-// holds must not be locked out of its brief by its own claim, so the
-// read-only verb prints the same thing the claim does.
+// holds must not be locked out of its brief by its own claim, so the read-only
+// verb prints the same thing the start does.
 //
-// The plan excerpt is the heading as the load read it. A definition carries
-// its heading text and not the file it was read from (def.go, Def), so the
-// prose under that heading is not reachable from this layer; naming the
-// heading is what lets a reader find it.
-func writeBrief(w io.Writer, s session, states map[string]task.State, id string) {
-	def, declared := s.defs[id]
-	st := states[id]
+// Every value here comes out of the log, which is a branch people push to. The
+// free-form ones -- a title, a criterion's text and its command, a tag's value
+// -- go through task.Shown before they reach the terminal, never a bare %s
+// (task/status.go, THE RULE). The constrained ones -- an id, an actor, a
+// criterion's name, a tag's key, a refusal's name -- print as they stand,
+// because the decoder refuses an event carrying one that is not printable
+// (task/event.go, Event.validate).
+func writeBrief(w io.Writer, b task.Board, id string) {
+	def, declared := b.Def(id)
+	st := b.State(id)
 
-	fmt.Fprintf(w, "%s  %s\n", id, statusName(s.graph.Refine(id, states)))
+	fmt.Fprintf(w, "%s  %s\n", task.Safe(id), statusName(b.Status(id)))
 	if !declared {
-		fmt.Fprintf(w, "  no definition pitmaster read declares %s: nothing says what it waits for,"+
-			" and nothing says what finishing it would mean\n", id)
+		fmt.Fprintf(w, "  the board holds no task %s: nothing says what it waits for,"+
+			" and nothing says what finishing it would mean\n", task.Safe(id))
 	}
 	if def.Title != "" {
-		fmt.Fprintf(w, "  title     %s\n", def.Title)
+		fmt.Fprintf(w, "  title     %s\n", task.Shown(def.Title))
 	}
-	if def.Unit != "" {
-		fmt.Fprintf(w, "  unit      %s\n", def.Unit)
-	}
-	if def.Heading != "" {
-		fmt.Fprintf(w, "  plan      %s\n", def.Heading)
+	for _, key := range slices.Sorted(maps.Keys(def.Tags)) {
+		fmt.Fprintf(w, "  %-9s %s\n", task.Safe(key), task.Shown(def.Tags[key]))
 	}
 	if st.Claimant != "" {
-		fmt.Fprintf(w, "  claimant  %s\n", st.Claimant)
+		fmt.Fprintf(w, "  claimant  %s\n", task.Shown(st.Claimant))
 	}
 
-	writeCriteria(w, id, def, declared)
-	writeBlockers(w, s, states, id, def)
-	writeExceptions(w, s, states, id)
-	writeTaskFindings(w, s, id)
+	writeCriteria(w, b, id, def, declared)
+	writeDependencies(w, b, id, def)
+	writeExceptions(w, b, id)
 }
 
-// writeCriteria writes the obligations a close has to answer, numbered by the
-// position a recorded result names.
-func writeCriteria(w io.Writer, id string, def task.Def, declared bool) {
+// writeCriteria writes the obligations an acceptance has to answer, each under
+// the name a result names it by, and whether anything has answered it.
+func writeCriteria(w io.Writer, b task.Board, id string, def task.Def, declared bool) {
 	fmt.Fprintf(w, "\ncriteria\n")
 	if len(def.Criteria) == 0 {
 		if declared {
-			fmt.Fprintf(w, "  none: the definition of %s says nothing about what finishing it means,"+
-				" so the claim gate holds it\n", id)
+			fmt.Fprintf(w, "  none: nothing says what finishing %s means, so the start gate holds it\n", task.Safe(id))
 		}
 		return
 	}
-	for i, c := range def.Criteria {
-		fmt.Fprintf(w, "  %d  %s", i, c.Text)
-		if len(c.Command) > 0 {
-			fmt.Fprintf(w, " [%s]", strings.Join(c.Command, " "))
+	width := 0
+	for _, c := range def.Criteria {
+		width = max(width, len(task.Safe(c.Name)))
+	}
+	for _, c := range def.Criteria {
+		answer, answered := b.Answer(id, c.Name)
+		mark := "unanswered"
+		if answered {
+			mark = "answered"
+			if answer.Tree != "" {
+				mark += " against " + task.Safe(answer.Tree)
+			}
 		}
-		fmt.Fprintln(w)
+		fmt.Fprintf(w, "  %-*s  %s  [%s]\n", width, task.Safe(c.Name), task.Shown(c.Text), mark)
+		if c.Command != "" {
+			fmt.Fprintf(w, "  %-*s  $ %s\n", width, "", task.Shown(c.Command))
+		}
 	}
 }
 
-// writeBlockers writes the prerequisites the definition declares and, apart
-// from them, what each gate is still waiting for.
-//
-// The two are separate because they answer different questions and the graph
-// is the only thing that can answer the second: a declaration nobody settled
-// yields no blockers at all and still holds the task, so an empty list beside
-// a gate that waits is not a contradiction (graph.go, Graph.Incomplete).
-func writeBlockers(w io.Writer, s session, states map[string]task.State, id string, def task.Def) {
-	fmt.Fprintf(w, "\nblockers\n")
-	if len(def.Blockers) == 0 {
-		fmt.Fprintf(w, "  none declared\n")
+// writeDependencies writes what the task waits on and which of those are not
+// yet done.
+func writeDependencies(w io.Writer, b task.Board, id string, def task.Def) {
+	fmt.Fprintf(w, "\ndependencies\n")
+	if len(def.Dependencies) == 0 {
+		fmt.Fprintf(w, "  none\n")
 	}
-	for _, b := range def.Blockers {
-		fmt.Fprintf(w, "  %s  on=%s  release=%s\n", b.Task, b.On, b.Rel)
+	for _, on := range def.Dependencies {
+		fmt.Fprintf(w, "  %s  %s\n", task.Safe(on), statusName(b.Status(on)))
 	}
-	if waiting := s.graph.Unresolved(id, task.OpClaim, states); len(waiting) > 0 {
-		fmt.Fprintf(w, "the claim waits on       %s\n", strings.Join(waiting, ", "))
-	}
-	if waiting := s.graph.Unresolved(id, task.OpClose, states); len(waiting) > 0 {
-		fmt.Fprintf(w, "the acceptance waits on  %s\n", strings.Join(waiting, ", "))
+	if waiting := b.Unresolved(id); len(waiting) > 0 {
+		named := make([]string, 0, len(waiting))
+		for _, on := range waiting {
+			named = append(named, task.Safe(on))
+		}
+		fmt.Fprintf(w, "waits on  %s\n", strings.Join(named, ", "))
 	}
 }
 
 // writeExceptions writes the overrides that still stand and what each gate
-// refuses as things are. A refusal is printed with the name a force would
-// have to quote, so overriding one is a copy rather than a guess.
-func writeExceptions(w io.Writer, s session, states map[string]task.State, id string) {
-	if standing := task.Unlapsed(s.graph, s.defs, states, id); len(standing) > 0 {
+// refuses as things are. A refusal is printed with the name a force would have
+// to quote, so overriding one is a copy rather than a guess.
+func writeExceptions(w io.Writer, b task.Board, id string) {
+	if standing := task.Unlapsed(b, id); len(standing) > 0 {
 		fmt.Fprintf(w, "\noverrides that still stand\n")
 		for _, name := range standing {
+			// A refusal's name is quoted back verbatim by a force, so it
+			// prints as it stands: the decoder is what makes every part of it
+			// printable (task/event.go, Event.validate).
 			fmt.Fprintf(w, "  %s\n", name)
 		}
 	}
-	writeRefusals(w, "the claim gate refuses", task.ClaimRefusals(s.graph, s.defs, states, id))
-	writeRefusals(w, "the acceptance gate refuses", task.CloseRefusals(s.graph, s.defs, states, id))
+	writeRefusals(w, "the start gate refuses", task.StartRefusals(b, id))
+	writeRefusals(w, "the acceptance gate refuses", task.CloseRefusals(b, id, nil))
 }
 
 func writeRefusals(w io.Writer, heading string, refusals []task.Refusal) {
@@ -113,16 +123,5 @@ func writeRefusals(w io.Writer, heading string, refusals []task.Refusal) {
 	fmt.Fprintf(w, "\n%s\n", heading)
 	for _, r := range refusals {
 		fmt.Fprintf(w, "  %s\n", r)
-	}
-}
-
-func writeTaskFindings(w io.Writer, s session, id string) {
-	findings := s.about(id)
-	if len(findings) == 0 {
-		return
-	}
-	fmt.Fprintf(w, "\nfindings\n")
-	for _, f := range findings {
-		fmt.Fprintf(w, "  %s\n", f)
 	}
 }

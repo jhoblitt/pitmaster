@@ -21,7 +21,7 @@ var _ = Describe("the root command", func() {
 		repo := trackedRepo()
 		GinkgoT().Setenv("PITMASTER_BRANCH", "no-such-log")
 
-		got := invoke("--repo", repo, "--ref", "main", "--log-level", "error", "status")
+		got := invoke("--repo", repo, "--log-level", "error", "status")
 		Expect(got.err).To(HaveOccurred())
 		Expect(got.err.Error()).To(ContainSubstring("refs/heads/no-such-log"))
 	})

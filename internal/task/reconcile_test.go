@@ -2,10 +2,6 @@ package task_test
 
 import (
 	"errors"
-	"maps"
-	"os"
-	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -25,9 +21,9 @@ const (
 )
 
 // recPR is a merged pull request of the tracked repository, merged after the
-// specs' adoption boundary, carrying no body and the answer a lookup has to
-// give instead: nobody has edited this body, so whatever trailer the lookup
-// read is the one the merge carried.
+// specs' window starts, carrying no body and the answer a lookup has to give
+// instead: nobody has edited this body, so whatever trailer the lookup read is
+// the one the merge carried.
 func recPR(number int) task.PR {
 	return task.PR{
 		Owner:       recOwner,
@@ -51,10 +47,6 @@ var (
 // the ones whose trailers named a task no board holds, and the questions it
 // was asked -- which is how a spec shows that a task was never looked up at
 // all.
-//
-// It is written by hand rather than generated: this task creates two files,
-// and what the specs need of a lookup is a seeded answer and an error, not a
-// record of call arguments (plan.md, Task 10, "PRLookup is an interface").
 type recLookup struct {
 	byTask   map[string][]task.PR
 	misnamed []task.Misnamed
@@ -81,8 +73,8 @@ func (l *recLookup) MergedNamingUnknown() ([]task.Misnamed, error) {
 }
 
 // recQuiet is a lookup that reports a merged pull request for every task the
-// specs' definitions declare and no misnaming body, so that a spec asserting a
-// finding is the only thing that produces one.
+// specs' board holds and no misnaming body, so that a spec asserting a finding
+// is the only thing that produces one.
 func recQuiet() *recLookup {
 	return &recLookup{byTask: map[string][]task.PR{
 		"V22": {recPR(669)},
@@ -91,46 +83,60 @@ func recQuiet() *recLookup {
 	}}
 }
 
-// recDefs is the definitions every reconciliation spec reads: three tasks in
-// one unit, V23 waiting on V22, and each heading present in the plans.
-func recDefs() map[string]task.Def {
-	return map[string]task.Def{
-		"V22": {
-			ID: "V22", Title: "the versioned write path", Unit: "V",
-			Heading: "Task V22: the versioned write path", Criteria: checked(),
-		},
-		"V23": {
-			ID: "V23", Title: "the versioned read path", Unit: "V",
-			Heading:  "Task V23: the versioned read path",
-			Criteria: checked(),
-			Blockers: []task.Blocker{{Task: "V22", On: task.OpClaim, Rel: task.ReleaseDone}},
-		},
-		"S13": {
-			ID: "S13", Title: "copy the keys", Unit: "S",
-			Heading: "Task S13: copy the keys", Criteria: checked(),
-		},
-	}
+// checked is the acceptance criteria the specs' tasks carry, and judged a
+// second list, so that a spec can move the obligations a judgment was pinned
+// to.
+func checked() []task.Criterion {
+	return []task.Criterion{{Name: "parity", Text: "the parity ledger holds the test", Command: "make check"}}
 }
 
-// recHeadings is the heading scan that agrees with the definitions: one
-// heading per definition. A spec that wants a disagreement writes it.
-func recHeadings(defs map[string]task.Def) []task.Heading {
-	out := make([]task.Heading, 0, len(defs))
-	for _, id := range slices.Sorted(maps.Keys(defs)) {
-		out = append(out, task.Heading{
-			ID:   id,
-			Text: defs[id].Heading,
-			Loc:  "docs/plans/" + defs[id].Unit + ".md:1",
-		})
+func judged() []task.Criterion {
+	return []task.Criterion{{Name: "parity", Text: "the parity ledger holds the test, and a reviewer said so"}}
+}
+
+// recAdded is the events that put the specs' three tasks on the board: V23
+// waits on V22, and each carries criteria.
+func recAdded() []task.Event {
+	return []task.Event{
+		task.AddEvent(task.Def{ID: "V22", Title: "the versioned write path", Tags: map[string]string{"unit": "V"}, Criteria: checked()}, "the owner", ""),
+		task.AddEvent(task.Def{ID: "V23", Title: "the versioned read path", Tags: map[string]string{"unit": "V"}, Criteria: checked(), Dependencies: []string{"V22"}}, "the owner", ""),
+		task.AddEvent(task.Def{ID: "S13", Title: "copy the keys", Tags: map[string]string{"unit": "S"}, Criteria: checked()}, "the owner", ""),
 	}
-	return out
 }
 
 // recRecords is the records of a board that reconciles clean, with the events
-// given folded into it.
-func recRecords(defs map[string]task.Def, events []task.Event) task.Records {
-	g, _ := graphOf(defs)
-	return task.Records{Defs: defs, Headings: recHeadings(defs), Events: events, Graph: g}
+// given folded into it after the three tasks exist.
+func recRecords(events ...task.Event) task.Records {
+	return task.Records{Events: append(recAdded(), events...)}
+}
+
+// recClosed is the acts that take a task to accepted, pinning the criteria the
+// judgment was made against.
+func recClosed(id string, criteria []task.Criterion) []task.Event {
+	return []task.Event{
+		{Task: id, Kind: task.Started, Actor: "an agent"},
+		{
+			Task: id, Kind: task.Closed, Actor: "an agent",
+			CriteriaPin: task.CriteriaPin(id, criteria),
+			Results:     []task.Result{{Criterion: criteria[0].Name, Data: map[string]any{"exit": 0}}},
+		},
+	}
+}
+
+// register puts a task on a log, which is what a sync spec needs before a
+// shipment can be recorded against it.
+func register(l *task.Log, id string) {
+	GinkgoHelper()
+	Expect(l.AppendAt(l.Tip(), task.AddEvent(task.Def{ID: id, Title: id, Criteria: checked()}, "the owner", ""))).
+		To(Succeed())
+}
+
+// stateOf is what the log says about one task.
+func stateOf(l *task.Log, id string) task.State {
+	GinkgoHelper()
+	events, err := l.Read()
+	Expect(err).NotTo(HaveOccurred())
+	return task.Fold(events).State(id)
 }
 
 // recReconcile reconciles and fails the spec on an error, which is the shape
@@ -171,17 +177,6 @@ func recOne(findings []task.Finding, kind task.FindingKind) task.Finding {
 	of := recOf(findings, kind)
 	Expect(of).To(HaveLen(1), "the %s findings among %v", kind, recKinds(findings))
 	return of[0]
-}
-
-// recClosed is the events of a task accepted against the criteria given: a
-// registration, a claim, a merge and the close that pins them.
-func recClosed(id string, criteria []task.Criterion) []task.Event {
-	return []task.Event{
-		{Task: id, Kind: task.Registered, Actor: "the owner"},
-		{Task: id, Kind: task.Claimed, Actor: "an agent"},
-		{Task: id, Kind: task.Shipped, Actor: "pitmaster sync", Reason: recPR(669).String() + " merged"},
-		{Task: id, Kind: task.Done, Actor: "an agent", DefHash: task.CriteriaPin(id, criteria)},
-	}
 }
 
 var _ = Describe("ParseTrailer", func() {
@@ -253,6 +248,23 @@ var _ = Describe("ParseTrailer", func() {
 	})
 })
 
+var _ = Describe("a trailer naming something that is not a task id", func() {
+	// A pull request's body is written by whoever opened it, which makes it a
+	// second untrusted source beside the log: the rule is that data from
+	// outside this process is untrusted, and the forge is outside it.
+	It("is a trailer that does not read, and the name is quoted in the refusal", func() {
+		_, _, err := task.ParseTrailer("a change\n\nTask: V-9\x1b[2K\n")
+		Expect(err).To(MatchError(ContainSubstring("terminal acts on")))
+		Expect(err.Error()).NotTo(ContainSubstring("\x1b"))
+		Expect(err.Error()).To(ContainSubstring(`\x1b`))
+	})
+
+	It("is reported for a name a refusal could not carry either", func() {
+		_, _, err := task.ParseTrailer("a change\n\nTask: start:V-9\n")
+		Expect(err).To(MatchError(ContainSubstring("refusal")))
+	})
+})
+
 var _ = Describe("task.PR", func() {
 	It("renders as owner/repo#number", func() {
 		Expect(recPR(669).String()).To(Equal("jhoblitt/rgw-go#669"))
@@ -279,7 +291,7 @@ var _ = Describe("task.PR", func() {
 var _ = Describe("ExitCode", func() {
 	It("is 1 when a finding is at or above error severity, which is the code a check that cannot fail would never return", func() {
 		Expect(task.ExitCode([]task.Finding{
-			{Kind: task.FindingUntracked, Severity: task.SeverityError},
+			{Kind: task.FindingVacuous, Severity: task.SeverityError},
 		})).To(Equal(1))
 	})
 
@@ -294,30 +306,11 @@ var _ = Describe("ExitCode", func() {
 		})).To(Equal(0))
 	})
 
-	It("is 0 over a load's own findings, which are a worklist and do not fail a reconciliation on their own", func() {
-		load := []task.Finding{
-			{Kind: task.FindingFlagged, Task: "V22", Msg: "a human has to read this line"},
-			{Kind: task.FindingUnparsed, Task: "V23"},
-			{Kind: task.FindingCycle, Task: "BC-26"},
-		}
-		for _, f := range load {
-			Expect(f.Level()).To(Equal(task.SeverityWarn), "the severity of %s", f.Kind)
-		}
-		Expect(task.ExitCode(load)).To(Equal(0))
-	})
-
-	It("is 1 for a prerequisite no definition declares, which is an error and not a worklist entry", func() {
-		// The owner's ruling of 2026-12-14: a dependency must name a task that
-		// is defined, and anything else is an error. It was a warning, and a
-		// BC-99 typed for BC-9 was accepted in silence behind an edge that can
-		// never open.
-		f := task.Finding{
-			Kind: task.FindingUnknown, Task: "V22", Loc: "plans/V.md:7",
-			Msg: "the prerequisite BC-99 names a task no definition declares",
-		}
+	It("is 0 for a kind nobody has classified, which must neither fail a check nor pass as a note", func() {
+		f := task.Finding{Kind: "something new", Task: "V22"}
 		Expect(f.Severity).To(Equal(task.SeverityUnset))
-		Expect(f.Level()).To(Equal(task.SeverityError))
-		Expect(task.ExitCode([]task.Finding{f})).To(Equal(1))
+		Expect(f.Level()).To(Equal(task.SeverityWarn))
+		Expect(task.ExitCode([]task.Finding{f})).To(Equal(0))
 	})
 
 	It("is 1 for a finding whose producer set no severity and whose kind is an error", func() {
@@ -454,13 +447,20 @@ var _ = Describe("Sync", func() {
 	})
 
 	It("records a follow-up that merged after acceptance and leaves the acceptance standing", func() {
+		register(l, "V22")
+		lk.byTask["V22"] = []task.PR{recPR(669)}
+		_, err := task.Sync(l, lk, recSince)
+		Expect(err).NotTo(HaveOccurred())
+
 		recAppend(l, recClosed("V22", checked())...)
 		Expect(stateOf(l, "V22").Status).To(Equal(task.StatusDone))
-		lk.byTask["V22"] = []task.PR{recPR(669), recPR(702)}
 
+		// The follow-up merges after the acceptance.
+		lk.byTask["V22"] = []task.PR{recPR(669), recPR(702)}
 		appended, err := task.Sync(l, lk, recSince)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(appended).To(HaveLen(1))
+		Expect(appended[0].Reason).To(ContainSubstring("#702"))
 		Expect(stateOf(l, "V22").Status).To(Equal(task.StatusDone))
 	})
 
@@ -640,7 +640,7 @@ var _ = Describe("Reconcile", func() {
 	})
 
 	It("reports nothing about a board whose records and whose forge agree", func() {
-		findings := recReconcile(recRecords(recDefs(), recClosed("V22", checked())), lk)
+		findings := recReconcile(recRecords(recClosed("V22", checked())...), lk)
 		Expect(findings).To(BeEmpty())
 		Expect(task.ExitCode(findings)).To(Equal(0))
 	})
@@ -651,7 +651,7 @@ var _ = Describe("Reconcile", func() {
 				{PR: recPR(800), Named: []string{"V99"}},
 				{PR: recPR(799), Named: []string{"F41x"}},
 			}
-			findings := recReconcile(recRecords(recDefs(), nil), lk)
+			findings := recReconcile(recRecords(), lk)
 
 			Expect(recKinds(findings)).To(Equal([]task.FindingKind{
 				task.FindingAbsent, task.FindingAbsent,
@@ -664,7 +664,7 @@ var _ = Describe("Reconcile", func() {
 
 		It("names the ids the trailer named, which is the part a reader can act on", func() {
 			lk.misnamed = []task.Misnamed{{PR: recPR(800), Named: []string{"F41x"}}}
-			f := recOne(recReconcile(recRecords(recDefs(), nil), lk), task.FindingAbsent)
+			f := recOne(recReconcile(recRecords(), lk), task.FindingAbsent)
 			Expect(f.Msg).To(ContainSubstring("F41x"))
 		})
 
@@ -672,7 +672,7 @@ var _ = Describe("Reconcile", func() {
 			lk.misnamed = []task.Misnamed{
 				{PR: task.PR{Owner: recOwner, Repo: recThere, Number: 669, MergedAt: recMerged}, Named: []string{"V99"}},
 			}
-			Expect(recOne(recReconcile(recRecords(recDefs(), nil), lk), task.FindingAbsent).Loc).
+			Expect(recOne(recReconcile(recRecords(), lk), task.FindingAbsent).Loc).
 				To(Equal("jhoblitt/ceph#669"))
 		})
 	})
@@ -684,7 +684,7 @@ var _ = Describe("Reconcile", func() {
 		// reports no such merge at all, and a reconciliation over a lookup
 		// reporting none is green.
 		It("is not a finding of any severity", func() {
-			findings := recReconcile(recRecords(recDefs(), nil), lk)
+			findings := recReconcile(recRecords(), lk)
 			Expect(findings).To(BeEmpty())
 			Expect(task.ExitCode(findings)).To(Equal(0))
 		})
@@ -693,9 +693,8 @@ var _ = Describe("Reconcile", func() {
 			// The kinds a reconciliation can produce, so that reinstating the
 			// demand takes adding one back rather than setting a severity.
 			for _, kind := range []task.FindingKind{
-				task.FindingUnaccepted, task.FindingStale, task.FindingUntracked,
-				task.FindingDrift, task.FindingForced, task.FindingDependent,
-				task.FindingVacuous, task.FindingAbsent,
+				task.FindingUnaccepted, task.FindingDrift, task.FindingForced,
+				task.FindingDependent, task.FindingVacuous, task.FindingAbsent,
 			} {
 				Expect(string(kind)).NotTo(Equal("unattributed"))
 				Expect(string(kind)).NotTo(Equal("nontask"))
@@ -704,32 +703,19 @@ var _ = Describe("Reconcile", func() {
 	})
 
 	Describe("vacuity", func() {
-		It("reports it, at error severity, when it loaded no definitions, because finding nothing to check is not finding nothing wrong", func() {
-			defs := recDefs()
-			r := recRecords(defs, nil)
-			r.Defs = nil
+		It("reports a board with no task on it at error severity, because finding nothing to check is not finding nothing wrong", func() {
 			lk.misnamed = []task.Misnamed{{PR: recPR(800), Named: []string{"V99"}}}
 
-			findings := recReconcile(r, lk)
+			findings := recReconcile(task.Records{}, lk)
 			Expect(recKinds(findings)).To(Equal([]task.FindingKind{task.FindingVacuous}))
-			Expect(findings[0].Msg).To(ContainSubstring("definition"))
+			Expect(findings[0].Msg).To(ContainSubstring("no task"))
 			Expect(task.ExitCode(findings)).To(Equal(1))
 		})
 
-		It("reports it when it loaded no headings at all", func() {
-			r := recRecords(recDefs(), nil)
-			r.Headings = nil
-			findings := recReconcile(r, lk)
-			Expect(recKinds(findings)).To(Equal([]task.FindingKind{task.FindingVacuous}))
-			Expect(findings[0].Msg).To(ContainSubstring("heading"))
-		})
-
 		It("asks the forge nothing and reports nothing else, so the one thing it has to say is not buried", func() {
-			r := recRecords(recDefs(), nil)
-			r.Defs = nil
 			lk.misnamed = []task.Misnamed{{PR: recPR(800), Named: []string{"V99"}}}
 
-			Expect(recReconcile(r, lk)).To(HaveLen(1))
+			Expect(recReconcile(task.Records{}, lk)).To(HaveLen(1))
 			Expect(lk.unknown).To(Equal(0))
 			Expect(lk.asked).To(BeEmpty())
 		})
@@ -737,12 +723,10 @@ var _ = Describe("Reconcile", func() {
 
 	Describe("work that merged and was never accepted", func() {
 		It("reports a shipped task nobody closed, naming the pull requests the log itself records", func() {
-			events := []task.Event{
-				{Task: "V22", Kind: task.Registered, Actor: "the owner"},
-				{Task: "V22", Kind: task.Claimed, Actor: "an agent"},
-				{Task: "V22", Kind: task.Shipped, Actor: task.SyncActor, Reason: recPR(669).String() + " merged"},
-			}
-			findings := recReconcile(recRecords(recDefs(), events), lk)
+			findings := recReconcile(recRecords(
+				task.Event{Task: "V22", Kind: task.Started, Actor: "an agent"},
+				task.Event{Task: "V22", Kind: task.Shipped, Actor: task.SyncActor, Reason: recPR(669).String() + " merged"},
+			), lk)
 
 			f := recOne(findings, task.FindingUnaccepted)
 			Expect(f.Task).To(Equal("V22"))
@@ -750,12 +734,10 @@ var _ = Describe("Reconcile", func() {
 			Expect(lk.asked).To(BeEmpty(), "the merged pull requests are in the log already")
 		})
 
-		It("keeps it below error severity, so a board with work awaiting acceptance is not red on the day it lands", func() {
-			events := []task.Event{
-				{Task: "V22", Kind: task.Registered, Actor: "the owner"},
-				{Task: "V22", Kind: task.Shipped, Actor: task.SyncActor, Reason: recPR(669).String() + " merged"},
-			}
-			findings := recReconcile(recRecords(recDefs(), events), lk)
+		It("keeps it below error severity, so a board with work awaiting acceptance is not red", func() {
+			findings := recReconcile(recRecords(
+				task.Event{Task: "V22", Kind: task.Shipped, Actor: task.SyncActor, Reason: recPR(669).String() + " merged"},
+			), lk)
 			Expect(recOne(findings, task.FindingUnaccepted).Level()).To(Equal(task.SeverityWarn))
 			Expect(task.ExitCode(findings)).To(Equal(0))
 		})
@@ -764,148 +746,80 @@ var _ = Describe("Reconcile", func() {
 	Describe("a task completed with no pull request at all", func() {
 		// The owner's second ruling of 2026-12-14. Reconfiguring a repository's
 		// settings and changing a kernel's command line are real work that
-		// merges nothing, and the close gate has never asked for a merge
+		// merges nothing, and the acceptance gate has never asked for a merge
 		// (gate.go, CloseRefusals), so nothing here may ask for one either.
 		It("is not a finding, and the forge is not asked about it", func() {
 			delete(lk.byTask, "V22")
-			findings := recReconcile(recRecords(recDefs(), recClosed("V22", checked())), lk)
+			findings := recReconcile(recRecords(recClosed("V22", checked())...), lk)
 
 			Expect(findings).To(BeEmpty())
 			Expect(task.ExitCode(findings)).To(Equal(0))
 			Expect(lk.asked).NotTo(ContainElement("V22"),
 				"the forge has nothing to say about a task that merged nothing")
 		})
-
-		It("is not a finding for a task the migration closed by hand either, and needs no exemption to say so", func() {
-			// 195 of the first consumer's tasks are these, and each of them used
-			// to cost a note saying the check was not checking something.
-			events := []task.Event{{Task: "V22", Kind: task.ClosedAtAdoption, Actor: "the migration"}}
-			findings := recReconcile(recRecords(recDefs(), events), lk)
-
-			Expect(findings).To(BeEmpty())
-			Expect(task.ExitCode(findings)).To(Equal(0))
-		})
 	})
 
-	Describe("the definitions against the plans", func() {
-		It("reports a definition claiming a heading the plans no longer hold, naming both", func() {
-			defs := recDefs()
-			r := recRecords(defs, nil)
-			r.Headings = recHeadings(map[string]task.Def{"V23": defs["V23"], "S13": defs["S13"]})
+	Describe("a judgment and the criteria it was made against", func() {
+		It("reports an accepted task whose criteria changed after the close", func() {
+			events := append(recClosed("V22", checked()),
+				task.CriteriaEvent("V22", judged(), "the owner", "a reviewer tightened it"))
 
-			f := recOne(recReconcile(r, lk), task.FindingStale)
-			Expect(f.Task).To(Equal("V22"))
-			Expect(f.Msg).To(ContainSubstring("Task V22: the versioned write path"))
-			Expect(f.Level()).To(Equal(task.SeverityWarn))
-		})
-
-		It("reports nothing about a definition that claims no heading, because a task may exist with no plan heading", func() {
-			defs := recDefs()
-			bare := defs["V22"]
-			bare.Heading = ""
-			defs["V22"] = bare
-			r := recRecords(defs, nil)
-			r.Headings = recHeadings(map[string]task.Def{"V23": defs["V23"], "S13": defs["S13"]})
-
-			Expect(recReconcile(r, lk)).To(BeEmpty())
-		})
-
-		It("reports a heading no definition declares, at error severity, naming where to look", func() {
-			r := recRecords(recDefs(), nil)
-			r.Headings = append(r.Headings, task.Heading{
-				ID: "V24", Text: "Task V24: the next one", Loc: "docs/plans/V.md:40",
-			})
-
-			f := recOne(recReconcile(r, lk), task.FindingUntracked)
-			Expect(f.Task).To(Equal("V24"))
-			Expect(f.Loc).To(Equal("docs/plans/V.md:40"))
-			Expect(f.Level()).To(Equal(task.SeverityError))
-		})
-
-		It("reports a reworded heading once, as the definition's stale claim", func() {
-			defs := recDefs()
-			r := recRecords(defs, nil)
-			for i := range r.Headings {
-				if r.Headings[i].ID == "V22" {
-					r.Headings[i].Text = "Task V22: the versioned write path, rewritten"
-				}
-			}
-
-			Expect(recKinds(recReconcile(r, lk))).To(Equal([]task.FindingKind{task.FindingStale}))
-		})
-	})
-
-	Describe("a judgment and the definition it was made against", func() {
-		It("reports a closed task whose criteria changed after the close", func() {
-			defs := recDefs()
-			moved := defs["V22"]
-			moved.Criteria = judged()
-			defs["V22"] = moved
-
-			f := recOne(recReconcile(recRecords(defs, recClosed("V22", checked())), lk), task.FindingDrift)
+			f := recOne(recReconcile(recRecords(events...), lk), task.FindingDrift)
 			Expect(f.Task).To(Equal("V22"))
 			Expect(f.Level()).To(Equal(task.SeverityWarn))
 		})
 
 		It("reports nothing where the close pinned the criteria that now stand", func() {
-			Expect(recReconcile(recRecords(recDefs(), recClosed("V22", checked())), lk)).To(BeEmpty())
+			Expect(recReconcile(recRecords(recClosed("V22", checked())...), lk)).To(BeEmpty())
 		})
 
-		It("reports nothing about an adoption close, which pinned nothing to compare", func() {
-			events := []task.Event{{Task: "V22", Kind: task.ClosedAtAdoption, Actor: "the migration"}}
-			Expect(recOf(recReconcile(recRecords(recDefs(), events), lk), task.FindingDrift)).To(BeEmpty())
+		It("reports nothing about a close that pinned nothing to compare", func() {
+			events := []task.Event{
+				{Task: "V22", Kind: task.Started, Actor: "an agent"},
+				{Task: "V22", Kind: task.Closed, Actor: "an agent"},
+			}
+			Expect(recOf(recReconcile(recRecords(events...), lk), task.FindingDrift)).To(BeEmpty())
 		})
 	})
 
 	Describe("an override that has not lapsed", func() {
-		// A definition with no criteria is what the claim gate raises
-		// claim:criteria over, which is the refusal these forces name.
-		criteriaLess := func() map[string]task.Def {
-			defs := recDefs()
-			bare := defs["V22"]
-			bare.Criteria = nil
-			defs["V22"] = bare
-			return defs
-		}
+		// A task with no criteria is what the start gate raises
+		// start:incomplete over, which is the refusal these forces name.
 		forced := func() []task.Event {
 			return []task.Event{
-				{Task: "V22", Kind: task.Registered, Actor: "the owner"},
+				task.AddEvent(task.Def{ID: "T-9", Title: "no criteria yet"}, "the owner", ""),
 				{
-					Task: "V22", Kind: task.Forced, Actor: "the owner",
-					Overrides: "claim:criteria", Reason: "the obligations land in the task's own pull request",
+					Task: "T-9", Kind: task.Forced, Actor: "the owner",
+					Overrides: "start:incomplete", Reason: "the obligations are being written",
 				},
 			}
 		}
 
 		It("reports it, carrying the reason the force recorded", func() {
-			f := recOne(recReconcile(recRecords(criteriaLess(), forced()), lk), task.FindingForced)
-			Expect(f.Task).To(Equal("V22"))
-			Expect(f.Msg).To(ContainSubstring("claim:criteria"))
-			Expect(f.Msg).To(ContainSubstring("the obligations land in the task's own pull request"))
+			f := recOne(recReconcile(recRecords(forced()...), lk), task.FindingForced)
+			Expect(f.Task).To(Equal("T-9"))
+			Expect(f.Msg).To(ContainSubstring("start:incomplete"))
+			Expect(f.Msg).To(ContainSubstring("the obligations are being written"))
 			Expect(f.Level()).To(Equal(task.SeverityWarn))
 		})
 
 		It("goes quiet once the refusal it named stops holding, with nobody acknowledging anything", func() {
-			Expect(recOf(recReconcile(recRecords(recDefs(), forced()), lk), task.FindingForced)).To(BeEmpty())
+			settled := append(forced(), task.CriteriaEvent("T-9", checked(), "the owner", ""))
+			Expect(recOf(recReconcile(recRecords(settled...), lk), task.FindingForced)).To(BeEmpty())
 		})
 	})
 
 	Describe("a withdrawn judgment", func() {
 		retracted := func(trailing ...task.Event) []task.Event {
-			events := []task.Event{
-				{Task: "V22", Kind: task.Registered, Actor: "the owner"},
-				{Task: "V22", Kind: task.Claimed, Actor: "an agent"},
-				{Task: "V22", Kind: task.Shipped, Actor: task.SyncActor, Reason: recPR(669).String() + " merged"},
-				{Task: "V22", Kind: task.Done, Actor: "an agent", DefHash: task.CriteriaPin("V22", checked())},
-				{Task: "V22", Kind: task.Retracted, Actor: "the owner", Reason: "the parity set disagreed"},
-				{Task: "V23", Kind: task.Registered, Actor: "the owner"},
-				{Task: "V23", Kind: task.Claimed, Actor: "another agent"},
-			}
+			events := append(recClosed("V22", checked()),
+				task.Event{Task: "V22", Kind: task.Retracted, Actor: "the owner", Reason: "the parity set disagreed"},
+				task.Event{Task: "V23", Kind: task.Started, Actor: "another agent"},
+			)
 			return append(events, trailing...)
 		}
 
 		It("reports one finding per dependent whose own work had started, naming the retraction it rests on", func() {
-			findings := recOf(recReconcile(recRecords(recDefs(), retracted()), lk), task.FindingDependent)
+			findings := recOf(recReconcile(recRecords(retracted()...), lk), task.FindingDependent)
 			Expect(findings).To(HaveLen(1))
 			Expect(findings[0].Task).To(Equal("V23"))
 			Expect(findings[0].Msg).To(ContainSubstring("V22"))
@@ -913,39 +827,36 @@ var _ = Describe("Reconcile", func() {
 		})
 
 		It("reports nothing once the task has been accepted again", func() {
-			again := task.Event{Task: "V22", Kind: task.Done, Actor: "the owner", DefHash: task.CriteriaPin("V22", checked())}
-			Expect(recOf(recReconcile(recRecords(recDefs(), retracted(again)), lk), task.FindingDependent)).To(BeEmpty())
+			again := task.Event{
+				Task: "V22", Kind: task.Closed, Actor: "the owner",
+				CriteriaPin: task.CriteriaPin("V22", checked()),
+			}
+			Expect(recOf(recReconcile(recRecords(retracted(again)...), lk), task.FindingDependent)).To(BeEmpty())
 		})
 
-		It("reports nothing about a withdrawn claim, which no dependent was released by", func() {
+		It("reports nothing about a claim given up, which no dependent was released by", func() {
 			events := []task.Event{
-				{Task: "V22", Kind: task.Registered, Actor: "the owner"},
-				{Task: "V22", Kind: task.Claimed, Actor: "an agent"},
-				{Task: "V22", Kind: task.Retracted, Actor: "the owner", Reason: "the agent died"},
-				{Task: "V23", Kind: task.Registered, Actor: "the owner"},
-				{Task: "V23", Kind: task.Claimed, Actor: "another agent"},
+				{Task: "V22", Kind: task.Started, Actor: "an agent"},
+				{Task: "V22", Kind: task.Stopped, Actor: "the owner", Reason: "the agent died"},
+				{Task: "V23", Kind: task.Started, Actor: "another agent"},
 			}
-			Expect(recOf(recReconcile(recRecords(recDefs(), events), lk), task.FindingDependent)).To(BeEmpty())
+			Expect(recOf(recReconcile(recRecords(events...), lk), task.FindingDependent)).To(BeEmpty())
 		})
 	})
 
 	It("is an error, and no findings, when the lookup cannot answer", func() {
 		lk.err = errors.New("the forge said no")
-		findings, err := task.Reconcile(recRecords(recDefs(), recClosed("V22", checked())), lk)
+		findings, err := task.Reconcile(recRecords(recClosed("V22", checked())...), lk)
 		Expect(err).To(HaveOccurred())
 		Expect(findings).To(BeEmpty())
 	})
 
 	It("reports the same findings in the same order however often it runs", func() {
-		defs := recDefs()
 		delete(lk.byTask, "V22")
 		lk.misnamed = []task.Misnamed{{PR: recPR(800), Named: []string{"V99"}}, {PR: recPR(799), Named: []string{"F41x"}}}
-		r := recRecords(defs, append(recClosed("V22", checked()), task.Event{
-			Task: "S13", Kind: task.Registered, Actor: "the owner",
-		}, task.Event{
-			Task: "S13", Kind: task.Shipped, Actor: task.SyncActor, Reason: recPR(671).String() + " merged",
-		}))
-		r.Headings = append(r.Headings, task.Heading{ID: "V24", Text: "Task V24: the next one", Loc: "docs/plans/V.md:40"})
+		r := recRecords(append(recClosed("V22", checked()),
+			task.Event{Task: "S13", Kind: task.Shipped, Actor: task.SyncActor, Reason: recPR(671).String() + " merged"},
+		)...)
 
 		first := recReconcile(r, lk)
 		Expect(first).NotTo(BeEmpty())
@@ -958,117 +869,3 @@ var _ = Describe("Reconcile", func() {
 func recQuietLike(lk *recLookup) *recLookup {
 	return &recLookup{byTask: lk.byTask, misnamed: lk.misnamed}
 }
-
-// recPlanRepo is a repository holding the plan files given, committed,
-// because a scan reads a ref through git and never the working tree.
-func recPlanRepo(files map[string]string) string {
-	GinkgoHelper()
-	dir := GinkgoT().TempDir()
-	for name, body := range files {
-		full := filepath.Join(dir, name)
-		Expect(os.MkdirAll(filepath.Dir(full), 0o750)).To(Succeed())
-		Expect(os.WriteFile(full, []byte(body), 0o600)).To(Succeed())
-	}
-	runGit(dir, "init", "-q", "-b", "main")
-	runGit(dir, "add", "-A")
-	runGit(dir, "commit", "-q", "-m", "the plans")
-	return dir
-}
-
-// recConfig is the first consumer's conventions: plans under docs/plans, read
-// by the Markdown dialect, with an id pattern that cannot spell T-gate --
-// which is true of the pattern the first consumer would write and is the
-// whole reason the heading scan does not use it.
-func recConfig() task.Config {
-	return task.Config{PlanGlobs: []string{"docs/plans/*.md"}, Grammar: dialect}
-}
-
-// recHeadingIDs is the id of every heading a scan found, in the order it
-// found them.
-func recHeadingIDs(headings []task.Heading) []string {
-	ids := make([]string, 0, len(headings))
-	for _, h := range headings {
-		ids = append(ids, h.ID)
-	}
-	return ids
-}
-
-var _ = Describe("PlanHeadings", func() {
-	It("reads a task-shaped heading whose id the configured pattern cannot spell, which the definitions skip in silence", func() {
-		repo := recPlanRepo(map[string]string{"docs/plans/T-gate-tooling.md": `# Phase 2 unit T: gate tooling
-
-### Task T-9: the harness
-
-- **Depends on:** nothing.
-
-### Task T-gate: the phase gate
-
-- **Depends on:** nothing.
-`})
-		headings, err := task.PlanHeadings(repo, "HEAD", recConfig())
-		Expect(err).NotTo(HaveOccurred())
-		Expect(recHeadingIDs(headings)).To(Equal([]string{"T-9", "T-gate"}))
-		Expect(headings[1].Text).To(Equal("Task T-gate: the phase gate"))
-		Expect(headings[1].Loc).To(Equal("docs/plans/T-gate-tooling.md:7"))
-	})
-
-	It("reads nothing out of the prose headings a plan is mostly made of", func() {
-		repo := recPlanRepo(map[string]string{"docs/plans/V-versioning.md": `# Phase 2 unit V: versioning
-
-## Round 8: the plan after the cuts
-
-### V: versioning
-
-## Order
-
-### Shared
-`})
-		headings, err := task.PlanHeadings(repo, "HEAD", recConfig())
-		Expect(err).NotTo(HaveOccurred())
-		Expect(headings).To(BeEmpty())
-	})
-
-	It("reads nothing out of a fenced block, where a plan keeps its samples", func() {
-		repo := recPlanRepo(map[string]string{"docs/plans/V-versioning.md": "### Task V22: the real one\n\n```\n### Task V99: a sample\n```\n"})
-		headings, err := task.PlanHeadings(repo, "HEAD", recConfig())
-		Expect(err).NotTo(HaveOccurred())
-		Expect(recHeadingIDs(headings)).To(Equal([]string{"V22"}))
-	})
-
-	It("reads only the files the config names", func() {
-		repo := recPlanRepo(map[string]string{
-			"docs/plans/V-versioning.md": "### Task V22: the real one\n",
-			"docs/notes/V-draft.md":      "### Task V98: a draft nobody tracks\n",
-		})
-		headings, err := task.PlanHeadings(repo, "HEAD", recConfig())
-		Expect(err).NotTo(HaveOccurred())
-		Expect(recHeadingIDs(headings)).To(Equal([]string{"V22"}))
-	})
-
-	It("is the half a reconciliation needs to catch a task the definitions never read", func() {
-		repo := recPlanRepo(map[string]string{"docs/plans/T-gate-tooling.md": `### Task T-9: the harness
-
-- **Depends on:** nothing.
-
-### Task T-gate: the phase gate
-
-- **Depends on:** nothing.
-`})
-		cfg := recConfig()
-		defs, load, err := task.LoadDefs(repo, "HEAD", cfg)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(slices.Sorted(maps.Keys(defs))).To(Equal([]string{"T-9"}), "the pattern cannot spell T-gate")
-
-		headings, err := task.PlanHeadings(repo, "HEAD", cfg)
-		Expect(err).NotTo(HaveOccurred())
-		g, _, err := task.BuildGraph(defs, load)
-		Expect(err).NotTo(HaveOccurred())
-
-		findings := recReconcile(task.Records{
-			Defs: defs, Headings: headings, Graph: g,
-		}, &recLookup{})
-		f := recOne(findings, task.FindingUntracked)
-		Expect(f.Task).To(Equal("T-gate"))
-		Expect(task.ExitCode(findings)).To(Equal(1))
-	})
-})

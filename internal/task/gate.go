@@ -1,173 +1,135 @@
 package task
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
-	"strconv"
 	"strings"
 )
 
-// The gates are bookkeeping and not a security boundary, and the design says
-// so outright. Eight rounds of adversarial review tried to make a false
-// "done" cost more than doing the work and failed: the closer supplies its
-// own evidence, types its own actor, and the tool never runs the command it
-// records. So the design stopped claiming to prevent fabrication and settled
-// for a record that is complete and attributable. What a gate here refuses is
-// an honest mistake -- starting a task whose prerequisites nobody read, or
-// whose obligations nobody wrote down -- and nothing in it depends on two
-// actors differing, because every agent and the owner of the first consumer
-// share one credential (event.go, Event.Actor).
+// A gate is a question asked at a moment, not a thing that is configured. The
+// start gate asks whether every dependency is done and whether anybody has
+// written down what finishing the task means; the acceptance gate asks whether
+// every criterion has an answer. Neither is a security boundary and the design
+// says so outright: the closer supplies its own evidence and types its own
+// actor, the tool never runs the command it records, and nothing here depends
+// on two actors differing, because in a one-human project they never do. What
+// a gate refuses is an honest mistake -- starting a task whose prerequisites
+// are not done, or whose obligations nobody wrote down, and accepting one
+// whose criteria nothing has answered.
 //
 // Every refusal has a name, and that name is the whole mechanism behind the
 // escape hatch: a force names the refusal it overrides, the gate checks that
 // the refusal is one it actually raised in that call, and the override lapses
-// on its own once the gate stops raising it. A force over a refusal that
-// never held could never stop holding either, which would be an override
-// nothing could ever expire -- and an override that never expires becomes the
-// standard route past a dead agent's claim and every merged edge, which all
-// three reviewers of 2026-12-08 reached independently.
+// on its own once the gate stops raising it. A force over a refusal that never
+// held could never stop holding either, which would be an override nothing
+// could ever expire -- and an override that never expires becomes the standard
+// route past a dead agent's claim.
 
-// ErrRefused reports a gate that would not act. It is the exit-code
-// contract's refusal, as against a usage error, so a caller can tell the two
-// apart without reading the message.
+// ErrRefused reports a gate that would not act. It is the exit-code contract's
+// refusal, as against a usage error, so a caller can tell the two apart
+// without reading the message.
 var ErrRefused = errors.New("the gate refused")
+
+// Op is the operation a refusal belongs to, which namespaces its name.
+//
+// It is not a dimension of anything a task declares. A dependency used to
+// carry the operation it held -- starting or finishing -- and measured across
+// the first consumer's 446 dependencies, none of them used the variant; what
+// survives is that a refusal belongs to one gate, so that a force quoting a
+// start refusal can neither satisfy the acceptance gate nor lapse against it.
+type Op string
+
+const (
+	// OpStart names the start gate's refusals.
+	OpStart Op = "start"
+
+	// OpClose names the acceptance gate's refusals.
+	OpClose Op = "close"
+)
 
 // RefusalKind is what a gate refused on.
 //
-// Each value is written into a Forced event's Overrides field and compared
-// for equality when an override is tested for lapsing, so it is frozen:
-// renaming one would orphan every force in the log that quoted it.
+// Each value is written into a Forced event's Overrides field and compared for
+// equality when an override is tested for lapsing, so it is frozen: renaming
+// one would orphan every force in the log that quoted it.
 type RefusalKind string
 
 const (
-	// RefusalIncomplete reports a task whose blocker list pitmaster did not
-	// read in full. An unread edge means the gate cannot know what the task
-	// waits for, so the design fails safe towards blocked (graph.go,
-	// Graph.Incomplete).
-	RefusalIncomplete RefusalKind = "incomplete"
+	// RefusalUnadded reports an act on a task the board does not hold. Every
+	// act presupposes a definition: the fold reports no status for such a task
+	// and invents none, so an event that landed on one would be state that
+	// exists and is never reported -- the silent loss this design refuses
+	// everywhere else.
+	RefusalUnadded RefusalKind = "unadded"
 
-	// RefusalCriteria reports a task whose definition says nothing about
-	// what finishing it means, a task no definition declares included:
-	// obligations come from the definition, and a task nobody has said "done
-	// means this" about can neither be started nor be accepted.
+	// RefusalIncomplete reports a task whose definition says nothing about
+	// what finishing it means. A task with no acceptance criteria is refused a
+	// start, because nobody has written down what finishing it would mean, and
+	// refused a close, because there is nothing for the evidence to answer.
 	//
 	// Both gates raise it, and each has to be forced separately. A task
-	// claimed over a forced claim:criteria was closable with no results at
-	// all, because with no criteria there is nothing for the evidence rules to
-	// check: one force at claim time reached past the whole close gate. The
-	// honest claim this design settled on is that every bypass is named and
-	// recorded, and a bypass an unrelated force opens in silence is the shape
-	// those rounds rejected (owner, 2026-12-11).
-	RefusalCriteria RefusalKind = "criteria"
+	// started over a forced start:incomplete would otherwise be closable with
+	// no results at all, there being nothing for the acceptance gate to check:
+	// one force at start time would reach past the whole acceptance gate.
+	RefusalIncomplete RefusalKind = "incomplete"
 
-	// RefusalBlocked reports one unresolved prerequisite, and there is one
-	// refusal per prerequisite. Naming it is what keeps a force past one
-	// prerequisite from quietly covering the next.
+	// RefusalBlocked reports one dependency that is not done, and there is one
+	// refusal per dependency. Naming it is what keeps a force past one
+	// dependency from quietly covering the next.
 	RefusalBlocked RefusalKind = "blocked"
 
-	// RefusalUndeclared reports a prerequisite no definition declares, naming
-	// it. It is a kind of its own rather than a blocked prerequisite because
-	// the two call for different work: a blocked one is waited for, and this
-	// one is a line to correct -- a declaration naming an id nothing declares
-	// is an error, and a dependency must name a task that is defined (owner,
-	// 2026-12-14).
+	// RefusalUndeclared reports a dependency on a task the board does not
+	// hold, naming it. It is a kind of its own rather than a blocked
+	// dependency because the two call for different work: a blocked one is
+	// waited for, and this one is a line to correct.
 	//
-	// Such an edge never opens. released answers false for a prerequisite the
-	// graph has no node for, whatever the log says about that id, so a task
-	// behind one is blocked for ever; reporting it as `blocked:BC-99` sent its
-	// reader to look up the progress of a task that does not exist. This
-	// refusal says the id is undeclared, which is almost always a typo for one
-	// that is.
+	// Such an edge never opens -- a dependency is satisfied when the task it
+	// names is done, and no status answers for an id nothing declares -- so a
+	// task behind one is blocked for ever, and reporting it as `blocked:BC-99`
+	// sent its reader to look up the progress of a task that does not exist.
 	//
-	// It is forceable like every other refusal, and it lapses the way every
-	// other one does: once a definition declares the id, this is not raised
-	// again and the override stops being reported (see Unlapsed). The hatch is
-	// the owner's requirement -- no dangling edge without some sort of force
-	// flag -- and a force is the one pitmaster has.
+	// Writing one is refused (Board.Validate), so a board reaches this only
+	// through a log written by something other than these verbs. It is still
+	// forceable, and it lapses the way every other refusal does.
 	RefusalUndeclared RefusalKind = "undeclared"
 
-	// RefusalClaimed reports a claim that stands, naming the claimant for
-	// the same reason: an override of one agent's stale claim is not an
-	// override of the next agent's live one.
+	// RefusalClaimed reports a claim that stands, naming the claimant for the
+	// same reason: an override of one agent's stale claim is not an override
+	// of the next agent's live one.
 	RefusalClaimed RefusalKind = "claimed"
 
-	// RefusalUnregistered reports a claim on a task the log has never
-	// registered. Claiming presupposes registering: the fold reports no
-	// status for such a task and invents none, so a claim that landed on one
-	// would be state that exists and is never reported -- the silent loss
-	// this design refuses everywhere else (owner, 2026-12-11).
-	RefusalUnregistered RefusalKind = "unregistered"
-
-	// RefusalUnclaimed reports a close on a task that holds no live claim.
-	// It is the close gate's first question and the design's third review
-	// focus: without it a draft with no criteria is closable by no results,
-	// which routes around the criteria gate and every blocker at once.
-	//
-	// It is not the whole of that answer. A task claimed over a forced
-	// claim:criteria does hold a live claim, so this refusal passes it and the
-	// evidence rules have no criteria to judge it by; what answers that one is
-	// the close gate's own RefusalCriteria.
+	// RefusalUnclaimed reports a close on a task nobody is working on. It is
+	// the acceptance gate's first question: without it a draft with no
+	// criteria is closable by no results, which routes around the criteria
+	// question and every dependency at once.
 	RefusalUnclaimed RefusalKind = "unclaimed"
 
-	// RefusalCloser reports a close by neither the claimant nor the
-	// controller, naming the closer. The sanctioned handoff has the
-	// implementer claim and the controller close, so the gate accepts that
-	// pair; nothing here depends on the two differing.
-	RefusalCloser RefusalKind = "closer"
-
-	// RefusalUncovered reports a criterion no result covers.
+	// RefusalUncovered reports an acceptance criterion nothing has answered,
+	// naming it. The name is the criterion's own, which is what makes the
+	// refusal readable -- `close:uncovered:scripts` -- and what an override
+	// quotes.
 	RefusalUncovered RefusalKind = "uncovered"
-
-	// RefusalRepeated reports a criterion more than one result covers. It is
-	// a kind of its own rather than part of a count check, because a count
-	// of results against a count of criteria passes two results for the
-	// first criterion and none for the second -- which is exactly the
-	// mistake a hurried close makes.
-	RefusalRepeated RefusalKind = "repeated"
-
-	// RefusalStray reports a result naming a position the criteria list does
-	// not have. Passing over it would keep evidence nothing reads, recorded
-	// against a criterion that does not exist.
-	RefusalStray RefusalKind = "stray"
-
-	// RefusalFailed reports a recorded result whose command exited non-zero.
-	RefusalFailed RefusalKind = "failed"
-
-	// RefusalUnattested reports a criterion no command settles whose result
-	// attests nothing. What the tool records for such a criterion is what
-	// the closer says it checked, and an empty attestation says nothing a
-	// later reader could find false.
-	RefusalUnattested RefusalKind = "unattested"
-
-	// RefusalNoTree reports a result naming a command and no tree. Evidence
-	// naming no tree is unfalsifiable, and the tree is provenance a reader
-	// uses rather than anything a gate verifies (event.go, Result.Tree).
-	RefusalNoTree RefusalKind = "notree"
 )
 
 // Refusal is one reason a gate said no.
 type Refusal struct {
-	// Op is the operation refused, so that the close gate's refusals and the
-	// claim gate's cannot be mistaken for one another in an Overrides field.
-	Op GateOp
+	// Op is the gate that refused, so that the acceptance gate's refusals and
+	// the start gate's cannot be mistaken for one another in an Overrides
+	// field.
+	Op Op
 
 	Kind RefusalKind
 
-	// Subject is what makes a refusal specific where its kind alone does
-	// not: the prerequisite holding the task, the actor whose claim stands.
-	// It is empty where the refusal is about the task itself.
+	// Subject is what makes a refusal specific where its kind alone does not:
+	// the dependency holding the task, the actor whose claim stands, the
+	// criterion nothing answered. It is empty where the refusal is about the
+	// task itself.
 	Subject string
 
 	// Msg is the sentence somebody reads. Nothing compares it.
 	Msg string
 }
-
-// refusalSep separates the parts of a refusal's name.
-const refusalSep = ":"
 
 // Name is the refusal's identity: what a force quotes and what lapsing
 // compares. It is built from the frozen parts only, never from Msg, whose
@@ -180,108 +142,178 @@ func (r Refusal) Name() string {
 	return name + refusalSep + r.Subject
 }
 
-// String is the refusal as a line of output: the sentence first, then the
-// name a force would have to quote, so overriding one is a copy rather than a
-// guess.
-func (r Refusal) String() string { return fmt.Sprintf("%s (%s)", r.Msg, r.Name()) }
-
-// Folded is the log as one read saw it: the tip the read was taken at, and
-// the state its events folded to.
+// String is the refusal as a line of output: the sentence first, then the name
+// a force would have to quote, so overriding one is a copy rather than a guess.
 //
-// The two travel together because a gate decides against the state and
-// appends at the tip. A decision folded from one read but appended at
-// whatever the branch holds now is exactly the race the compare-and-swap
-// exists to catch (log.go, (*Log).AppendAt), so the fields are unexported: a
-// caller able to set a tip beside states it did not come from could hand a
-// gate a decision about a log that no longer exists.
+// The sentence goes through Safe, because it carries a criterion's text, which
+// is free-form and read out of the log -- and the log is a branch people push
+// to (status.go, THE RULE). The name does not, and does not need to: it is
+// what a force quotes back verbatim, and every part of it is an id, an actor
+// or a criterion's name, which the decoder refuses unless it is printable and
+// free of the separator (event.go, Event.validate). That is a guarantee rather
+// than an assumption a print site makes.
+func (r Refusal) String() string { return fmt.Sprintf("%s (%s)", Safe(r.Msg), r.Name()) }
+
+// Folded is the log as one read saw it: the tip the read was taken at, and the
+// board its events folded to.
+//
+// The two travel together because a gate decides against the board and appends
+// at the tip. A decision folded from one read but appended at whatever the
+// branch holds now is exactly the race the compare-and-swap exists to catch
+// (log.go, (*Log).AppendAt), so the fields are unexported: a caller able to
+// set a tip beside a board it did not come from could hand a gate a decision
+// about a log that no longer exists.
 type Folded struct {
-	tip    string
-	states map[string]State
+	tip   string
+	board Board
 }
 
-// FoldLog reads the log and folds it into the state every gate decides
+// FoldLog reads the log and folds it into the board every gate decides
 // against.
 //
-// A log that is not whole is an error here and no gate runs. Read answers
-// with the events it could read beside the refusals, which is right for a
-// report and wrong for a decision: a task could read unclaimed because the
-// claim is the one line that would not decode.
+// A log that is not whole is an error here and no gate runs. Read answers with
+// the events it could read beside the refusals, which is right for a report
+// and wrong for a decision: a task could read unstarted because the start is
+// the one line that would not decode.
 func FoldLog(l *Log) (Folded, error) {
 	events, err := l.Read()
 	if err != nil {
 		return Folded{}, err
 	}
-	return Folded{tip: l.Tip(), states: Fold(events)}, nil
+	return Folded{tip: l.Tip(), board: Fold(events)}, nil
 }
+
+// NewFolded is a board and the tip it was read at, for a caller that has
+// already read the log and does not want to read it twice.
+func NewFolded(tip string, board Board) Folded { return Folded{tip: tip, board: board} }
 
 // Tip is the commit the read was taken at, and so the tip a gate's append is
 // made against.
 func (f Folded) Tip() string { return f.tip }
 
-// States is what the log said about every task it holds events for.
-func (f Folded) States() map[string]State { return f.states }
+// Board is what the log said about every task it holds events for.
+func (f Folded) Board() Board { return f.board }
 
-// ClaimRefusals is every reason the claim gate refuses to start a task, given
-// the definitions, the graph, and the state the log folded to. An empty list
-// is a claim the gate allows.
+// StartRefusals is every reason the start gate refuses to take up a task. An
+// empty list is a start the gate allows.
 //
 // It is exported because it is the whole of the gate's judgment and three
-// callers need it: Claim, which refuses on it; Force, which checks that the
+// callers need it: Start, which refuses on it; Force, which checks that the
 // refusal it is asked to override is one of these; and Unlapsed, which is how
 // an override expires.
 //
 // Every reason is listed rather than the first. A force overrides one refusal
 // at a time, so an implementer meeting three of them needs all three in front
-// of it rather than one per round trip. Registration comes first, being the
-// precondition of every other question; after it the order is Graph.Refine's
-// -- what pitmaster could not read, then what nobody wrote down, then what
-// the task waits for, then who holds it -- which runs from the reasons a
-// reader can do nothing about to the ones they can.
-func ClaimRefusals(g Graph, defs map[string]Def, st map[string]State, id string) []Refusal {
+// of it rather than one per round trip. The order runs from the reasons a
+// reader can do nothing about to the ones they can: that the task is not on
+// the board, that nobody said what finishing it means, what it waits for, and
+// who holds it.
+func StartRefusals(b Board, id string) []Refusal {
 	var out []Refusal
-	if st[id].Status == statusUnregistered {
-		out = append(out, Refusal{Op: OpClaim, Kind: RefusalUnregistered, Msg: fmt.Sprintf(
-			"the log has never registered %s, so there is no task on the board to start", id)})
+	if !b.Declares(id) {
+		out = append(out, Refusal{Op: OpStart, Kind: RefusalUnadded, Msg: fmt.Sprintf(
+			"the board holds no task %s, so there is nothing to start", id)})
 	}
-	if g.Incomplete(id) {
-		out = append(out, Refusal{Op: OpClaim, Kind: RefusalIncomplete, Msg: fmt.Sprintf(
-			"pitmaster did not read the whole of what %s declares, so it cannot say what the task waits for", id)})
+	if def, _ := b.Def(id); len(def.Criteria) == 0 {
+		out = append(out, Refusal{Op: OpStart, Kind: RefusalIncomplete, Msg: id +
+			" carries no acceptance criteria, so nobody has written down what finishing it means"})
 	}
-	switch def, declared := defs[id]; {
-	case !declared:
-		out = append(out, Refusal{Op: OpClaim, Kind: RefusalCriteria, Msg: fmt.Sprintf(
-			"no definition pitmaster read declares %s, so nothing says what finishing it would mean", id)})
-	case len(def.Criteria) == 0:
-		out = append(out, Refusal{Op: OpClaim, Kind: RefusalCriteria, Msg: fmt.Sprintf(
-			"the definition of %s carries no acceptance criteria, so nobody has written down what finishing it means", id)})
-	}
-	for _, on := range g.Unresolved(id, OpClaim, st) {
-		if !g.Declares(on) {
-			out = append(out, Refusal{Op: OpClaim, Kind: RefusalUndeclared, Subject: on, Msg: fmt.Sprintf(
-				"%s declares a prerequisite on %s, which no definition declares, so the edge names no task and can never open", id, on)})
-			continue
-		}
-		out = append(out, Refusal{Op: OpClaim, Kind: RefusalBlocked, Subject: on, Msg: fmt.Sprintf(
-			"%s waits on %s, which has not reached the release its declaration names", id, on)})
-	}
+	out = append(out, dependencyRefusals(b, OpStart, id)...)
 	// A live claim is what StatusInProgress means, and it is the predicate
 	// rather than a claimant on the state: the fold keeps the claimant of a
-	// task that has since merged, and claiming a merged task is the
-	// acceptance path for every ship the migration backfills (fold.go, the
-	// {StatusShipped, Claimed} rule).
-	if st[id].Status == StatusInProgress {
-		out = append(out, Refusal{Op: OpClaim, Kind: RefusalClaimed, Subject: st[id].Claimant, Msg: fmt.Sprintf(
-			"%s is already claimed by %s", id, claimantName(st[id].Claimant))})
+	// task that has since merged, and starting a merged task is the acceptance
+	// path for work somebody else shipped (fold.go, the {StatusShipped,
+	// Started} rule).
+	if st := b.State(id); st.Status == StatusInProgress {
+		out = append(out, Refusal{Op: OpStart, Kind: RefusalClaimed, Subject: st.Claimant, Msg: fmt.Sprintf(
+			"%s is already being worked on by %s", id, claimantName(st.Claimant))})
 	}
 	return out
 }
 
-// Claim records that actor has started a task, refusing wherever the claim
+// CloseRefusals is every reason the acceptance gate refuses to accept a task:
+// whether there is work in progress to accept, whether anybody wrote down what
+// accepting it would mean, what the acceptance waits for, and whether every
+// criterion has an answer.
+//
+// The results of the act in hand are counted as answers. `close -f` is
+// shorthand for recording the rest and accepting in one act, so a criterion
+// this close answers is covered; what is refused is a criterion nothing in the
+// log and nothing in the act answers. Pass none to ask what the board alone
+// says, which is what Unlapsed and a report do.
+//
+// It is one list and not two because every refusal here is one a force may
+// name. A force is written before the close it clears the way for, so it
+// carries no evidence of its own; the refusals it can reach are therefore the
+// ones a gate raises from the board, and `uncovered` is one of them -- the way
+// past a criterion nobody answered is an answer, which the log keeps and a
+// reader can weigh, and the hatch is there for the task whose criterion has
+// stopped being answerable at all.
+func CloseRefusals(b Board, id string, recording []Result) []Refusal {
+	var out []Refusal
+	if !b.Declares(id) {
+		out = append(out, Refusal{Op: OpClose, Kind: RefusalUnadded, Msg: fmt.Sprintf(
+			"the board holds no task %s, so there is nothing to accept", id)})
+	}
+	// A close is made against work in progress, which is what keeps a draft
+	// with no criteria from being closable by no results: there is nothing to
+	// accept. It is the status and not a claimant on the state, as in
+	// StartRefusals: the fold keeps the claimant of a task that has since
+	// merged or been accepted (fold.go, State.Claimant).
+	if status := b.Status(id); status != StatusInProgress {
+		out = append(out, Refusal{Op: OpClose, Kind: RefusalUnclaimed, Msg: fmt.Sprintf(
+			"%s is %s and nobody is working on it, so there is no work to accept", id, statusName(status))})
+	}
+	def, _ := b.Def(id)
+	if len(def.Criteria) == 0 {
+		out = append(out, Refusal{Op: OpClose, Kind: RefusalIncomplete, Msg: id +
+			" carries no acceptance criteria, so there is nothing for the evidence to answer"})
+	}
+	out = append(out, dependencyRefusals(b, OpClose, id)...)
+	for _, c := range def.Criteria {
+		if answeredBy(recording, c.Name) {
+			continue
+		}
+		if _, answered := b.Answer(id, c.Name); answered {
+			continue
+		}
+		out = append(out, Refusal{Op: OpClose, Kind: RefusalUncovered, Subject: c.Name, Msg: fmt.Sprintf(
+			"nothing answers the criterion %q of %s: %s", c.Name, id, normalized(c.Text))})
+	}
+	return out
+}
+
+// dependencyRefusals is what a task waits for, as the named gate refuses it.
+//
+// Both gates ask the same question, which is the whole of what collapsing the
+// dependency's gate dimension means: a dependency holds the start of a task
+// and its acceptance alike, and a task that may not start may not be accepted
+// either.
+func dependencyRefusals(b Board, op Op, id string) []Refusal {
+	var out []Refusal
+	for _, on := range b.Unresolved(id) {
+		if !b.Declares(on) {
+			out = append(out, Refusal{Op: op, Kind: RefusalUndeclared, Subject: on, Msg: fmt.Sprintf(
+				"%s depends on %s, which the board does not hold, so the edge names no task and can never open", id, on)})
+			continue
+		}
+		out = append(out, Refusal{Op: op, Kind: RefusalBlocked, Subject: on, Msg: fmt.Sprintf(
+			"%s waits on %s, which is %s", id, on, statusName(b.Status(on)))})
+	}
+	return out
+}
+
+// answeredBy reports whether the results of the act in hand answer a criterion.
+func answeredBy(results []Result, criterion string) bool {
+	return slices.ContainsFunc(results, func(r Result) bool { return r.Criterion == criterion })
+}
+
+// Start records that actor has taken up a task, refusing wherever the start
 // gate does.
 //
-// The gate is evaluated against the state d folded, and the append is made at
+// The gate is evaluated against the board d folded, and the append is made at
 // the tip d was read at. That is what makes git's compare-and-swap the mutual
-// exclusion between the agents rather than a patch over it: of two claims
+// exclusion between the agents rather than a patch over it: of two starts
 // decided from one read exactly one lands, and the other is ErrLostRace with
 // nothing written. The answer to losing is to read the log and decide again,
 // never to retry the write (log.go, ErrLostRace).
@@ -289,418 +321,105 @@ func ClaimRefusals(g Graph, defs map[string]Def, st map[string]State, id string)
 // A refusal that an unlapsed force on the task already names is not a refusal
 // here. That is what the escape hatch is for, and the override stays on the
 // record either way: State.Forced is never cleared.
-func Claim(l *Log, d Folded, g Graph, defs map[string]Def, id, actor string) error {
+func Start(l *Log, d Folded, id, actor string) error {
 	if err := named(id, actor); err != nil {
 		return err
 	}
-	if standing := notOverridden(ClaimRefusals(g, defs, d.states, id), d.states[id].ForcedOver); len(standing) > 0 {
-		return refused(OpClaim, id, standing)
+	st := d.board.State(id)
+	if standing := notOverridden(StartRefusals(d.board, id), st.ForcedOver); len(standing) > 0 {
+		return refused(OpStart, id, standing)
 	}
-	e := Event{Task: id, Kind: Claimed, Actor: actor}
-	// The pin is the obligations the claim was made against, in the shape a
-	// close pins, so that the two are comparable and "the list that binds is
-	// the one the claim saw" has a mechanism behind it rather than only a
-	// sentence (owner, 2026-12-11).
-	//
-	// It is not Def.Hash, which also covers the blockers. Comparing two
-	// judgments through that one would report a difference whenever a
-	// dependency line was rewritten, which says nothing about what the task
-	// had to satisfy: the noisy report this design rejects (see CriteriaPin).
-	//
-	// A task no definition declares pins nothing, as in Close: the pin of an
-	// empty list would record the judgment as though a definition had been
-	// read and found to ask for nothing. Claiming one takes a force.
-	if def, declared := defs[id]; declared {
-		e.DefHash = CriteriaPin(id, def.Criteria)
-	}
-	return l.AppendAt(d.tip, e)
+	def, _ := d.board.Def(id)
+	// The pin is the obligations the start was made against, in the shape an
+	// acceptance pins, so that the two are comparable and "the list that binds
+	// is the one the implementer saw" has a mechanism behind it rather than
+	// only a sentence.
+	return l.AppendAt(d.tip, Event{
+		Task: id, Kind: Started, Actor: actor,
+		CriteriaPin: CriteriaPin(def.ID, def.Criteria),
+	})
 }
 
-// Unclaim gives up the claim on a task, which is the `release` verb: the task
-// goes back to unclaimed, and the same agent re-dispatched or another one can
-// claim it again. The function is not called Release because that word is
-// already the release condition a blocker waits for (def.go, Release), and
-// the two have nothing to do with one another.
+// Stop gives up the claim on a task: it goes back to being startable, and the
+// same agent re-dispatched or another one can take it up again.
 //
-// It writes a Retracted event and not a Released one. Released records a
-// blocker opening and says nothing about the claim on the task it names
-// (owner, 2026-12-10); Retracted withdraws the task's last advancing
-// judgment, whichever it was, and on a claimed task that judgment is the
-// claim (controller, 2026-12-11). An implementer dying mid-task is routine
-// here, so this path works with no force at all: a force for the ordinary
-// case is how the override becomes standard procedure in week one.
-//
-// Only a claimed task has a claim to give up. A Retracted event met by an
-// accepted task withdraws its acceptance, which is a different act with its
-// own verb, so a release that met one would quietly un-accept the task.
-func Unclaim(l *Log, d Folded, id, actor, reason string) error {
+// It is a kind of its own rather than a retraction, because the two withdraw
+// different things: a retraction withdraws an acceptance, and this withdraws
+// the claim. An implementer dying mid-task is routine, so this path works with
+// no force at all -- a force for the ordinary case is how an override becomes
+// standard procedure in week one -- and a stop on work that has already merged
+// leaves it merged and unaccepted rather than calling it startable (fold.go,
+// letGo).
+func Stop(l *Log, d Folded, id, actor, reason string) error {
 	if err := named(id, actor); err != nil {
 		return err
 	}
 	if strings.TrimSpace(reason) == "" {
 		return errors.New("giving up a claim records why the task is going back in the queue, and no reason was given")
 	}
-	if status := d.states[id].Status; status != StatusInProgress {
-		return fmt.Errorf("%w: %s is %s and holds no claim to give up", ErrRefused, id, statusName(status))
+	if st := d.board.State(id); st.Claimant == "" || (st.Status != StatusInProgress && st.Status != StatusShipped) {
+		return fmt.Errorf("%w: %s is %s and nobody holds it", ErrRefused, Safe(id), statusName(d.board.Status(id)))
 	}
-	return l.AppendAt(d.tip, Event{Task: id, Kind: Retracted, Actor: actor, Reason: reason})
+	return l.AppendAt(d.tip, Event{Task: id, Kind: Stopped, Actor: actor, Reason: reason})
 }
 
-// CloseRefusals is every reason the close gate refuses to accept a task that
-// the board alone decides: whether there is a claim to close against, whether
-// anybody wrote down what accepting it would mean, and what the acceptance
-// waits for. An empty list is not a close the gate allows, because the
-// evidence is the other half of the question and Close judges that against
-// the criteria.
+// Record writes results for a task that stays in progress.
 //
-// It is kept apart from the evidence for one reason: these are the refusals a
-// force can name. A force is written before the close it clears the way for,
-// so it carries no results, and a refusal about the evidence in hand is one
-// no gate could have raised in that call -- which is the check Force makes.
+// A result is recorded when it happens rather than assembled at the end: one
+// assembled at close time is a claim about runs whose output nobody still has,
+// against trees that have since moved, while one recorded as it happens names
+// the tree it actually ran against.
 //
-// The criteria refusal is here rather than with the evidence because it is a
-// fact about the board: whether there are obligations at all. That also makes
-// it forceable, which it has to be, since a task whose plan heading was
-// renamed mid-way would otherwise be unclosable for ever -- and a gate with no
-// hatch is routed around outside the tool, where nothing records it. What the
-// hatch costs is a second override, named and recorded, which goes on being
-// reported for as long as the criteria are missing (see Unlapsed).
-//
-// The order is the claim gate's: what pitmaster could not read, then what the
-// board does not hold, then what nobody wrote down, then what the task waits
-// for.
-func CloseRefusals(g Graph, defs map[string]Def, st map[string]State, id string) []Refusal {
-	var out []Refusal
-	// A flagged or unparsed declaration yields no blockers at all, so an
-	// unread declaration reads as "nothing holds the close". The claim gate
-	// fails safe towards blocked for that reason and the close gate cannot
-	// afford to do otherwise: the alternative is accepting a task whose
-	// acceptance an edge nobody read was holding (graph.go, Graph.Unresolved).
-	if g.Incomplete(id) {
-		out = append(out, Refusal{Op: OpClose, Kind: RefusalIncomplete, Msg: fmt.Sprintf(
-			"pitmaster did not read the whole of what %s declares, so it cannot say what holds the acceptance", id)})
-	}
-	// A close is made against a claim, which is what keeps a draft with no
-	// criteria from being closable by no results: there is nothing to close.
-	// It is the status and not a claimant on the state, as in ClaimRefusals:
-	// the fold keeps the claimant of a task that has since merged or been
-	// accepted (fold.go, State.Claimant).
-	if st[id].Status != StatusInProgress {
-		out = append(out, Refusal{Op: OpClose, Kind: RefusalUnclaimed, Msg: fmt.Sprintf(
-			"%s is %s and holds no claim to close against", id, statusName(st[id].Status))})
-	}
-	// The list that binds is the definition's, so an empty one is an
-	// acceptance against no obligations at all. Both emptinesses answer to one
-	// refusal, as in ClaimRefusals, so that one force covers whichever shape
-	// the task is in.
-	switch def, declared := defs[id]; {
-	case !declared:
-		out = append(out, Refusal{Op: OpClose, Kind: RefusalCriteria, Msg: fmt.Sprintf(
-			"no definition pitmaster read declares %s, so nothing says what accepting it would mean", id)})
-	case len(def.Criteria) == 0:
-		out = append(out, Refusal{Op: OpClose, Kind: RefusalCriteria, Msg: fmt.Sprintf(
-			"the definition of %s carries no acceptance criteria, so there is nothing for the evidence to answer", id)})
-	}
-	for _, on := range g.Unresolved(id, OpClose, st) {
-		if !g.Declares(on) {
-			out = append(out, Refusal{Op: OpClose, Kind: RefusalUndeclared, Subject: on, Msg: fmt.Sprintf(
-				"%s declares a prerequisite on %s, which no definition declares, so the edge names no task and can never open", id, on)})
-			continue
-		}
-		out = append(out, Refusal{Op: OpClose, Kind: RefusalBlocked, Subject: on, Msg: fmt.Sprintf(
-			"%s cannot be accepted while %s has not reached the release its declaration names", id, on)})
-	}
-	return out
-}
-
-// Closing is what one close says about itself: who is recording it, who else
-// the handoff sanctions, the criteria list the closer read, and the evidence.
-//
-// The results are recorded and not produced. The tool does not run the
-// commands: a multi-minute build would queue behind one host-wide lock and
-// would run against a main another change may have broken, so a close
-// supplies the result of a run that already happened (design, "Acceptance
-// criteria, and what checked means").
-type Closing struct {
-	// Closer is the actor recording the acceptance, and the Actor of the
-	// event. Nothing here depends on it differing from the claimant: every
-	// agent and the owner share one credential (event.go, Event.Actor).
-	Closer string
-
-	// Controller is the one other actor the gate accepts, and empty where a
-	// repository names none -- then only the claimant may close. The
-	// implementer claims and the controller ships and closes, so a gate that
-	// refused every closer but the claimant would make the only sanctioned
-	// handoff illegal.
-	Controller string
-
-	// Criteria is the list the closer read, where it recorded one. It is
-	// reported against the list that binds and never adjudicated.
-	Criteria []Criterion
-
-	// Results is the evidence: one result per criterion of the list that
-	// binds, each answering the criterion at its own position.
-	Results []Result
-}
-
-// Close records a task accepted against its criteria, refusing wherever the
-// close gate does.
-//
-// The list that binds is the definition's. Criteria live in the tracked
-// repository and change through a reviewed pull request, which is the whole
-// of the owner's requirement that changing them cost a review; a close judged
-// against a list the closer brought with it would be a close against
-// obligations nobody reviewed. Where the two differ the difference is
-// recorded on the event and the close is NOT refused: carrying criteria into
-// the definition file in the task's own pull request is exactly what the
-// design asks for, so refusing a close for it would refuse the design
-// (design, "Criteria that land in the work's own pull request change their
-// own hash"). Which of the two texts is the better statement of the
-// obligation is not a question any program can answer, and nothing here
-// tries: see CriteriaDrift.
-//
-// The event pins the criteria content and not the whole definition, for the
-// same reason. A definition hash moves when a dependency line is rewritten,
-// and that says nothing about what the task had to satisfy.
-//
-// As in Claim, the gate is evaluated against the state d folded and the
-// append is made at the tip d was read at, so of two closes decided from one
-// read exactly one lands and the other is ErrLostRace with nothing written.
-func Close(l *Log, d Folded, g Graph, defs map[string]Def, id string, c Closing) error {
-	if err := named(id, c.Closer); err != nil {
+// No gate stands in front of it. The evidence is checked against the criteria
+// that bind -- a result names a criterion the task declares and says something
+// -- and nothing else is refused: holding back an answer somebody has would
+// make the honest act the awkward one, and the acceptance gate is where what
+// the answers add up to is decided.
+func Record(l *Log, d Folded, id, actor string, results []Result) error {
+	if err := named(id, actor); err != nil {
 		return err
 	}
-	def, declared := defs[id]
-	st := d.states[id]
-	standing := notOverridden(slices.Concat(
-		CloseRefusals(g, defs, d.states, id),
-		closingRefusals(id, def.Criteria, st.Claimant, c),
-	), st.ForcedOver)
-	if len(standing) > 0 {
-		return refused(OpClose, id, standing)
-	}
-	e := Event{
-		Task: id, Kind: Done, Actor: c.Closer, Evidence: c.Results,
-		Reason: driftReason(id, CriteriaDrift(def.Criteria, c.Criteria)),
-	}
-	// A task no definition declares pins nothing, for Claim's reason: the
-	// pin of an empty list would record the judgment as though a definition
-	// had been read and found to ask for nothing.
-	if declared {
-		e.DefHash = CriteriaPin(id, def.Criteria)
+	e := Event{Task: id, Kind: Recorded, Actor: actor, Results: results}
+	if err := d.board.Validate([]Event{e}); err != nil {
+		return err
 	}
 	return l.AppendAt(d.tip, e)
 }
 
-// closingRefusals is every reason the gate refuses the close in hand rather
-// than the board: who is closing, and whether the evidence answers the
-// criteria that bind.
+// Close records a task accepted against its criteria, refusing wherever the
+// acceptance gate does.
 //
-// Each criterion is answered exactly once. A count of results against a count
-// of criteria passes two results for the first criterion and none for the
-// second, so coverage is counted per criterion and both shapes are named.
+// The results it carries are recorded with the acceptance, which is what makes
+// `close -f` shorthand for recording the rest and accepting in one act. The
+// criteria that bind are the board's, and the acceptance pins them: criteria
+// can be rewritten, and without the pin a rewrite would silently re-interpret
+// a judgment already made.
 //
-// These refusals are not ones a force can name, because a force carries no
-// evidence and so cannot raise them (see Force). That is the narrower hatch
-// on purpose: the way past a criterion that did not pass is a result that
-// says what did happen, which the log keeps and a reader can weigh, rather
-// than an override that records only that somebody went ahead.
+// Nothing here judges an answer. `exit: 0` sits inside a result's data, which
+// this package does not read, and `exit: 1` is as acceptable to the gate as
+// `exit: 0`; what checks the answers is a person reading them before closing.
+// The gate is bookkeeping, and the design says so rather than implying
+// otherwise.
 //
-// A name is reported once. Two results for one criterion that both exited
-// non-zero are one repeated criterion and one failure, not a list that says
-// the same thing twice.
-func closingRefusals(id string, criteria []Criterion, claimant string, c Closing) []Refusal {
-	var out []Refusal
-	seen := make(map[string]struct{}, len(c.Results))
-	add := func(kind RefusalKind, subject, msg string) {
-		r := Refusal{Op: OpClose, Kind: kind, Subject: subject, Msg: msg}
-		if _, held := seen[r.Name()]; held {
-			return
-		}
-		seen[r.Name()] = struct{}{}
-		out = append(out, r)
+// As in Start, the gate is evaluated against the board d folded and the append
+// is made at the tip d was read at, so of two closes decided from one read
+// exactly one lands and the other is ErrLostRace with nothing written.
+func Close(l *Log, d Folded, id, actor, reason string, results []Result) error {
+	if err := named(id, actor); err != nil {
+		return err
 	}
-
-	// A task nobody holds has no claimant to compare the closer with, and
-	// CloseRefusals has already refused it; naming an unsanctioned closer
-	// for a task nobody claimed would read as a second, different fault.
-	if claimant != "" && c.Closer != claimant && (c.Controller == "" || c.Closer != c.Controller) {
-		add(RefusalCloser, c.Closer, fmt.Sprintf(
-			"%s is claimed by %s, and %s is neither the claimant nor the controller",
-			id, claimantName(claimant), c.Closer))
+	e := Event{Task: id, Kind: Closed, Actor: actor, Reason: reason, Results: results}
+	if err := d.board.Validate([]Event{e}); err != nil {
+		return err
 	}
-
-	covering := make(map[int]int, len(c.Results))
-	for _, r := range c.Results {
-		covering[r.Criterion]++
+	st := d.board.State(id)
+	if standing := notOverridden(CloseRefusals(d.board, id, results), st.ForcedOver); len(standing) > 0 {
+		return refused(OpClose, id, standing)
 	}
-	for i := range criteria {
-		switch n := covering[i]; {
-		case n == 0:
-			add(RefusalUncovered, strconv.Itoa(i), fmt.Sprintf(
-				"no result covers criterion %d of %s: %s", i, id, normalized(criteria[i].Text)))
-		case n > 1:
-			add(RefusalRepeated, strconv.Itoa(i), fmt.Sprintf(
-				"%d results cover criterion %d of %s, and a criterion is answered once", n, i, id))
-		}
-	}
-
-	for _, r := range c.Results {
-		if r.Criterion < 0 || r.Criterion >= len(criteria) {
-			add(RefusalStray, strconv.Itoa(r.Criterion), fmt.Sprintf(
-				"a result covers criterion %d, and %s carries %d", r.Criterion, id, len(criteria)))
-			continue
-		}
-		if r.ExitCode != 0 {
-			add(RefusalFailed, strconv.Itoa(r.Criterion), fmt.Sprintf(
-				"the result for criterion %d of %s records exit code %d", r.Criterion, id, r.ExitCode))
-		}
-		if len(r.Command) > 0 && strings.TrimSpace(r.Tree) == "" {
-			add(RefusalNoTree, strconv.Itoa(r.Criterion), fmt.Sprintf(
-				"the result for criterion %d of %s names a command and no tree it ran against", r.Criterion, id))
-		}
-		if len(criteria[r.Criterion].Command) == 0 && strings.TrimSpace(r.Attested) == "" {
-			add(RefusalUnattested, strconv.Itoa(r.Criterion), fmt.Sprintf(
-				"criterion %d of %s is settled by an attestation, and its result attests nothing", r.Criterion, id))
-		}
-	}
-	return out
+	def, _ := d.board.Def(id)
+	e.CriteriaPin = CriteriaPin(def.ID, def.Criteria)
+	return l.AppendAt(d.tip, e)
 }
-
-// criteriaDomain separates this hash from the event id's and the whole
-// definition's: see Event.ID.
-const criteriaDomain = "pitmaster.criteria"
-
-// CriteriaPin pins the obligations a judgment was made against: a task's id
-// and its acceptance criteria, and nothing else.
-//
-// It is not Def.Hash, which covers the task's blockers too. A judgment pinned
-// to that one is unpinned by a rewritten dependency line, and a rewritten
-// dependency line says nothing about what the task had to satisfy. The id is
-// in for Def.Hash's reason: two tasks with identical criteria must not share
-// a pin and let a mix-up between them pass unseen.
-//
-// Whitespace inside a criterion's text is normalized away, because reflowing
-// a line is not a change to the obligation; a command's arguments are pinned
-// exactly, because whitespace inside an argument is part of the argument
-// (def.go, Def.Hash).
-func CriteriaPin(id string, criteria []Criterion) string {
-	buf := make([]byte, 0, 256)
-	buf = appendFramed(buf, criteriaDomain)
-	buf = appendFramed(buf, id)
-	buf = appendFramed(buf, strconv.Itoa(len(criteria)))
-	for _, c := range criteria {
-		buf = appendFramed(buf, normalized(c.Text))
-		buf = appendFramed(buf, strconv.Itoa(len(c.Command)))
-		for _, arg := range c.Command {
-			buf = appendFramed(buf, arg)
-		}
-	}
-	sum := sha256.Sum256(buf)
-	return hex.EncodeToString(sum[:])
-}
-
-// CriteriaChange is one position at which the criteria a close read differ
-// from the ones that bind. Both texts are carried as written, because the
-// whole of what this is for is a person reading them side by side.
-type CriteriaChange struct {
-	// Criterion is the position in both lists.
-	Criterion int
-
-	// Binding is the obligation the definition carries at that position and
-	// Closing the one the closer read there. Either is empty where its list
-	// is the shorter: a criterion added or removed is a difference like any
-	// other.
-	Binding string
-	Closing string
-}
-
-// CriteriaDrift reports every position at which the list that binds and the
-// list a close read differ.
-//
-// It never says which is right, and no caller may read it as saying so. No
-// program can tell a criterion that was reworded from one that was weakened,
-// so the tool shows the difference and leaves the judgment to a person; no
-// gate refuses on it (see Close).
-//
-// A close that recorded no list reports nothing. That is the absence of a
-// second list to compare rather than a finding that the two agree.
-//
-// Whitespace is normalized before the comparison and the texts are reported
-// as written, so a reflowed line is not a difference while a reworded one is
-// shown in the wording a reviewer will recognize.
-func CriteriaDrift(binding, closing []Criterion) []CriteriaChange {
-	if len(closing) == 0 {
-		return nil
-	}
-	var out []CriteriaChange
-	for i := range max(len(binding), len(closing)) {
-		b, haveB := criterionAt(binding, i)
-		c, haveC := criterionAt(closing, i)
-		if haveB && haveC && normalized(b.Text) == normalized(c.Text) && slices.Equal(b.Command, c.Command) {
-			continue
-		}
-		out = append(out, CriteriaChange{
-			Criterion: i,
-			Binding:   obligation(b, haveB),
-			Closing:   obligation(c, haveC),
-		})
-	}
-	return out
-}
-
-// criterionAt reads one position of a list, reporting whether the list is
-// long enough to hold it. A position a list does not have is a criterion
-// added or removed, which is a difference rather than an empty criterion.
-func criterionAt(criteria []Criterion, i int) (Criterion, bool) {
-	if i < 0 || i >= len(criteria) {
-		return Criterion{}, false
-	}
-	return criteria[i], true
-}
-
-// obligation renders one criterion for a person to read: its text as
-// written, and the command that settles it where there is one. A position
-// neither list holds renders empty.
-func obligation(c Criterion, have bool) string {
-	if !have {
-		return ""
-	}
-	if len(c.Command) == 0 {
-		return c.Text
-	}
-	return fmt.Sprintf("%s [%s]", c.Text, strings.Join(c.Command, " "))
-}
-
-// driftReason is the difference as the event records it, so the log carries
-// what a reader needs without having to find the two lists again -- one of
-// which lives on a branch that may be gone by the time anybody asks. A close
-// whose criteria match the ones that bind records nothing.
-func driftReason(id string, changes []CriteriaChange) string {
-	if len(changes) == 0 {
-		return ""
-	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "the criteria this close read differ from the ones %s is bound by, which is recorded and not adjudicated:", id)
-	for _, ch := range changes {
-		fmt.Fprintf(&b, "\ncriterion %d binds %s and the close read %s",
-			ch.Criterion, sideOrNothing(ch.Binding), sideOrNothing(ch.Closing))
-	}
-	return b.String()
-}
-
-// sideOrNothing renders one side of a difference, naming a criterion the list
-// does not have rather than rendering it as an empty pair of quotes.
-func sideOrNothing(text string) string {
-	if text == "" {
-		return "nothing"
-	}
-	return strconv.Quote(text)
-}
-
-// normalized collapses the whitespace inside a criterion's text, so that
-// reflowing a line is not a change to the obligation it states.
-func normalized(text string) string { return strings.Join(strings.Fields(text), " ") }
 
 // Retraction is what one retraction reports.
 //
@@ -725,11 +444,6 @@ type Retraction struct {
 
 // Dependent is one task that waits on a retraction's subject and had already
 // started.
-//
-// The edge is not carried. Whether a particular edge closes again depends on
-// the status the withdrawal folded the prerequisite back to, which this
-// package does not predict for Retraction's reason; what holds a dependent now
-// is Graph.Unresolved's answer, asked of the board as it stands.
 type Dependent struct {
 	Task string
 
@@ -740,125 +454,94 @@ type Dependent struct {
 	Claimant string
 }
 
-// ClaimedDependents lists the tasks that declare a blocker on id and whose own
-// work has started: claimed, merged, or accepted.
+// StartedDependents lists the tasks that depend on id and whose own work has
+// begun: in progress, merged, or accepted.
 //
-// Merged and accepted count as started, and that is the point of the list
-// rather than a widening of it. A dependent that shipped on the strength of
-// the judgment being withdrawn is the one somebody most needs to be told
-// about, and a test for a live claim would pass over it: the fold reports such
-// a task as shipped or accepted while keeping the claimant that started it. A
-// task nobody has started is left out, there being no work done against the
-// judgment and so nothing for anybody to decide.
+// Merged and accepted count as begun, and that is the point of the list rather
+// than a widening of it. A dependent that shipped on the strength of the
+// judgment being withdrawn is the one somebody most needs to be told about,
+// and a test for a live claim would pass over it. A task nobody has started is
+// left out, there being no work done against the judgment and so nothing for
+// anybody to decide.
 //
-// A dependent is named once however many edges it declares, because what a
-// reader does with the list is decide about the task. The order is the ids',
-// not a map's, so two readers of one log agree about what it said.
-//
-// It is exported because the finding outlives the call. Reconciliation reports
-// one per dependent long after the retraction landed and from the log alone,
-// so this has to be a question about a board rather than something only the
-// writer of the event could answer.
-func ClaimedDependents(g Graph, st map[string]State, id string) []Dependent {
+// It is exported because the finding outlives the call: reconciliation reports
+// one per dependent long after the retraction landed and from the log alone.
+func StartedDependents(b Board, id string) []Dependent {
 	var out []Dependent
-	for _, dependent := range slices.Sorted(maps.Keys(g.nodes)) {
-		waits := slices.ContainsFunc(g.nodes[dependent].blockers, func(b Blocker) bool { return b.Task == id })
-		if !waits || !started(st[dependent].Status) {
+	for _, dependent := range b.Dependents(id) {
+		st := b.State(dependent)
+		if !begun(b.Status(dependent)) {
 			continue
 		}
-		out = append(out, Dependent{
-			Task:     dependent,
-			Status:   st[dependent].Status,
-			Claimant: st[dependent].Claimant,
-		})
+		out = append(out, Dependent{Task: dependent, Status: b.Status(dependent), Claimant: st.Claimant})
 	}
 	return out
 }
 
-// started reports whether anybody has begun work on a task, which is what
+// begun reports whether anybody has started work on a task, which is what
 // makes it a dependent worth reporting.
-func started(s Status) bool {
+func begun(s Status) bool {
 	switch s {
 	case StatusInProgress, StatusShipped, StatusDone:
 		return true
+	case statusUnadded, StatusDraft, StatusBlocked, StatusReady:
+		return false
 	default:
 		return false
 	}
 }
 
-// Retract withdraws a task's acceptance, which is the `retract` verb.
+// Retract withdraws a task's acceptance.
 //
 // The fold returns the task to the status it held before the judgment -- in
 // the ordinary case the claim it was accepted from, which stands, so the
-// claimant can put the work right and close again. A task whose acceptance was
-// backfilled goes back to being a draft, there having been no claim before it.
+// claimant can put the work right and close again.
 //
-// Only an accepted task has an acceptance to withdraw. A claimed task's last
-// advancing judgment is the claim, and giving that up is Unclaim's act, with
-// its own reason and its own message: the fold's {StatusInProgress, Retracted}
-// row withdraws the claim rather than restoring a prior status, so a retraction
-// that took a claimed task would quietly release it instead. Under every other
-// status a Retracted event folds to no change at all, which would put a
+// Only an accepted task has an acceptance to withdraw. Giving up a claim is
+// Stop's act, with its own reason and its own message, and under every other
+// status a Retracted event folds to no change at all -- which would put a
 // withdrawal in the log that withdrew nothing.
 //
-// That refusal carries no name and no force can reach it, unlike the claim and
-// close gates'. A force lets somebody past a gate that is holding up work
-// which ought to proceed; here there is no work to let past, because a task
-// with no judgment has nothing to withdraw and the event would change nothing.
+// That refusal carries no name and no force can reach it, unlike the two
+// gates'. A force lets somebody past a gate that is holding up work which
+// ought to proceed; here there is no work to let past, because a task with no
+// judgment has nothing to withdraw and the event would change nothing.
 //
 // Dependents are reported and never cascaded: unwinding work other agents
 // started is worse than surfacing it, so the retraction succeeds, the
 // dependents are left exactly as they are, and the judgment about them stays
-// with a person (design, "Retraction is an explicit event").
-//
-// As in Claim and Close, the gate is evaluated against the state d folded and
-// the append is made at the tip d was read at, so of two retractions decided
-// from one read exactly one lands and the other is ErrLostRace with nothing
-// written. A retraction that does not land reports nothing, so that no caller
-// can print dependents for an event the log does not hold.
-func Retract(l *Log, d Folded, g Graph, id, actor, reason string) (Retraction, error) {
+// with a person.
+func Retract(l *Log, d Folded, id, actor, reason string) (Retraction, error) {
 	if err := named(id, actor); err != nil {
 		return Retraction{}, err
 	}
 	if strings.TrimSpace(reason) == "" {
 		return Retraction{}, errors.New("withdrawing a judgment records why it no longer stands, and no reason was given")
 	}
-	switch status := d.states[id].Status; status {
-	case StatusDone:
-	case StatusInProgress:
-		return Retraction{}, fmt.Errorf("%w: %s is claimed and holds no acceptance to withdraw: giving up a claim is the release verb",
-			ErrRefused, id)
-	default:
-		return Retraction{}, fmt.Errorf("%w: %s is %s and holds no acceptance to withdraw",
-			ErrRefused, id, statusName(status))
+	if status := d.board.Status(id); status != StatusDone {
+		return Retraction{}, fmt.Errorf("%w: %s is %s and holds no acceptance to withdraw: giving up a claim is the stop verb",
+			ErrRefused, Safe(id), statusName(status))
 	}
 	if err := l.AppendAt(d.tip, Event{Task: id, Kind: Retracted, Actor: actor, Reason: reason}); err != nil {
 		return Retraction{}, err
 	}
-	return Retraction{Task: id, Dependents: ClaimedDependents(g, d.states, id)}, nil
+	return Retraction{Task: id, Dependents: StartedDependents(d.board, id)}, nil
 }
 
 // Force records an override of one refusal a gate raised. It is the design's
-// escape hatch, and the point of it is not to make the gate unbreakable but
-// to make breaking it leave a mark: a gate with no hatch gets routed around
+// escape hatch, and the point of it is not to make the gate unbreakable but to
+// make breaking it leave a mark: a gate with no hatch gets routed around
 // outside the tool, where nothing records it at all.
 //
-// It records the override and does not act on it. The claim or close that
-// follows is an ordinary one, which finds the refusal covered; keeping the
-// two apart is what makes the exception a line in the log rather than a flag
-// on a command.
+// It records the override and does not act on it. The start or close that
+// follows is an ordinary one, which finds the refusal covered; keeping the two
+// apart is what makes the exception a line in the log rather than a flag on a
+// command.
 //
 // The refusal named must be one the gate raised in this call, and the refusal
-// the gate raised carries its subject -- which prerequisite, which claimant --
-// so an override is as narrow as the reason for it.
-//
-// The gate is named because a refusal belongs to one of them. Every name is
-// namespaced by its operation, so a force quoting a claim:* refusal can
-// neither satisfy a close gate nor lapse against one, and naming the gate is
-// what keeps the check above about the gate actually being forced: without it
-// a legitimate override of a close refusal would be refused for not being
-// something the claim gate raised (owner, 2026-12-11).
-func Force(l *Log, d Folded, g Graph, defs map[string]Def, op GateOp, id, actor, reason, overrides string) error {
+// the gate raised carries its subject -- which dependency, which claimant,
+// which criterion -- so an override is as narrow as the reason for it.
+func Force(l *Log, d Folded, op Op, id, actor, reason, overrides string) error {
 	if err := named(id, actor); err != nil {
 		return err
 	}
@@ -868,32 +551,32 @@ func Force(l *Log, d Folded, g Graph, defs map[string]Def, op GateOp, id, actor,
 	if strings.TrimSpace(overrides) == "" {
 		return errors.New("a force names the refusal it overrides, and no refusal was named")
 	}
-	raised, err := gateRefusals(op, g, defs, d.states, id)
+	raised, err := gateRefusals(op, d.board, id)
 	if err != nil {
 		return err
 	}
 	if !raises(raised, overrides) {
-		return fmt.Errorf("%w: a force names a refusal the gate raised, and the %s gate did not raise %q for %s: it raised %s",
-			ErrRefused, op, overrides, id, raisedNames(raised))
+		return fmt.Errorf("%w: a force names a refusal the gate raised, and the %s gate did not raise %s for %s: it raised %s",
+			ErrRefused, op, Shown(overrides), Safe(id), raisedNames(raised))
 	}
 	return l.AppendAt(d.tip, Event{Task: id, Kind: Forced, Actor: actor, Reason: reason, Overrides: overrides})
 }
 
 // gateRefusals is one named gate's refusals, for the two callers that ask
-// about a gate rather than implement one: Force, which checks that the
-// refusal it is asked to override is one that gate raised, and Unlapsed,
-// which asks both.
+// about a gate rather than implement one: Force, which checks that the refusal
+// it is asked to override is one that gate raised, and Unlapsed, which asks
+// both.
 //
-// A gate this binary does not have is a usage error and not a refusal. A
-// force naming one is a command nobody could have meant, and answering it
-// with ErrRefused would put a typo on the footing the exit-code contract
-// keeps for an unmet gate.
-func gateRefusals(op GateOp, g Graph, defs map[string]Def, st map[string]State, id string) ([]Refusal, error) {
+// A gate this binary does not have is a usage error and not a refusal. A force
+// naming one is a command nobody could have meant, and answering it with
+// ErrRefused would put a typo on the footing the exit-code contract keeps for
+// an unmet gate.
+func gateRefusals(op Op, b Board, id string) ([]Refusal, error) {
 	switch op {
-	case OpClaim:
-		return ClaimRefusals(g, defs, st, id), nil
+	case OpStart:
+		return StartRefusals(b, id), nil
 	case OpClose:
-		return CloseRefusals(g, defs, st, id), nil
+		return CloseRefusals(b, id, nil), nil
 	default:
 		return nil, fmt.Errorf("a force names the gate it overrides, and %q is not a gate this binary has", op)
 	}
@@ -904,26 +587,26 @@ func gateRefusals(op GateOp, g Graph, defs map[string]Def, st map[string]State, 
 // have lapsed and are not reported.
 //
 // Both gates are asked. An override names one gate's refusal and the names
-// cannot be mistaken for one another, so asking the claim gate alone would
+// cannot be mistaken for one another, so asking the start gate alone would
 // report every close override as lapsed from the moment it was written --
-// which is the one way an override can disappear without the refusal it
-// covers having stopped holding.
+// which is the one way an override can disappear without the refusal it covers
+// having stopped holding.
 //
 // Lapsing is what keeps the hatch from becoming the route. An override is
-// recorded against the refusal it names, so a force past "V21 holds this"
-// stops being reported the moment V21 reaches the release its declaration
-// asks for, and the reconciliation check -- which reports an unlapsed force --
-// goes quiet with nobody having to acknowledge anything.
+// recorded against the refusal it names, so a force past "V21 holds this" stops
+// being reported the moment V21 is accepted, and the reconciliation check --
+// which reports an unlapsed force -- goes quiet with nobody having to
+// acknowledge anything.
 //
 // That a task's state once rested on an override does not lapse with it:
 // State.Forced is never cleared, because an exception that disappears on the
 // next ordinary event is an exception nobody can audit.
-func Unlapsed(g Graph, defs map[string]Def, st map[string]State, id string) []string {
-	over := st[id].ForcedOver
+func Unlapsed(b Board, id string) []string {
+	over := b.State(id).ForcedOver
 	if len(over) == 0 {
 		return nil
 	}
-	raised := slices.Concat(ClaimRefusals(g, defs, st, id), CloseRefusals(g, defs, st, id))
+	raised := slices.Concat(StartRefusals(b, id), CloseRefusals(b, id, nil))
 	var standing []string
 	for _, name := range over {
 		if raises(raised, name) {
@@ -934,9 +617,15 @@ func Unlapsed(g Graph, defs map[string]Def, st map[string]State, id string) []st
 }
 
 // named refuses a call that does not say which task it is about or who is
-// acting. Both are usage errors rather than refusals: a gate cannot judge a
-// task it was not given, and an event with no Actor records a transition
-// nobody is attributable for, which is the whole of what Actor is for.
+// acting, or that spells either in a way the log will not hold. Both are usage
+// errors rather than refusals: a gate cannot judge a task it was not given,
+// and an event with no Actor records a transition nobody is attributable for,
+// which is the whole of what Actor is for.
+//
+// The spelling rules are the reader's own, so that a gate cannot admit what
+// the fold will refuse. The append checks them again -- it has to, being the
+// one door every writer goes through -- and this one is here so that the
+// refusal names the argument that is wrong before a log is read at all.
 func named(id, actor string) error {
 	if strings.TrimSpace(id) == "" {
 		return errors.New("a gate decides about one task, and no task was given")
@@ -944,13 +633,16 @@ func named(id, actor string) error {
 	if strings.TrimSpace(actor) == "" {
 		return errors.New("every event records who acted, and no actor was given")
 	}
-	return nil
+	if err := ValidID(id); err != nil {
+		return err
+	}
+	return ValidActor(actor)
 }
 
 // notOverridden drops the refusals an override already names. An override
-// covers the refusal it names and no other, which is what makes a refusal
-// name carrying its subject worth having: forcing past one prerequisite
-// leaves the next one holding the task.
+// covers the refusal it names and no other, which is what makes a refusal name
+// carrying its subject worth having: forcing past one dependency leaves the
+// next one holding the task.
 func notOverridden(refusals []Refusal, over []string) []Refusal {
 	if len(over) == 0 {
 		return refusals
@@ -969,14 +661,14 @@ func raises(refusals []Refusal, name string) bool {
 	return slices.ContainsFunc(refusals, func(r Refusal) bool { return r.Name() == name })
 }
 
-// refused is the error a gate answers with when it will not act: every
-// reason, each carrying the name a force would have to quote.
-func refused(op GateOp, id string, refusals []Refusal) error {
+// refused is the error a gate answers with when it will not act: every reason,
+// each carrying the name a force would have to quote.
+func refused(op Op, id string, refusals []Refusal) error {
 	lines := make([]string, 0, len(refusals))
 	for _, r := range refusals {
 		lines = append(lines, r.String())
 	}
-	return fmt.Errorf("%w: the %s gate refuses %s: %s", ErrRefused, op, id, strings.Join(lines, "; "))
+	return fmt.Errorf("%w: the %s gate refuses %s: %s", ErrRefused, op, Safe(id), strings.Join(lines, "; "))
 }
 
 // raisedNames says what the gate did raise, so that a force naming the wrong
@@ -993,11 +685,11 @@ func raisedNames(refusals []Refusal) string {
 }
 
 // claimantName names the holder of a claim for a message. An event with no
-// Actor is one no verb of this package writes, and a sentence ending in
-// "claimed by " would read as a defect in the message rather than in the log.
+// Actor is one no verb of this package writes, and a sentence ending in "by "
+// would read as a defect in the message rather than in the log.
 func claimantName(actor string) string {
 	if actor == "" {
-		return "an actor the claim did not record"
+		return "an actor the event did not record"
 	}
 	return actor
 }
@@ -1006,8 +698,8 @@ func claimantName(actor string) string {
 // is a fact about the log rather than a state a task reaches (fold.go,
 // Status).
 func statusName(s Status) string {
-	if s == statusUnregistered {
-		return "a task the log has never registered"
+	if s == statusUnadded {
+		return "a task the board does not hold"
 	}
 	return string(s)
 }

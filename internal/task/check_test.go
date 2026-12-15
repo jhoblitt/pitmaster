@@ -16,33 +16,29 @@ func chkPR() task.PR {
 
 const chkLoc = "jhoblitt/rgw-go#741"
 
-// chkBlockers is the fixture's dependency order: V23 waits on V22's
-// acceptance and S13 on both, so a spec can claim a task whose prerequisite
-// is open without inventing a declaration.
-func chkBlockers() map[string][]task.Blocker {
-	return map[string][]task.Blocker{
-		"V22": nil,
-		"V23": {claim("V22", task.ReleaseDone)},
-		"S13": {claim("V22", task.ReleaseDone), claim("V23", task.ReleaseDone)},
-	}
-}
-
 // chkBody wraps a trailer in the prose a real body carries around it, so that
 // no spec passes because the trailer was the only line in the body.
 func chkBody(trailer string) string {
 	return "What this pull request does, in a sentence.\n\n" + trailer + "\n"
 }
 
-// checkProposal runs the check over the fixture: the statuses are the log's
-// half of the board and the findings are a load's, which is what holds a task
-// whose declaration pitmaster could not read in full.
-func checkProposal(body, author string, statuses map[string]task.Status, findings ...task.Finding) []task.Finding {
+// chkBoard is the fixture's board: V23 waits on V22 and S13 on both, so a spec
+// can name a task whose prerequisite is open without inventing a dependency.
+// The events given are appended after the three tasks exist.
+func chkBoard(events ...task.Event) task.Board {
+	return task.Fold(append([]task.Event{
+		withCriteria("V22", "c"),
+		withCriteria("V23", "c"),
+		withCriteria("S13", "c"),
+		task.DependEvent("V23", []string{"V22"}, "specs", ""),
+		task.DependEvent("S13", []string{"V22", "V23"}, "specs", ""),
+	}, events...))
+}
+
+// chkCheck runs the check over a board.
+func chkCheck(body, author string, b task.Board) []task.Finding {
 	GinkgoHelper()
-	defs := defsWith(chkBlockers())
-	g, _ := graphOf(defs, findings...)
-	return task.CheckProposal(
-		task.Proposal{PR: chkPR(), Body: body, Author: author},
-		g, defs, board(statuses))
+	return task.CheckProposal(task.Proposal{PR: chkPR(), Body: body, Author: author}, b)
 }
 
 // chkKinds is the kind of every finding, in the order they were reported.
@@ -62,15 +58,20 @@ func chkOne(findings []task.Finding) task.Finding {
 	return findings[0]
 }
 
-// chkClaimed is the board a passing pull request is checked against: V22
-// accepted, so V23's prerequisite is released, and V23 claimed.
-func chkClaimed() map[string]task.Status {
-	return map[string]task.Status{"V22": task.StatusDone, "V23": task.StatusInProgress}
+// accepted is the acts that take a task from startable to accepted.
+func accepted(id string) []task.Event {
+	return []task.Event{act(id, task.Started), act(id, task.Closed)}
+}
+
+// chkStarted is the board a passing pull request is checked against: V22
+// accepted, so V23's dependency is satisfied, and V23 started.
+func chkStarted() task.Board {
+	return chkBoard(append(accepted("V22"), act("V23", task.Started))...)
 }
 
 var _ = Describe("the pull-request check", func() {
-	It("passes a pull request naming a claimed task whose prerequisites are released", func() {
-		Expect(checkProposal(chkBody("Task: V23"), "jhoblitt", chkClaimed())).To(BeEmpty())
+	It("passes a pull request naming a started task whose dependencies are done", func() {
+		Expect(chkCheck(chkBody("Task: V23"), "jhoblitt", chkStarted())).To(BeEmpty())
 	})
 
 	// The owner's ruling of 2026-12-14. A pull request naming no task is
@@ -79,116 +80,93 @@ var _ = Describe("the pull-request check", func() {
 	// nobody's scheduled task. This check reads a trailer that is there and
 	// demands none that is not.
 	It("passes a pull request whose body names no task at all", func() {
-		findings := checkProposal("What this pull request does, and no trailer.", "jhoblitt", chkClaimed())
+		findings := chkCheck("What this pull request does, and no trailer.", "jhoblitt", chkStarted())
 		Expect(findings).To(BeEmpty())
 		Expect(task.ExitCode(findings)).To(Equal(0))
 	})
 
 	It("passes an empty body, which is the body a pull request opened by a script has", func() {
-		Expect(checkProposal("", "jhoblitt", chkClaimed())).To(BeEmpty())
+		Expect(chkCheck("", "jhoblitt", chkStarted())).To(BeEmpty())
 	})
 
 	It("fails a bare none, which asserts that the merge was not task work and nothing about what it was", func() {
-		found := chkOne(checkProposal(chkBody("Task: none"), "jhoblitt", chkClaimed()))
+		found := chkOne(chkCheck(chkBody("Task: none"), "jhoblitt", chkStarted()))
 		Expect(found.Kind).To(Equal(task.FindingTrailer))
 		Expect(found.Msg).To(ContainSubstring("category"))
 	})
 
 	It("passes none with a category, which is a recorded answer and not an omission", func() {
-		Expect(checkProposal(chkBody("Task: none (registry)"), "jhoblitt", chkClaimed())).To(BeEmpty())
+		Expect(chkCheck(chkBody("Task: none (registry)"), "jhoblitt", chkStarted())).To(BeEmpty())
 	})
 
 	It("passes none with a stated reason under other, since a forced-fit category is worse", func() {
-		Expect(checkProposal(chkBody("Task: none (other: the release workflow needed a tag)"),
-			"jhoblitt", chkClaimed())).To(BeEmpty())
+		Expect(chkCheck(chkBody("Task: none (other: the release workflow needed a tag)"),
+			"jhoblitt", chkStarted())).To(BeEmpty())
 	})
 
 	It("fails a body that both names a task and says none", func() {
-		Expect(chkKinds(checkProposal(chkBody("Task: V23\nTask: none (plan)"), "jhoblitt", chkClaimed()))).
+		Expect(chkKinds(chkCheck(chkBody("Task: V23\nTask: none (plan)"), "jhoblitt", chkStarted()))).
 			To(Equal([]task.FindingKind{task.FindingTrailer}))
 	})
 
-	It("fails a trailer naming a task no definition declares and no log registered", func() {
-		found := chkOne(checkProposal(chkBody("Task: ZZ-99"), "jhoblitt", chkClaimed()))
+	It("fails a trailer naming a task no board holds", func() {
+		found := chkOne(chkCheck(chkBody("Task: ZZ-99"), "jhoblitt", chkStarted()))
 		Expect(found.Kind).To(Equal(task.FindingAbsent))
 		Expect(found.Task).To(Equal("ZZ-99"))
 		Expect(found.Level()).To(Equal(task.SeverityError))
 	})
 
-	It("fails a declared task the log has never registered, and says so in those words", func() {
-		found := chkOne(checkProposal(chkBody("Task: V22"), "jhoblitt", map[string]task.Status{}))
-		Expect(found.Kind).To(Equal(task.FindingUnclaimed))
-		Expect(found.Msg).To(ContainSubstring("never registered"))
-	})
-
-	It("fails a task nobody has claimed, naming the status the graph refines it to", func() {
-		found := chkOne(checkProposal(chkBody("Task: V22"), "jhoblitt",
-			map[string]task.Status{"V22": task.StatusDraft}))
+	It("fails a task nobody has started, naming the status the board reports", func() {
+		found := chkOne(chkCheck(chkBody("Task: V22"), "jhoblitt", chkBoard()))
 		Expect(found.Kind).To(Equal(task.FindingUnclaimed))
 		Expect(found.Msg).To(ContainSubstring(string(task.StatusReady)))
 	})
 
 	It("names a blocked task blocked rather than draft, which is where the fold leaves it", func() {
-		found := chkOne(checkProposal(chkBody("Task: V23"), "jhoblitt",
-			map[string]task.Status{"V22": task.StatusDraft, "V23": task.StatusDraft}))
+		found := chkOne(chkCheck(chkBody("Task: V23"), "jhoblitt", chkBoard()))
 		Expect(found.Msg).To(ContainSubstring(string(task.StatusBlocked)))
 	})
 
-	It("fails a claimed task whose prerequisite has not reached its release", func() {
-		found := chkOne(checkProposal(chkBody("Task: V23"), "jhoblitt",
-			map[string]task.Status{"V22": task.StatusDraft, "V23": task.StatusInProgress}))
+	It("fails a started task whose dependency is not done", func() {
+		found := chkOne(chkCheck(chkBody("Task: V23"), "jhoblitt", chkBoard(act("V23", task.Started))))
 		Expect(found.Kind).To(Equal(task.FindingHeld))
-		Expect(found.Msg).To(ContainSubstring("waits on V22, which has not reached"))
+		Expect(found.Msg).To(ContainSubstring("waits on V22, which is not done"))
 	})
 
-	It("names every unreleased prerequisite in one finding, because the decision is about the pull request", func() {
-		found := chkOne(checkProposal(chkBody("Task: S13"), "jhoblitt",
-			map[string]task.Status{"V22": task.StatusDraft, "V23": task.StatusDraft, "S13": task.StatusInProgress}))
-		Expect(found.Msg).To(ContainSubstring("waits on V22, V23, which have not reached"))
+	It("names every unsatisfied dependency in one finding, because the decision is about the pull request", func() {
+		found := chkOne(chkCheck(chkBody("Task: S13"), "jhoblitt", chkBoard(act("S13", task.Started))))
+		Expect(found.Msg).To(ContainSubstring("waits on V22, V23, which are not done"))
 	})
 
-	It("passes a shipped task, so a follow-up naming a backfilled task is not punished for honesty", func() {
-		Expect(checkProposal(chkBody("Task: V23"), "jhoblitt",
-			map[string]task.Status{"V22": task.StatusDone, "V23": task.StatusShipped})).To(BeEmpty())
+	It("passes a shipped task, so a follow-up naming work that merged is not punished for honesty", func() {
+		Expect(chkCheck(chkBody("Task: V23"), "jhoblitt",
+			chkBoard(append(accepted("V22"), act("V23", task.Shipped))...))).To(BeEmpty())
 	})
 
 	It("passes an accepted task", func() {
-		Expect(checkProposal(chkBody("Task: V23"), "jhoblitt",
-			map[string]task.Status{"V22": task.StatusDone, "V23": task.StatusDone})).To(BeEmpty())
+		Expect(chkCheck(chkBody("Task: V23"), "jhoblitt",
+			chkBoard(append(accepted("V22"), accepted("V23")...)...))).To(BeEmpty())
 	})
 
-	It("does not re-ask the prerequisites of a shipped or accepted task, which is not being started", func() {
-		Expect(checkProposal(chkBody("Task: V23"), "jhoblitt",
-			map[string]task.Status{"V22": task.StatusDraft, "V23": task.StatusShipped})).To(BeEmpty())
-		Expect(checkProposal(chkBody("Task: V23"), "jhoblitt",
-			map[string]task.Status{"V22": task.StatusDraft, "V23": task.StatusDone})).To(BeEmpty())
-	})
-
-	It("reports a claimed task whose declaration was not read in full, and does not fail for it", func() {
-		findings := checkProposal(chkBody("Task: V23"), "jhoblitt",
-			map[string]task.Status{"V23": task.StatusInProgress},
-			task.Finding{Kind: task.FindingFlagged, Task: "V23", Msg: "the rationale names an id the list does not"})
-		found := chkOne(findings)
-		Expect(found.Kind).To(Equal(task.FindingUnread))
-		Expect(found.Level()).To(Equal(task.SeverityWarn))
-		Expect(task.ExitCode(findings)).To(Equal(0))
+	It("does not re-ask the dependencies of a shipped or accepted task, which is not being started", func() {
+		Expect(chkCheck(chkBody("Task: V23"), "jhoblitt", chkBoard(act("V23", task.Shipped)))).To(BeEmpty())
+		Expect(chkCheck(chkBody("Task: V23"), "jhoblitt", chkBoard(accepted("V23")...))).To(BeEmpty())
 	})
 
 	It("checks every task a trailer names, on several lines or one", func() {
-		statuses := map[string]task.Status{"V22": task.StatusDone, "V23": task.StatusInProgress}
-		Expect(chkKinds(checkProposal(chkBody("Task: V23\nTask: S13"), "jhoblitt", statuses))).
+		Expect(chkKinds(chkCheck(chkBody("Task: V23\nTask: S13"), "jhoblitt", chkStarted()))).
 			To(Equal([]task.FindingKind{task.FindingUnclaimed}))
-		Expect(chkKinds(checkProposal(chkBody("Task: V23, S13"), "jhoblitt", statuses))).
+		Expect(chkKinds(chkCheck(chkBody("Task: V23, S13"), "jhoblitt", chkStarted()))).
 			To(Equal([]task.FindingKind{task.FindingUnclaimed}))
 	})
 
 	It("reports a task named twice once", func() {
-		Expect(chkKinds(checkProposal(chkBody("Task: ZZ-99\nTask: ZZ-99"), "jhoblitt", chkClaimed()))).
+		Expect(chkKinds(chkCheck(chkBody("Task: ZZ-99\nTask: ZZ-99"), "jhoblitt", chkStarted()))).
 			To(Equal([]task.FindingKind{task.FindingAbsent}))
 	})
 
 	It("reads a dependency bot as none: dependency, because its body is the forge's and carries no trailer", func() {
-		findings := checkProposal("Bumps golang.org/x/net from 0.63.0 to 0.64.0.", "dependabot[bot]", chkClaimed())
+		findings := chkCheck("Bumps golang.org/x/net from 0.63.0 to 0.64.0.", "dependabot[bot]", chkStarted())
 		found := chkOne(findings)
 		Expect(found.Kind).To(Equal(task.FindingExempt))
 		Expect(found.Level()).To(Equal(task.SeverityNote))
@@ -197,7 +175,7 @@ var _ = Describe("the pull-request check", func() {
 	})
 
 	It("compares the bot's login without regard to case, as the forge does", func() {
-		Expect(chkKinds(checkProposal("", "Dependabot[Bot]", chkClaimed()))).
+		Expect(chkKinds(chkCheck("", "Dependabot[Bot]", chkStarted()))).
 			To(Equal([]task.FindingKind{task.FindingExempt}))
 	})
 
@@ -206,9 +184,9 @@ var _ = Describe("the pull-request check", func() {
 		// whose reading is visible: this one names a task on no board, which
 		// is reported for an author whose body is read and reported for
 		// nobody whose body is not.
-		Expect(chkKinds(checkProposal(chkBody("Task: V99"), "renovate[bot]", chkClaimed()))).
+		Expect(chkKinds(chkCheck(chkBody("Task: V99"), "renovate[bot]", chkStarted()))).
 			To(Equal([]task.FindingKind{task.FindingAbsent}))
-		Expect(chkKinds(checkProposal(chkBody("Task: V99"), "dependabot[bot]", chkClaimed()))).
+		Expect(chkKinds(chkCheck(chkBody("Task: V99"), "dependabot[bot]", chkStarted()))).
 			To(Equal([]task.FindingKind{task.FindingExempt}))
 	})
 
@@ -293,100 +271,7 @@ var _ = Describe("the pull-request check", func() {
 		// The whole of why the above matters: a body nobody reads can assert
 		// whatever it likes, and the login comparison is all that stands
 		// between this account and that.
-		Expect(chkKinds(checkProposal(chkBody("Task: V99"), "dependabot", chkClaimed()))).
+		Expect(chkKinds(chkCheck(chkBody("Task: V99"), "dependabot", chkStarted()))).
 			To(Equal([]task.FindingKind{task.FindingAbsent}))
-	})
-})
-
-// chkLoad is one ref's definitions and the findings its load and graph
-// produced.
-func chkLoad(defs map[string]task.Def, findings ...task.Finding) task.Load {
-	return task.Load{Defs: defs, Findings: findings}
-}
-
-// chkFlagged is a finding of the kind a dependency line nobody can read
-// produces, at a location.
-func chkFlagged(id, loc, msg string) task.Finding {
-	return task.Finding{Kind: task.FindingFlagged, Task: id, Loc: loc, Msg: msg}
-}
-
-var _ = Describe("the dependency-line lint", func() {
-	var defs map[string]task.Def
-
-	BeforeEach(func() {
-		defs = defsWith(chkBlockers())
-	})
-
-	It("reports nothing where the head holds the findings the base already held", func() {
-		held := chkFlagged("V23", "docs/plans/v.md:12", "the rationale names FD-10, which the list before it does not")
-		Expect(task.CheckPlans(chkLoad(defs, held), chkLoad(defs, held))).To(BeEmpty())
-	})
-
-	It("reports a finding the head introduces, at error severity whatever its kind carries", func() {
-		introduced := chkFlagged("S13", "docs/plans/s.md:40", "the declaration \"after the review\" does not read as a list of task ids")
-		findings := task.CheckPlans(chkLoad(defs), chkLoad(defs, introduced))
-		found := chkOne(findings)
-		Expect(found.Kind).To(Equal(task.FindingFlagged))
-		Expect(found.Msg).To(Equal(introduced.Msg))
-		Expect(found.Level()).To(Equal(task.SeverityError))
-		Expect(task.ExitCode(findings)).To(Equal(1))
-		Expect(introduced.Level()).To(Equal(task.SeverityWarn),
-			"the kind itself stays a warning: a reconciliation reports the same line as a worklist")
-	})
-
-	It("does not report a finding whose line only moved", func() {
-		base := chkFlagged("V23", "docs/plans/v.md:12", "the rationale names FD-10, which the list before it does not")
-		moved := chkFlagged("V23", "docs/plans/v.md:47", "the rationale names FD-10, which the list before it does not")
-		Expect(task.CheckPlans(chkLoad(defs, base), chkLoad(defs, moved))).To(BeEmpty())
-	})
-
-	It("reports the second of two identical findings where the base held one", func() {
-		one := chkFlagged("V23", "docs/plans/v.md:12", "the rationale names FD-10, which the list before it does not")
-		Expect(task.CheckPlans(chkLoad(defs, one), chkLoad(defs, one, one))).To(HaveLen(1))
-	})
-
-	It("reports a head that declares no task at all, rather than passing a lint that read nothing", func() {
-		findings := task.CheckPlans(chkLoad(defs), chkLoad(nil))
-		found := chkOne(findings)
-		Expect(found.Kind).To(Equal(task.FindingVacuous))
-		Expect(found.Level()).To(Equal(task.SeverityError))
-	})
-
-	It("reports nothing where neither ref declares a task, which is a repository with no plans yet", func() {
-		Expect(task.CheckPlans(chkLoad(nil), chkLoad(nil))).To(BeEmpty())
-	})
-
-	It("fails a pull request whose declarations close a cycle", func() {
-		baseDefs := defsWith(map[string][]task.Blocker{
-			"V22": nil,
-			"V23": {claim("V22", task.ReleaseDone)},
-		})
-		_, baseFindings := graphOf(baseDefs)
-		headDefs := defsWith(map[string][]task.Blocker{
-			"V22": {claim("V23", task.ReleaseDone)},
-			"V23": {claim("V22", task.ReleaseDone)},
-		})
-		_, headFindings := graphOf(headDefs)
-
-		Expect(baseFindings).To(BeEmpty())
-		findings := task.CheckPlans(
-			task.Load{Defs: baseDefs, Findings: baseFindings},
-			task.Load{Defs: headDefs, Findings: headFindings})
-		Expect(chkKinds(findings)).To(Equal([]task.FindingKind{task.FindingCycle}))
-		Expect(task.ExitCode(findings)).To(Equal(1))
-	})
-
-	It("fails a pull request whose declaration names an id nothing declares", func() {
-		// The finding is a load's rather than the graph's: an edge on an id
-		// no definition declares is a real edge that holds the task, and it
-		// is the dialect reading the line that reports the name (markdown.go,
-		// resolve).
-		unknown := task.Finding{
-			Kind: task.FindingUnknown, Task: "V23", Loc: "docs/plans/v.md:12",
-			Msg: "the prerequisite ZZ-99 names a task no definition declares",
-		}
-		findings := task.CheckPlans(chkLoad(defs), chkLoad(defs, unknown))
-		Expect(chkKinds(findings)).To(Equal([]task.FindingKind{task.FindingUnknown}))
-		Expect(task.ExitCode(findings)).To(Equal(1))
 	})
 })

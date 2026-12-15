@@ -65,10 +65,11 @@ func newRootCmd(stdin io.Reader, stdout, stderr io.Writer) *root {
 		Short: "track task state in a git-backed event log",
 		Long: `pitmaster records what happened to a task, and derives the rest.
 
-Status is never stored. A task's state is the fold of an append-only event log
-on a branch of the repository the tasks belong to, and what a task waits for
-and what finishing it means come from definitions in that repository's own
-plan files, read from a ref and never from the working tree.
+Status is never stored. Everything about a task -- its id, its title, its
+tags, what it depends on and the acceptance criteria that say what finishing it
+means -- is folded from an append-only event log on a branch of the repository
+the tasks belong to, and is written only by these verbs. Nothing reads a
+repository's documentation.
 
 Exit codes are contract: 0 did it, 1 refused -- a gate, a reconciliation that
 found the records and the repository disagreeing, a check that failed a pull
@@ -97,7 +98,6 @@ request -- 2 the call was malformed, 3 pitmaster could not carry it out.`,
 	pf.String("log-level", "info", "log level: debug, info, warn, or error (PITMASTER_LOG_LEVEL)")
 	pf.String("log-format", "json", "log format: json or text (PITMASTER_LOG_FORMAT)")
 	pf.String("repo", ".", "the repository whose tasks these are (PITMASTER_REPO)")
-	pf.String("ref", defaultRef, "the ref definitions and the config are read from (PITMASTER_REF)")
 	pf.String("branch", task.DefaultBranch, "the branch the event log lives on (PITMASTER_BRANCH)")
 	pf.String("actor", "", "who is acting, recorded on every event written (PITMASTER_ACTOR)")
 
@@ -111,8 +111,8 @@ request -- 2 the call was malformed, 3 pitmaster could not carry it out.`,
 	)
 	addGrouped(cmd, groupTask,
 		newAddCmd(v),
-		newClaimCmd(v),
-		newUnclaimCmd(v),
+		newStartCmd(v),
+		newStopCmd(v),
 		newCloseCmd(v),
 		newRetractCmd(v),
 		newForceCmd(v),
