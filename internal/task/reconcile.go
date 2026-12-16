@@ -453,10 +453,14 @@ const (
 //
 // A bare none IS an error, and that is not a demand for a trailer -- it is a
 // demand of a trailer somebody chose to write. `none` alone says the work was
-// not task work and nothing about what it was instead, so it carries a
-// category (design, "Task: none must carry a category"). Which categories a
-// repository uses is that repository's business and not this parser's:
-// nothing here validates the word.
+// not task work and nothing about what it was instead, so it carries a category
+// (plan, "Step 1: Specs"). Which categories a repository uses is that
+// repository's business and not this parser's: nothing here validates the word.
+//
+// The refusal shows the form that works. A message that asked for a category
+// and left its shape to be guessed sent its reader to `task: none plan`, which
+// this parser once refused a second time, through the id validator, about a
+// task id nobody had written (cutNone).
 //
 // An id is returned as written. This package does not know how a repository
 // spells an id -- that is its config's answer (config.go, GrammarConfig) -- so
@@ -471,7 +475,8 @@ func ParseTrailer(body string) (tasks, noneCategories []string, err error) {
 			continue
 		}
 		if value == "" {
-			return nil, nil, fmt.Errorf("a %s trailer names nothing; it names a task, or none with the category of the work", trailerLabel)
+			return nil, nil, fmt.Errorf("a %s trailer names nothing; it names a task, or %s with the category of the work, as in %s %s plan",
+				trailerLabel, noneWord, trailerLabel, noneWord)
 		}
 		for _, field := range trailerFields(value) {
 			field = strings.TrimSpace(field)
@@ -492,7 +497,9 @@ func ParseTrailer(body string) (tasks, noneCategories []string, err error) {
 					named = append(named, field)
 				}
 			case category == "":
-				return nil, nil, fmt.Errorf("a %s %s trailer carries the category of the work it did instead, such as a plan or a registry change", trailerLabel, noneWord)
+				return nil, nil, fmt.Errorf("a %s %s trailer carries the category of the work it did instead, as in %s %s plan;"+
+					" parentheses are for a category holding a comma, %s %s (plan, registry)",
+					trailerLabel, noneWord, trailerLabel, noneWord, trailerLabel, noneWord)
 			default:
 				categories = append(categories, category)
 			}
@@ -541,18 +548,40 @@ func trailerFields(value string) []string {
 // cutNone reads a none answer and the category it carries. A bare none is a
 // none answer with no category, which the caller refuses; a word that merely
 // starts with the four letters is not one at all.
+//
+// The category is taken whether or not it is parenthesised, because
+// `Task: none plan` is what a reader told to supply a category types, and
+// refusing it sent that reader to the id validator complaining that a task id
+// nobody wrote holds a space. The parentheses are not a second syntax: they are
+// how a category holding a comma survives the split into fields
+// (trailerFields), so `none (plan, registry)` is one answer and `none plan,
+// registry` is an answer and a task called registry -- which the caller refuses
+// as a trailer that does both.
+//
+// What follows the word must be nothing, a space or an opening parenthesis.
+// `nonesuch` is a task id, and the four letters at the head of a word are not
+// an answer to anything.
+//
+// A parenthesis that opens and never closes stays in the category rather than
+// being refused. Nothing here validates the word (ParseTrailer), so the
+// category reported is the one that was typed, which is a better answer to a
+// stray bracket than the id validator's complaint about a task id nobody wrote.
 func cutNone(field string) (category string, ok bool) {
 	if len(field) < len(noneWord) || !strings.EqualFold(field[:len(noneWord)], noneWord) {
 		return "", false
 	}
-	rest := strings.TrimSpace(field[len(noneWord):])
+	rest := field[len(noneWord):]
+	if rest != "" && rest[0] != '(' && rest[0] != ' ' && rest[0] != '\t' {
+		return "", false
+	}
+	rest = strings.TrimSpace(rest)
 	switch {
 	case rest == "":
 		return "", true
 	case strings.HasPrefix(rest, "(") && strings.HasSuffix(rest, ")"):
 		return strings.TrimSpace(rest[1 : len(rest)-1]), true
 	default:
-		return "", false
+		return rest, true
 	}
 }
 

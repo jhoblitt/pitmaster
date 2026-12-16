@@ -211,17 +211,56 @@ var _ = Describe("ParseTrailer", func() {
 		Expect(tasks).To(Equal([]string{"V22"}))
 	})
 
-	It("reads none with its category", func() {
-		tasks, none, err := task.ParseTrailer("Task: none (plan)\n")
-		Expect(err).NotTo(HaveOccurred())
-		Expect(tasks).To(BeEmpty())
-		Expect(none).To(Equal([]string{"plan"}))
-	})
+	// The parentheses are not a syntax a reader has to learn. They are how a
+	// category holding a comma survives the split into fields, and a bare
+	// category is what somebody told to supply one actually types.
+	DescribeTable("reads none with its category, parenthesised or not",
+		func(body string, want []string) {
+			tasks, none, err := task.ParseTrailer(body)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(tasks).To(BeEmpty())
+			Expect(none).To(Equal(want))
+		},
+		Entry("in parentheses", "Task: none (plan)\n", []string{"plan"}),
+		Entry("as the message tells a reader to write it", "Task: none plan\n", []string{"plan"}),
+		Entry("the category the first reader to meet this typed", "Task: none docs\n", []string{"docs"}),
+		Entry("more than one, which is what the parentheses are for",
+			"Task: none (plan, registry)\n", []string{"plan, registry"}),
+		Entry("a category carrying a reason after it",
+			"Task: none other: the release workflow needed a tag\n",
+			[]string{"other: the release workflow needed a tag"}),
+		Entry("with no space before the parenthesis", "Task: none(plan)\n", []string{"plan"}),
+	)
 
 	It("refuses a bare none, because the category is what keeps none from being the one-call fix", func() {
 		_, _, err := task.ParseTrailer("Task: none\n")
 		Expect(err).To(HaveOccurred())
 		Expect(err.Error()).To(ContainSubstring("category"))
+	})
+
+	// The defect the message had: it asked for a category and left the shape to
+	// be guessed, and the guess was refused a second time by the id validator,
+	// about a task id nobody had written.
+	It("shows a form that works, and that form parses", func() {
+		_, _, err := task.ParseTrailer("Task: none\n")
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("task: none plan"))
+
+		_, none, parsed := task.ParseTrailer("Task: none plan\n")
+		Expect(parsed).NotTo(HaveOccurred())
+		Expect(none).To(Equal([]string{"plan"}))
+	})
+
+	It("reads a word that merely begins with none as the task id it is", func() {
+		tasks, none, err := task.ParseTrailer("Task: nonesuch\n")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(tasks).To(Equal([]string{"nonesuch"}))
+		Expect(none).To(BeEmpty())
+	})
+
+	It("refuses a comma after an unparenthesised category, which names a task beside it", func() {
+		_, _, err := task.ParseTrailer("Task: none plan, registry\n")
+		Expect(err).To(MatchError(ContainSubstring("does both")))
 	})
 
 	It("refuses a trailer that both names a task and says none", func() {
