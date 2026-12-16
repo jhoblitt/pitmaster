@@ -107,7 +107,10 @@ request -- 2 the call was malformed, 3 pitmaster could not carry it out.`,
 	// The verbs are grouped because the split is real and already in their
 	// argument shape: one group acts on a task and takes its id, the other
 	// acts on the board or the record and takes none. A flat list of
-	// thirteen made a reader find that out by reading all thirteen.
+	// thirteen made a reader find that out by reading all thirteen. One verb
+	// takes the id optionally -- history, whose subject is one task's events
+	// and whose no-argument form is that same list unfiltered -- and it is
+	// in the task group, because the one task is what it is for.
 	cmd.AddGroup(
 		&cobra.Group{ID: groupTask, Title: "Working on a task:"},
 		&cobra.Group{ID: groupBoard, Title: "The board and the record:"},
@@ -121,6 +124,7 @@ request -- 2 the call was malformed, 3 pitmaster could not carry it out.`,
 		newRetractCmd(v),
 		newForceCmd(v),
 		newShowCmd(v),
+		newHistoryCmd(v),
 		newDependCmd(v),
 		newUndependCmd(v),
 		newCriteriaCmd(v),
@@ -131,6 +135,7 @@ request -- 2 the call was malformed, 3 pitmaster could not carry it out.`,
 		newInitCmd(v),
 		newStatusCmd(v),
 		newPushCmd(v),
+		newPullCmd(v),
 		newSyncCmd(v),
 		newCheckCmd(v),
 		newReconcileCmd(v),

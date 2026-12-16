@@ -139,6 +139,12 @@ func writeExceptions(w io.Writer, b task.Board, id string) {
 	}
 	writeRefusals(w, "the start gate refuses", task.StartRefusals(b, id))
 	writeRefusals(w, "the acceptance gate refuses", task.CloseRefusals(b, id, nil))
+	// What record refuses gets no heading of its own. Its one refusal is the
+	// acceptance gate's first question under the same predicate (task/gate.go,
+	// RecordRefusals), so a third heading would print the same sentence twice
+	// and name a gate this program does not have. The name a force quotes is on
+	// the refusal record itself prints, which is where somebody meeting it is
+	// standing.
 }
 
 func writeRefusals(w io.Writer, heading string, refusals []task.Refusal) {

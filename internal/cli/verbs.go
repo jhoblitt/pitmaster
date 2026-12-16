@@ -172,14 +172,18 @@ the command line is what says which:
 -f - reads standard input, and --attest <criterion>=<text> is the short form
 for one a command does not settle.
 
-No gate stands in front of it. A result names a criterion the task declares,
-says something, and names a tree the repository holds if it names one at all;
-nothing else is refused, because holding an answer back would make the honest
-act the awkward one, and what the answers add up to is the acceptance gate's
-question. Recording the same criterion twice is not an error either: the later
-answer is the one the gate reads and the earlier one stays in the log, a
-criterion that failed on Monday and passed on Wednesday being a true account
-of what happened.`,
+It refuses a task nobody is working on, as record:unclaimed. A result is
+recorded against work somebody is doing, which is the question close asks
+first, and two verbs that read the same file must not disagree about the claim
+they read it under. Start the task, or quote that refusal to force.
+
+Nothing else is refused. A result names a criterion the task declares, says
+something, and names a tree the repository holds if it names one at all;
+holding an answer back would make the honest act the awkward one, and what the
+answers add up to is the acceptance gate's question. Recording the same
+criterion twice is not an error either: the later answer is the one the gate
+reads and the earlier one stays in the log, a criterion that failed on Monday
+and passed on Wednesday being a true account of what happened.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id := args[0]
@@ -426,10 +430,10 @@ rather than a flag on a command. There is no --force flag on either of them.
 
   pitmaster force T-9 --overrides start:blocked:T-7 --reason <why>
 
-The gate is not named twice. A refusal's own name begins with the gate that
-raised it -- start:blocked:T-7, close:uncovered:scripts -- so quoting the
-refusal says which gate, and a positional gate beside it would be a second
-answer to a settled question, wrong half the time it disagreed.
+The gate is not named twice. A refusal's own name begins with the verb that
+raised it -- start:blocked:T-7, record:unclaimed, close:uncovered:scripts -- so
+quoting the refusal says which, and a positional gate beside it would be a
+second answer to a settled question, wrong half the time it disagreed.
 
 The refusal named must be one the gate raised in this call. show prints each
 refusal with the name to quote. An override lapses on its own once the gate
@@ -650,6 +654,77 @@ brief.`,
 	return cmd
 }
 
+// newHistoryCmd prints what happened, and writes nothing.
+func newHistoryCmd(v *viper.Viper) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "history [<id>]",
+		Short: "print what happened to a task, in log order, with the evidence",
+		Long: `history prints the log's own account: who did what, why, and what it carried.
+
+Every other reading of the log is folded. The board, the brief and show report
+where a task stands, which is what a decision is made against, and the fold
+keeps the latest answer per criterion: a criterion that failed on Monday and
+passed on Wednesday reads as answered. This verb reports the events
+themselves, so Monday is in it, and so are the actor and the reason of every
+act -- which is what an event carries and a file's diff does not.
+
+It is also where a result's data is read. show carries whether a criterion is
+answered and the tree the answer named, and not the answer: data is unbounded
+and the tool never interprets it, so the verb a person reads constantly does
+not print it and this one, asked for it, does.
+
+With no id, it reports every task's events in one list, each line naming the
+task. With an id, that task's alone, and an id the log holds nothing about is
+an empty history rather than an error, as show reports an unadded task rather
+than refusing.
+
+Order is the log's own, oldest first, and there are no times in it: an event
+carries no clock, so two copies of a board agree about order without agreeing
+about a clock. Each entry carries the event's own id, which is the trailer of
+the commit that appended it, so git log on the log branch is what dates it.
+
+--output yaml emits the same account for a caller, with every result's data
+whole.`,
+		Args: cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			out, err := output(v)
+			if err != nil {
+				return err
+			}
+			l, err := openLog(v)
+			if err != nil {
+				return err
+			}
+			// Read and not the fold: the fold is the summary this verb exists
+			// not to give.
+			events, readErr := l.Read()
+			if readErr != nil && len(events) == 0 {
+				return readErr
+			}
+			if readErr != nil {
+				// As status does, and for its reason: one object this binary
+				// will not read must not cost the account of everything that
+				// is whole, and the call still fails.
+				fmt.Fprintln(cmd.ErrOrStderr(), readErr)
+			}
+			var id string
+			if len(args) == 1 {
+				id = args[0]
+			}
+			write := task.RenderHistory
+			if out == task.OutputYAML {
+				write = task.WriteHistory
+			}
+			if err := write(cmd.OutOrStdout(), events, id); err != nil {
+				return err
+			}
+			return readErr
+		},
+	}
+	addOutputFlag(cmd, task.OutputText)
+	return cmd
+}
+
 // addOutputFlag gives a verb that renders the one flag that chooses a
 // rendering.
 //
@@ -708,6 +783,53 @@ fast-forwarded is the one real failure.`,
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "%s\n  local   %s\n  remote  %s\n",
 				task.BranchRef(v.GetString("branch")), local, remote)
+			return nil
+		},
+	}
+}
+
+// newPullCmd takes the published log into this copy.
+func newPullCmd(v *viper.Viper) *cobra.Command {
+	return &cobra.Command{
+		Use:   "pull",
+		Short: "take the published log into this copy, fast-forward only",
+		Long: `pull brings the board somebody else published into this copy.
+
+It is push on the other side. A clone's plain fetch leaves the log as a remote
+ref that no verb reads, so a fresh clone reports no board at all until this
+runs; after it, every verb reads what the remote published.
+
+It is fast-forward only. The log is a line of commits each appending one
+event, so a copy that holds appends the remote does not is not behind it but
+divergent, and taking the remote's over them would drop events this copy
+holds. A divergence moves nothing and says so; a remote with nothing new is
+not an error and writes nothing.
+
+It does not merge, and there is no verb that does. Two copies that both
+appended are two writers, which is the state this design keeps a
+compare-and-swap at the tip to prevent: read the log and make the act again
+against what it now says.
+
+A board on --branch other-board is taken by this same command, which is the
+reason it exists rather than a line of git in the guide: the refspec follows
+the branch the verbs were already told about.`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			branch := v.GetString("branch")
+			ref := task.BranchRef(branch)
+			before, after, err := task.PullLog(v.GetString("repo"), ref)
+			if err != nil {
+				return err
+			}
+			out := cmd.OutOrStdout()
+			switch before {
+			case "":
+				fmt.Fprintf(out, "took %s from the remote, at %s\n", branch, after)
+			case after:
+				fmt.Fprintf(out, "%s is already what the remote holds, at %s\n", branch, after)
+			default:
+				fmt.Fprintf(out, "%s moved from %s to %s\n", branch, before, after)
+			}
 			return nil
 		},
 	}

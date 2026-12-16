@@ -30,18 +30,44 @@ and a plan file that anything with a file write can edit is not a gate.
 $ go install github.com/jhoblitt/pitmaster/cmd/pitmaster@latest
 ```
 
-Release archives for linux amd64 and arm64 are on the
+`go install` puts the binary in `$(go env GOPATH)/bin`, which has to be on your
+`PATH` for the commands below to be found. Release archives for linux amd64 and
+arm64 are on the
 [releases page](https://github.com/jhoblitt/pitmaster/releases). From a clone,
 `make build` links `bin/pitmaster`.
 
 `git` must be on the path. `sync` and `reconcile` additionally need
 [`gh`](https://cli.github.com/), authenticated against the forge they ask about.
 
-## Five minutes
+## Usage
 
-Every block below runs, in order, in a git repository with at least one commit;
-paste them and you end up with the board at the bottom. Object ids are from one
-run and yours will differ, and `...` marks output cut for length.
+Every block below runs, in order, starting in an empty directory, and nothing
+else is assumed: the blocks make the repository, the tasks and the remote they
+need. Object ids are from one run and yours will differ, and `...` marks output
+cut for length. A harness in pitmaster's own repository runs every command
+printed here, in this order, from an empty directory, and diffs every transcript
+against what that run produced: what you see below is what it said.
+
+Each block is a step of one walkthrough rather than an example on its own, so
+the board grows as you go and the last `status` in each section is the board at
+that point, not at the end.
+
+pitmaster tracks the tasks of a git repository, so the walkthrough starts by
+making one. Any repository with at least one commit will do; this is the one the
+rest of the guide runs in. The two `git config` lines are local to it and
+override nothing global: pitmaster writes git commits, and git refuses to commit
+without a name and an email.
+
+```console
+$ mkdir board-demo
+$ cd board-demo
+$ git init -q -b main .
+$ git config user.name "dana"
+$ git config user.email "dana@example.com"
+$ echo "the repository pitmaster tracks" > README.md
+$ git add README.md
+$ git commit -q -m "the repository pitmaster tracks"
+```
 
 Every event records who wrote it, so name an actor once:
 
@@ -101,6 +127,12 @@ store
 
 ```
 
+`store` is the heading because the rows are grouped by the `unit` tag, which is
+`--group-by`'s default; any tag key will do, and a task carrying none lands under
+`(untagged)`. "Merged and unaccepted" is the `shipped` state: work whose pull
+request merged with nobody having accepted it, which only `sync` records, from
+the forge. Nothing in this walkthrough reaches it.
+
 Starting the blocked one is refused, by name:
 
 ```console
@@ -140,8 +172,16 @@ the acceptance gate refuses
 The gate lines are each gate's answer *now*, not a failure: a task you just
 claimed is one the start gate would refuse a second claim on.
 
-You run the command; pitmaster records what it said. `tree` names the tree it
-ran against: optional, spelled in full, and checked to resolve here.
+You run the command; pitmaster records what it said. A result names a
+`criterion` the task declares and carries a `data` map that must say something;
+everything else is optional, and pitmaster reads nothing inside `data`. `tree`
+names the tree the run happened against: spelled in full, and checked to resolve
+in this repository, which is what makes the answer checkable later. A result is
+recorded against work somebody is doing, so `record` refuses a task nobody has
+started.
+
+The file is written by hand or by whatever ran the command. pitmaster does not
+run it, and has no helper that does.
 
 ```console
 $ cat > migration.yaml <<YAML
@@ -158,7 +198,12 @@ $ pitmaster record db-schema -f migration.yaml
 recorded 1 result for db-schema: migration
 ```
 
-Read the evidence before accepting it:
+`show` says which criteria have been answered and the tree each answer named, so
+you can check that tree out and run the command again. It does not print the
+`data` itself: that is unbounded, pitmaster never interprets it, and only the
+latest answer per criterion would be there to print — the series of answers is
+the log's account and not this verb's. What you read here is what is still
+unanswered before you accept anything.
 
 ```console
 $ pitmaster show db-schema
@@ -180,11 +225,15 @@ claimant: dana
 defined: true
 ```
 
+`defined: true` says an `add` brought this id into being. The log can hold
+events about an id nothing ever added — a dependency naming one, say — and such
+a task reads `defined: false`.
+
 One criterion is still unanswered, so the acceptance gate refuses:
 
 ```console
 $ pitmaster close db-schema
-pitmaster: the gate refused: the close gate refuses db-schema: nothing answers the criterion "rollback" of db-schema: the migration is reversible (close:uncovered:rollback)
+pitmaster: the gate refused: the acceptance gate refuses db-schema: nothing answers the criterion "rollback" of db-schema: the migration is reversible (close:uncovered:rollback)
 $ echo $?
 1
 ```
@@ -250,10 +299,18 @@ store
 
 ```
 
-Publish the log to the repository's `origin`, so that others read the same
-board:
+### Publishing the board
+
+`push` publishes the log branch to the repository's `origin`, so that others
+read the same board. It is the one verb here that needs a remote: a repository
+with none is nothing to publish to, and `push` fails saying so. A real project
+already has its `origin`; this walkthrough makes one, which is also what the
+next section clones.
 
 ```console
+$ git init -q --bare ../board-remote.git
+$ git remote add origin ../board-remote.git
+
 $ pitmaster push
 refs/heads/pitmaster-state
   local   74fbaef35746eead77e48c9246b194171b59e968
@@ -262,31 +319,49 @@ refs/heads/pitmaster-state
 
 ### Reading the board from a clone
 
-This one runs in a *clone* of that repository, not in it. `git clone` leaves the
-log branch as a remote ref, so a clone has no board and `status` says so — and
-its advice to `init` is wrong here: that starts a second log, and `push` then
-refuses to fast-forward the remote over it. Fetch the branch instead.
+This section runs in a *clone* of that repository, not in it. `git clone` leaves
+the log branch as a remote ref, so a clone has no board and `status` says so —
+and its advice to `init` is wrong here: that starts a second log, and `push`
+then refuses to fast-forward the remote over it. Fetch the branch instead.
 
 ```console
+$ git clone -q ../board-remote.git ../board-clone
+$ cd ../board-clone
+
 $ pitmaster status
 pitmaster: the log does not exist: . holds no refs/heads/pitmaster-state: pitmaster init creates it
 $ echo $?
 3
 
-$ git fetch origin pitmaster-state:pitmaster-state
-...
- * [new branch]      pitmaster-state -> pitmaster-state
+$ pitmaster pull
+took pitmaster-state from the remote, at e3ebc835b93e7f3a864c7c6eff618489c87d5047
 
 $ pitmaster status
 board  ████████████████████████████████████████  2 of 2 accepted (100%), 0 merged and unaccepted, 0 in progress
 ...
 ```
 
+`pull` is `push` on the other side, and it takes the branch rather than merging
+it: a copy that has appended events of its own is not behind the remote but
+divergent, and taking either tip would drop the other's events, so it says so
+and moves nothing. Run again with nothing new to take, it writes nothing:
+
+```console
+$ pitmaster pull
+pitmaster-state is already what the remote holds, at e3ebc835b93e7f3a864c7c6eff618489c87d5047
+```
+
+The rest of the walkthrough is back in the first repository: `cd` out of the
+clone before going on.
+
 ### Forty tasks at once
 
 `add -f` reads one task, or a list under `tasks:`, each with its tags,
-dependencies and criteria. A list is validated whole and written whole: a defect
-on the three-hundredth entry leaves nothing written, and the refusal names the
+dependencies and criteria. An entry needs an `id`; `title`, `tags`,
+`dependencies` and `criteria` are optional, a criterion needs a `name` and
+`text` and may carry a `command`, and a key none of those names is refused
+rather than ignored. A list is validated whole and written whole: a defect on
+the three-hundredth entry leaves nothing written, and the refusal names the
 entry.
 
 ```console
@@ -316,7 +391,10 @@ added 2 tasks: api-errors, api-docs
 ```
 
 The file's content is recorded; its path is not. Editing it afterwards changes
-nothing, and feeding it again is a duplicate rather than an update:
+nothing, and feeding it again is a duplicate rather than an update. The same
+goes for the results files above: every one of them is scratch, read once and
+never again, so keep them or delete them as you like — nothing in the board
+points at them.
 
 ```console
 $ pitmaster add -f tasks.yaml
@@ -363,8 +441,176 @@ recorded the override of start:incomplete on rotate-key: a one-liner with no tes
 
 $ pitmaster start rotate-key
 started rotate-key
+
+rotate-key  in_progress
+  title     "rotate the signing key"
+  claimant  "dana"
+
+criteria
+  none: nothing says what finishing rotate-key means, so the start gate holds it
+
+dependencies
+  none
+
+overrides that still stand
+  start:incomplete
+
+the start gate refuses
+  rotate-key carries no acceptance criteria, so nobody has written down what finishing it means (start:incomplete)
+  rotate-key is already being worked on by dana (start:claimed:dana)
+
+the acceptance gate refuses
+  rotate-key carries no acceptance criteria, so there is nothing for the evidence to answer (close:incomplete)
+```
+
+The brief is printed in full here because what it says next matters. The start
+landed, and the start gate still reports `start:incomplete`: the gate lines are
+each gate's answer *now*, and the override above them is what let the start
+through. The override covers that one refusal and no other, so the acceptance
+gate is already refusing `close:incomplete` — a task with no criteria has
+nothing for the evidence to answer, and accepting it takes a second `force`
+quoting that name. One override past the start gate is deliberately not a way
+past the acceptance gate. On the board, a task whose state rests on an override
+that still stands carries `!forced` beside it.
+
+### Reading a task, and acting on what it says
+
+`show --output text` prints the brief for any task, started or not. It is where
+the refusal names come from: you do not have to trigger a refusal to learn what
+it is called.
+
+```console
+$ pitmaster show typo --output text
+typo  in_progress
+  title     "fix the typo in the banner"
+  claimant  "dana"
+
+criteria
+  fixed  "the banner spells it right"  [unanswered]
+
+dependencies
+  none
+
+the start gate refuses
+  typo is already being worked on by dana (start:claimed:dana)
+
+the acceptance gate refuses
+  nothing answers the criterion "fixed" of typo: the banner spells it right (close:uncovered:fixed)
+```
+
+Read it as the answer to four questions. What finishing it means is under
+`criteria`, with `[unanswered]` on each one nothing has answered. What it waits
+for is under `dependencies`. Who holds it is `claimant`. And each gate's answer
+*right now* is at the bottom, every refusal with the name in brackets that a
+`force` quotes — `pitmaster force typo --overrides close:uncovered:fixed
+--reason <why>`. A task you just started always refuses a second start, so a
+gate line is not a fault to fix.
+
+**Handing a task over** is two acts and no override. `stop` gives the claim up —
+a dead agent is not a reason to force — and anybody can start it after that:
+
+```console
+$ pitmaster stop typo --reason "the banner is being rewritten instead"
+typo is back in the queue: the banner is being rewritten instead
+
+$ pitmaster start typo --actor sam
+started typo
 ...
 ```
+
+**Reopening an accepted task** is `retract`, which withdraws the judgment and
+nothing else. It does not cascade: whatever had already started on the strength
+of that judgment is reported and left exactly as it is, because unwinding other
+people's work is a decision for a person.
+
+```console
+$ pitmaster retract db-schema --reason "the migration was reversible only on an empty table"
+withdrew the judgment on db-schema: the migration was reversible only on an empty table
+these had already started on it, and nothing was done to them:
+  db-backfill  done  dana
+```
+
+`db-schema` is back where it was before the acceptance — in progress, claimed by
+the same actor — so the work can be put right and closed again.
+
+**What happened, and who did it,** is `history`. The board and `show` report
+where a task stands, which is what a gate decides against; this reports the
+events themselves, so an answer that was superseded is still in it, and every
+act carries the actor and the reason. It is also the only verb that prints a
+result's `data`:
+
+```console
+$ pitmaster history db-schema
+db-schema  7 events
+  added         dana  "the events table gets a version column"  unit="store"
+  criteria_set  dana  migration
+  criteria_set  dana  migration, rollback
+  started       dana
+  recorded      dana
+    migration  against 9072be7e64cfc31a215fc61a21d0cb42715bc54c
+      exit: 0
+      tail: |
+        ok  example.com/app/internal/store  0.42s
+  closed        dana
+    rollback
+      attest: reverted on a copy of staging, the column came back
+  retracted     dana  "the migration was reversible only on an empty table"
+```
+
+With no id it reports every task's events in one list, each line naming the
+task. There are no times in it: the log is ordered by position and carries no
+clock, so two copies of a board agree about order without agreeing about a
+clock. Each entry's event id, which `--output yaml` carries, is the trailer of
+the commit that appended it, so `git log pitmaster-state` is what dates one.
+
+### Changing a task
+
+A task is defined by events like any other fact about it, so changing one is a
+verb rather than an edit. Feeding `add -f` again is a duplicate id, and the
+refusal says which verbs do the job: `depend`, `criteria` or `tag`.
+
+```console
+$ pitmaster tag db-schema area=store --reason "it is the store unit's after all"
+set 1 tag on db-schema: area=store
+
+$ pitmaster untag db-schema area --reason "it is not"
+removed 1 tag from db-schema: area
+```
+
+`criteria` states the whole list, which is how one is rewritten: naming a
+criterion that already exists is refused, because a result is filed under a
+criterion's name and two commands that each set one would make the list depend
+on the order they ran in.
+
+```console
+$ cat > criteria.yaml <<'YAML'
+criteria:
+  - name: migration
+    text: the migration adds the column, the store reads it, and it reverses on a full table
+    command: go test ./internal/store -run TestMigrate
+  - name: rollback
+    text: the migration is reversible on a table with rows in it
+YAML
+
+$ pitmaster criteria db-schema -f criteria.yaml
+set 2 criteria on db-schema: migration, rollback
+```
+
+Criteria may not be rewritten under an acceptance that was made against them;
+`retract` first, as above. Dependencies come and go the same way, and `--reason`
+is optional on all of them:
+
+```console
+$ pitmaster undepend db-backfill --on db-schema
+removed 1 dependency from db-backfill: db-schema
+
+$ pitmaster depend db-backfill --on db-schema
+added 1 dependency to db-backfill: db-schema
+```
+
+Nothing is erased by any of this. The event that set the tag, and the criteria
+that were replaced, stay in the log and stay readable with `history`: what
+changed is what the fold accumulates.
 
 ## Reference
 
@@ -422,7 +668,10 @@ on an outage.
 
 `--repo` is the repository (default `.`), `--branch` the branch the log lives on
 (default `pitmaster-state`), and `--actor` who the events record — required by
-every verb that writes.
+every verb that writes, usually as `PITMASTER_ACTOR` in the environment. There
+is no fallback to git's `user.name`: an actor is the provenance of a judgment,
+and inferring it from a git identity would record a judgment as somebody who
+typed nothing.
 
 A flag is read from the command line, then from `PITMASTER_<FLAG>`, then from a
 `--config` file holding flag values. `--on`, `--tag` and `--attest` are command
@@ -432,8 +681,11 @@ contain a comma.
 ## The log
 
 `pitmaster-state` is an orphan branch sharing no history with your own, so it
-never appears in a diff or a merge. Its events are content-addressed and ordered
-by their position in the log, never by a clock.
+never appears in a diff or a merge. Nothing above ever switched branches or
+touched a working tree: pitmaster writes its commits to that ref directly, which
+is why the board can be read and written in the middle of your own work. Its
+events are content-addressed and ordered by their position in the log, never by
+a clock.
 
 **Every commit pitmaster writes carries a `Pitmaster-Event` trailer, and it
 refuses to operate on a log whose commits do not.** A write appends nothing and
@@ -454,8 +706,41 @@ $ echo $?
 No flag waives that, and `force` does not cover it: a force records its override
 as an event, so it would have to append to the very head it was excusing. The
 remedy, which the refusal spells out, is to reset the branch to the last commit
-whose trailer is whole and then run the verb that records what the hand-made
-commit was reaching for.
+whose trailer is whole, and then to run the verb that records what the hand-made
+commit was reaching for. Here that is the commit just made, and nothing was
+reaching for anything:
+
+```console
+$ git -C ../log-branch reset -q --hard HEAD~1
+$ git worktree remove ../log-branch
+
+$ pitmaster status
+board  ███████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  1 of 6 accepted (17%), 0 merged and unaccepted, 3 in progress
+
+  (untagged)  ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  0/2  +2 in progress
+  api         ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  0/2
+  store       ███████████████░░░░░░░░░░░░░░░  1/2  +1 in progress
+
+  █ accepted   ▒ merged and unaccepted   ░ not merged
+
+(untagged)
+  ░ rotate-key   in_progress  rotate the signing key                  dana  !forced
+  ░ typo         in_progress  fix the typo in the banner              sam
+
+api
+  ░ api-docs     blocked      the error body is documented            waits on api-errors
+  ░ api-errors   ready        the API returns a typed error body
+
+store
+  █ db-backfill  done         existing rows get a version
+  ░ db-schema    in_progress  the events table gets a version column  dana
+
+```
+
+That is the board the whole walkthrough built: six tasks, one accepted, one
+back in progress after its judgment was withdrawn, one held by a dependency,
+one handed to a second actor, and one whose claim rests on an override, marked
+`!forced`.
 
 It catches the hand that did not mean it — a `git commit` on the branch, an
 event file edited in a worktree, a revert, a cherry-pick. It catches nobody who
@@ -473,11 +758,16 @@ means it: the trailer is one line anybody can copy.
   gate refuses, either do the work or record a `force` with a reason.
 - Record each result when it happens, naming the tree it ran against, rather than
   assembling them at close time against trees that have since moved.
-- Parse `status --output yaml` and `show <id>`, not the text renderings.
+- Parse `status --output yaml`, `show <id>` and `history <id> --output yaml`,
+  not the text renderings. The first two say where a task stands; the third says
+  what happened to it, with every result's `data`.
 - `pitmaster <verb> --help` states what that verb refuses and why. Read it
   before deciding a refusal is a bug.
-- In a fresh clone, fetch the log branch before reading the board. Running
-  `init` there forks the log, and `push` will refuse to publish the fork.
+- A result is recorded against work somebody is doing: `record` and `close` both
+  refuse a task nobody has started, as `record:unclaimed` and `close:unclaimed`.
+  Start it first.
+- In a fresh clone, `pull` before reading the board. Running `init` there forks
+  the log, and `push` will refuse to publish the fork.
 - On exit `1` the tool refused you and retrying changes nothing; on `2` your call
   was wrong; only `3` is worth retrying, and only once what it names is fixed.
 

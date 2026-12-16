@@ -194,10 +194,11 @@ their release. A shipment or an acceptance satisfies the claim test as well as
 a live claim does, since a follow-up naming a task that finished before the
 log existed must pass.
 
-Task: none (plan) passes, the parenthesised category saying what the merge was
-instead, since the word alone says nothing about it. Whether the category
-matches what the pull request touched is not asked here -- that needs the pull
-request's file list, which this verb is not given.
+Task: none plan passes, the category saying what the merge was instead, since
+the word alone says nothing about it; parentheses are for a category that holds
+a comma, Task: none (plan, registry). Whether the category matches what the
+pull request touched is not asked here -- that needs the pull request's file
+list, which this verb is not given.
 
 A dependency bot's pull request passes with a note, and its body is read for
 nothing: a machine composed it, so a changelog line beginning "task:" is a

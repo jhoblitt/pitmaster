@@ -251,8 +251,8 @@ var _ = Describe("the command tree", func() {
 			board := strings.Index(got.stdout, "The board and the record:")
 			for _, verb := range []string{
 				"add", "start", "stop", "record", "close", "retract", "force", "show",
-				"depend", "undepend", "criteria", "tag", "untag",
-				"init", "status", "push", "sync", "check", "reconcile", "help", "completion",
+				"history", "depend", "undepend", "criteria", "tag", "untag",
+				"init", "status", "push", "pull", "sync", "check", "reconcile", "help", "completion",
 			} {
 				Expect(got.stdout).To(ContainSubstring("\n  "+verb+" "), "the %s verb is listed", verb)
 			}
@@ -674,6 +674,22 @@ results:
 			Expect(shown.stdout).To(ContainSubstring("answered: true"))
 		})
 
+		// A result is recorded against work somebody is doing, which is the
+		// question close asks first. The refusal is a gate's, so it is exit 1
+		// and an override may stand in for it, and it names itself for the verb
+		// that raised it.
+		It("refuses a result for a task nobody has started, at the exit code a refusal has", func() {
+			got := invoke(args("record", "S1", "-f", suiteResult())...)
+			Expect(got.err).To(MatchError(task.ErrRefused))
+			Expect(got.code).To(Equal(1))
+			Expect(got.err.Error()).To(ContainSubstring("record:unclaimed"))
+
+			Expect(invoke(args("force", "S1",
+				"--overrides", "record:unclaimed",
+				"--reason", "the run happened before the claim was given up")...).code).To(Equal(0))
+			Expect(invoke(args("record", "S1", "-f", suiteResult())...).code).To(Equal(0))
+		})
+
 		// close -f is shorthand for recording the rest and accepting in one
 		// act, which is only true if the two read one file.
 		It("accepts with the rest of the results, recorded or carried", func() {
@@ -963,6 +979,120 @@ results:
 			local := git(repo, "rev-parse", task.BranchRef(task.DefaultBranch))
 			Expect(got.stdout).To(ContainSubstring(local))
 			Expect(git(remote, "rev-parse", task.BranchRef(task.DefaultBranch))).To(Equal(local))
+		})
+	})
+
+	Describe("pull", func() {
+		// The clone is the case: a fresh one holds the log as a remote ref
+		// that no verb reads, so status there is exit 3 until pull has run.
+		It("takes the published board into a clone, which then reads it", func() {
+			parent := GinkgoT().TempDir()
+			git(parent, "init", "-q", "--bare", "remote.git")
+			remote := filepath.Join(parent, "remote.git")
+			git(repo, "remote", "add", "origin", remote)
+			Expect(invoke(args("push")...).code).To(Equal(0))
+
+			clone := filepath.Join(GinkgoT().TempDir(), "clone")
+			git(parent, "clone", "-q", remote, clone)
+			there := []string{"--repo", clone, "--actor", "the specs", "--log-level", "error"}
+
+			Expect(invoke(append(append([]string{}, there...), "status")...).code).To(Equal(3),
+				"a clone has no board until the log branch is taken")
+
+			got := invoke(append(append([]string{}, there...), "pull")...)
+			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
+			Expect(got.stdout).To(ContainSubstring(git(repo, "rev-parse", task.BranchRef(task.DefaultBranch))))
+
+			after := invoke(append(append([]string{}, there...), "status")...)
+			Expect(after.code).To(Equal(0))
+			Expect(after.stdout).To(ContainSubstring("S1"))
+		})
+
+		It("writes nothing and says so when the remote holds what this copy holds", func() {
+			parent := GinkgoT().TempDir()
+			git(parent, "init", "-q", "--bare", "remote.git")
+			git(repo, "remote", "add", "origin", filepath.Join(parent, "remote.git"))
+			Expect(invoke(args("push")...).code).To(Equal(0))
+			held := git(repo, "rev-parse", task.BranchRef(task.DefaultBranch))
+
+			got := invoke(args("pull")...)
+			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
+			Expect(got.stdout).To(ContainSubstring("already"))
+			Expect(git(repo, "rev-parse", task.BranchRef(task.DefaultBranch))).To(Equal(held))
+		})
+
+		It("reports a remote that has published no log as pitmaster could not carry it out", func() {
+			parent := GinkgoT().TempDir()
+			git(parent, "init", "-q", "--bare", "remote.git")
+			git(repo, "remote", "add", "origin", filepath.Join(parent, "remote.git"))
+
+			got := invoke(args("pull")...)
+			Expect(got.code).To(Equal(3), "a log that is not there is not a refusal and not a usage error")
+			Expect(got.err).To(MatchError(ContainSubstring("pitmaster push")))
+		})
+	})
+
+	Describe("history", func() {
+		// The account the fold drops: who did what, in order, with the
+		// evidence. Monday's failing answer is in it and Wednesday's is the
+		// one show reports.
+		It("prints every event about one task, with the data show leaves out", func() {
+			Expect(invoke(args("start", "S1")...).code).To(Equal(0))
+			Expect(invoke(args("record", "S1", "--attest", "suite=ran it by hand")...).code).To(Equal(0))
+
+			got := invoke(args("history", "S1")...)
+			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
+			Expect(got.stdout).To(HavePrefix("S1  3 events"))
+			Expect(got.stdout).To(ContainSubstring("added"))
+			Expect(got.stdout).To(ContainSubstring("started"))
+			Expect(got.stdout).To(ContainSubstring("recorded"))
+			Expect(got.stdout).To(ContainSubstring("ran it by hand"), "the evidence itself")
+
+			shown := invoke(args("show", "S1")...)
+			Expect(shown.stdout).NotTo(ContainSubstring("ran it by hand"))
+		})
+
+		It("reports the board's events when no task is named", func() {
+			got := invoke(args("history")...)
+			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
+			Expect(got.stdout).To(HavePrefix("the board  2 events"))
+			Expect(got.stdout).To(ContainSubstring("S1"))
+			Expect(got.stdout).To(ContainSubstring("S2"))
+		})
+
+		It("emits the same account for a caller", func() {
+			got := invoke(args("history", "S1", "--output", "yaml")...)
+			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
+			var c struct {
+				Task   string `yaml:"task"`
+				Events []struct {
+					Kind  string `yaml:"kind"`
+					Actor string `yaml:"actor"`
+					Event string `yaml:"event"`
+				} `yaml:"events"`
+			}
+			Expect(yaml.Unmarshal([]byte(got.stdout), &c)).To(Succeed())
+			Expect(c.Task).To(Equal("S1"))
+			Expect(c.Events).To(HaveLen(1))
+			Expect(c.Events[0].Kind).To(Equal("added"))
+			Expect(c.Events[0].Event).NotTo(BeEmpty(), "each entry names the commit that appended it")
+		})
+
+		It("writes nothing, as every read-only verb does", func() {
+			before := git(repo, "rev-parse", task.BranchRef(task.DefaultBranch))
+			Expect(invoke(args("history")...).code).To(Equal(0))
+			Expect(invoke(args("history", "S1")...).code).To(Equal(0))
+			Expect(git(repo, "rev-parse", task.BranchRef(task.DefaultBranch))).To(Equal(before))
+		})
+
+		It("reports an id the log holds nothing about as nothing, not as an error", func() {
+			got := invoke(args("history", "nosuch")...)
+			Expect(got.code).To(Equal(0))
+			Expect(got.stdout).To(HavePrefix("nosuch  0 events"))
+		})
+
+		It("refuses a rendering this binary does not have", func() {
+			Expect(invoke(args("history", "S1", "--output", "csv")...).code).To(Equal(2))
 		})
 	})
 })

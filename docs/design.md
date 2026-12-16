@@ -100,6 +100,24 @@ made may no longer be the right one.
 by hand. pitmaster refuses to operate on a log whose head it did not write, so
 that a hand-made commit is caught rather than silently trusted.
 
+**Published and taken, never merged.** `push` publishes the branch and `pull`
+takes it, both fast-forward only. A copy holding appends the remote does not
+is not behind it but divergent: the log is a line of commits each appending one
+event, so taking either tip would drop the other's events. A divergence is
+therefore reported with nothing moved, and the answer is the one every lost
+race gets — read the log and act again, against what it now says. There is no
+verb that merges two logs, because there is no reading of two divergent lines
+that is not somebody's judgment about which events to keep.
+
+`pull` exists rather than a line of `git fetch` in the guide for one reason
+beyond the symmetry with `push`: the refspec follows `--branch`, so a board
+kept on another branch is taken by the same command, and a reader never writes
+`origin refs/heads/pitmaster-state:refs/heads/pitmaster-state` or learns what a
+clone leaves behind. It fetches into the remote-tracking ref first, because
+whether the remote's tip can be taken is a question about history that no local
+git can answer about a commit this copy does not hold, and moves the branch by
+the same compare-and-swap an append uses.
+
 ### The fold
 
 Status is derived by folding the log in order. The fold is a total function of
@@ -123,11 +141,19 @@ A gate is a question asked at a moment, not a thing that is configured.
 done, and does the task have acceptance criteria at all? A task with none is
 refused, because nobody has written down what finishing it would mean.
 
-**The acceptance gate** asks, when a task is to be closed: is every acceptance
-criterion answered?
+**The acceptance gate** asks, when a task is to be closed: is anybody working
+on it, and is every acceptance criterion answered?
 
-Both answer with named refusals — `start:blocked:V33`, `start:incomplete`,
-`close:uncovered:scripts` — and the name is what an override quotes.
+**A result is recorded against work somebody is doing.** `record` asks that
+first question at the earlier moment, so the two verbs differ only in what they
+do when the last criterion is answered and not in whether a claim was required.
+Its refusal is named for the verb, `record:unclaimed`, because an override
+written to get a result recorded must not accept the task as well.
+
+Each answers with named refusals — `start:blocked:V33`, `start:incomplete`,
+`record:unclaimed`, `close:uncovered:scripts` — and the name is what an override
+quotes. A refusal's first part is the verb somebody typed; the gate's own name
+is the one this section gives it, and that is the name a message uses.
 
 ## The escape hatch
 
@@ -142,10 +168,10 @@ names. That is what keeps the hatch from becoming the route.
 ## The verbs
 
 Working on a task: `add`, `start`, `stop`, `record`, `close`, `retract`,
-`force`, `show`, `depend`, `undepend`, `criteria`, `tag`, `untag`.
+`force`, `show`, `history`, `depend`, `undepend`, `criteria`, `tag`, `untag`.
 
-The board and the record: `init`, `status`, `push`, `sync`, `reconcile`,
-`check`.
+The board and the record: `init`, `status`, `push`, `pull`, `sync`,
+`reconcile`, `check`.
 
 `init` creates the log branch, once and deliberately. No writing verb creates
 it as a side effect: a write that creates what it cannot find turns a mistyped
@@ -249,6 +275,21 @@ state — which `add` will not accept, so the output does not round-trip.
 `show --spec` emits the settable subset. `status` renders the board for a
 person, with `--output yaml` for a caller.
 
+**`history` is the one reading that is not folded.** Every other rendering
+answers where a task stands, which is what a gate decides against, and the fold
+keeps the latest answer per criterion. This reports the events: who acted, in
+what order, with what reason, and what the evidence said — the account that is
+the whole reason state lives in an append-only log rather than in a file, since
+an event carries an actor and a reason per change and a file's diff carries
+neither. It takes a task id or none, which is every task's events in one list.
+
+It is also where a result's `data` is read. `show` carries whether a criterion
+is answered and the tree the answer named, not the answer itself: `data` is
+unbounded and never interpreted, so the verb a person reads constantly does not
+print it, and the verb asked for it does. There are no times in it — the log is
+ordered by position and carries no clock — and each entry names the event whose
+id the commit that appended it carries, which is what dates one.
+
 `--output` is the one flag that chooses a rendering, with `yaml` and `text` as
 its values. There is no JSON form: YAML is what a caller gets, and a consumer
 that wants JSON has a one-line conversion.
@@ -340,13 +381,13 @@ claimant: the implementer
 defined: true
 ```
 
-The file is the same shape `close` reads, so the two verbs differ only in
-what they do when the last criterion is answered: `record` stops, `close`
-accepts.
+The file is the same shape `close` reads, and both are refused on a task
+nobody is working on, so the two verbs differ only in what they do when the
+last criterion is answered: `record` stops, `close` accepts.
 
 ```console
 $ pitmaster close t-9
-pitmaster: the gate refused: the close gate refuses T-9: nothing answers the criterion "scripts" of T-9: verdicts.sh, summ.sh and verdict-diff.py read th… (close:uncovered:scripts); nothing answers the criterion "withdrawn" of T-9: if the check is withdrawn instead, README.md s… (close:uncovered:withdrawn)
+pitmaster: the gate refused: the acceptance gate refuses T-9: nothing answers the criterion "scripts" of T-9: verdicts.sh, summ.sh and verdict-diff.py read th… (close:uncovered:scripts); nothing answers the criterion "withdrawn" of T-9: if the check is withdrawn instead, README.md s… (close:uncovered:withdrawn)
 ```
 
 Every refusal carries the name a `force` has to quote, and a criterion's text
