@@ -162,12 +162,12 @@ the tree it actually ran against.
 the command line is what says which:
 
   results:
-    - criterion: gc-column
+    - criterion: migration
       tree: 9a1f7b546f80fb79e59b7e1f5cbba1bc11bb36dc
       data:
         exit: 0
         tail: |
-          ok  ./hack/olhsched  4.1s
+          ok  ./internal/store  0.42s
 
 -f - reads standard input, and --attest <criterion>=<text> is the short form
 for one a command does not settle.
@@ -225,18 +225,17 @@ the last criterion is answered. A criterion record already answered needs no
 answer here, and a close carrying nothing at all is the ordinary end of a task
 whose results were recorded as they happened.
 
-The results are recorded and not produced: pitmaster does not run the
-commands, because a multi-minute build queues behind one host-wide lock and
-would run against a tree another change may have broken. A close supplies the
-result of a run that already happened.
+The results are recorded and not produced: pitmaster runs no command. A close
+supplies the result of a run that already happened, against the tree it
+happened on.
 
   results:
-    - criterion: gc-column
+    - criterion: migration
       tree: 9a1f7b546f80fb79e59b7e1f5cbba1bc11bb36dc
       data:
         exit: 0
         tail: |
-          ok  ./hack/olhsched  4.1s
+          ok  ./internal/store  0.42s
 
 -f - reads standard input, and --attest <criterion>=<text> is the short form
 for one a command does not settle.

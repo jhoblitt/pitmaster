@@ -19,9 +19,8 @@ func newSyncCmd(v *viper.Viper) *cobra.Command {
 		Short: "record what has merged, which is the only way a task becomes shipped",
 		Long: `sync asks the forge what merged and records it, and is the ONLY writer of shipped.
 
-A shipment is derived and never asserted. "A draft was opened" released
-dependents a median of 31 minutes and at worst 146 hours early in the records
-this replaces, and had no reverse edge for a pull request closed unmerged.
+A shipment is derived and never asserted, and only a merge derives one: a pull
+request being opened says the work exists, not that it landed.
 
 It is idempotent against the log rather than against a high-water mark: the
 pull requests a task's shipped events already name are the ones not recorded
@@ -88,11 +87,10 @@ func newReconcileCmd(v *viper.Viper) *cobra.Command {
 
 It reports DISAGREEMENT and never absence. A merged pull request whose trailer
 names a task on no board is an error, because the body asserts a task the
-board says does not exist -- a mistyped id, usually. A heading the plans hold
-that no definition declares is an error for the same reason. As warnings it
-reports the questions for a human: work merged and unaccepted, criteria that
-moved since the acceptance pinned them, an override that has not lapsed, a
-withdrawn judgment somebody had already built on.
+board says does not exist -- a mistyped id, usually. As warnings it reports the
+questions for a human: work merged and unaccepted, criteria that moved since
+the acceptance pinned them, an override that has not lapsed, a withdrawn
+judgment somebody had already built on.
 
 What it does NOT report, and will not:
 
@@ -106,10 +104,9 @@ What it does NOT report, and will not:
   - A body a machine composed. A changelog line that begins "task:" is a
     release note, not a claim.
 
-It exits 1 where any finding is at or above error severity, and also where it
-loaded no definitions or found no headings at all. Finding nothing to check is
-not finding nothing wrong, and a check that cannot fail is this project's
-recurring defect.
+It exits 1 where any finding is at or above error severity, and also where the
+log holds no task at all: finding nothing to check is not finding nothing
+wrong.
 
 It reads only: it writes no event, and the shipments it reasons about are
 sync's to record.`,
@@ -191,15 +188,15 @@ It checks a trailer that is PRESENT and demands none that is not. A pull
 request naming no task passes with nothing reported: it is simply a pull
 request, and nothing obliges one to be task work.
 
-The judgment is task.CheckProposal's: a trailer that is there parses, every
-task it names is on the board, each one's claim is live, and each one's
-prerequisites have reached their release. A shipment or an acceptance
-satisfies the claim test as well as a live claim does, since a follow-up
-naming a task that finished before the log existed must pass.
+The judgment: a trailer that is there parses, every task it names is on the
+board, each one's claim is live, and each one's prerequisites have reached
+their release. A shipment or an acceptance satisfies the claim test as well as
+a live claim does, since a follow-up naming a task that finished before the
+log existed must pass.
 
-Task: none passes and carries the category of the work it did instead: alone
-the word says nothing about what the merge was. Whether the category matches
-what the pull request touched is not asked here -- that needs the pull
+Task: none (plan) passes, the parenthesised category saying what the merge was
+instead, since the word alone says nothing about it. Whether the category
+matches what the pull request touched is not asked here -- that needs the pull
 request's file list, which this verb is not given.
 
 A dependency bot's pull request passes with a note, and its body is read for
@@ -208,8 +205,7 @@ release note rather than a claim.
 
 It does NOT run the repository-wide reconciliation. A required check that
 depended on every unrelated finding would make every merge wait on all of
-them, and a check that cannot start blocks every merge: nothing merged in this
-project for eight days because one could not.
+them, and one that cannot start blocks every merge there is.
 
 It reads only, and never writes the log.`,
 		Args: cobra.NoArgs,

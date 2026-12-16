@@ -288,10 +288,9 @@ list may not be emptied, a task with no criteria being one nobody may start,
 and it may not change at all under an acceptance that was pinned to it --
 withdraw the judgment first.
 
-pitmaster never runs a command. A multi-minute build would queue behind
-whatever lock the host uses and would run against a tree another change may
-have broken; the command is carried so that the obligation says what would
-answer it.`,
+pitmaster never runs a command. The command is carried so that the obligation
+says what would answer it; running it, and judging what it said, is the
+closer's.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id := args[0]
@@ -402,9 +401,8 @@ func newTagCmd(v *viper.Viper) *cobra.Command {
 		Short: "label a task, any number of pairs at once",
 		Long: `tag sets key: value pairs on a task, with Kubernetes label semantics.
 
-A unit is a tag and not a field: which unit a task belongs to is something
-somebody states, not something derived from the name of the file a heading was
-filed under. The board groups by any tag's key and filters on any pair.
+A tag is the only classification a task has. The board groups by any tag's key
+-- "unit" where nobody names another -- and filters on any pair.
 
 Every pair given is set in one act, and a key the task already carries takes
 the new value. A key named twice in one call is refused: one act sets a tag
