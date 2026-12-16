@@ -252,7 +252,7 @@ var _ = Describe("the command tree", func() {
 			for _, verb := range []string{
 				"add", "start", "stop", "record", "close", "retract", "force", "show",
 				"history", "depend", "undepend", "criteria", "tag", "untag",
-				"init", "status", "push", "sync", "check", "reconcile", "help", "completion",
+				"init", "status", "push", "pull", "sync", "check", "reconcile", "help", "completion",
 			} {
 				Expect(got.stdout).To(ContainSubstring("\n  "+verb+" "), "the %s verb is listed", verb)
 			}
@@ -979,6 +979,56 @@ results:
 			local := git(repo, "rev-parse", task.BranchRef(task.DefaultBranch))
 			Expect(got.stdout).To(ContainSubstring(local))
 			Expect(git(remote, "rev-parse", task.BranchRef(task.DefaultBranch))).To(Equal(local))
+		})
+	})
+
+	Describe("pull", func() {
+		// The clone is the case: a fresh one holds the log as a remote ref
+		// that no verb reads, so status there is exit 3 until pull has run.
+		It("takes the published board into a clone, which then reads it", func() {
+			parent := GinkgoT().TempDir()
+			git(parent, "init", "-q", "--bare", "remote.git")
+			remote := filepath.Join(parent, "remote.git")
+			git(repo, "remote", "add", "origin", remote)
+			Expect(invoke(args("push")...).code).To(Equal(0))
+
+			clone := filepath.Join(GinkgoT().TempDir(), "clone")
+			git(parent, "clone", "-q", remote, clone)
+			there := []string{"--repo", clone, "--actor", "the specs", "--log-level", "error"}
+
+			Expect(invoke(append(append([]string{}, there...), "status")...).code).To(Equal(3),
+				"a clone has no board until the log branch is taken")
+
+			got := invoke(append(append([]string{}, there...), "pull")...)
+			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
+			Expect(got.stdout).To(ContainSubstring(git(repo, "rev-parse", task.BranchRef(task.DefaultBranch))))
+
+			after := invoke(append(append([]string{}, there...), "status")...)
+			Expect(after.code).To(Equal(0))
+			Expect(after.stdout).To(ContainSubstring("S1"))
+		})
+
+		It("writes nothing and says so when the remote holds what this copy holds", func() {
+			parent := GinkgoT().TempDir()
+			git(parent, "init", "-q", "--bare", "remote.git")
+			git(repo, "remote", "add", "origin", filepath.Join(parent, "remote.git"))
+			Expect(invoke(args("push")...).code).To(Equal(0))
+			held := git(repo, "rev-parse", task.BranchRef(task.DefaultBranch))
+
+			got := invoke(args("pull")...)
+			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
+			Expect(got.stdout).To(ContainSubstring("already"))
+			Expect(git(repo, "rev-parse", task.BranchRef(task.DefaultBranch))).To(Equal(held))
+		})
+
+		It("reports a remote that has published no log as pitmaster could not carry it out", func() {
+			parent := GinkgoT().TempDir()
+			git(parent, "init", "-q", "--bare", "remote.git")
+			git(repo, "remote", "add", "origin", filepath.Join(parent, "remote.git"))
+
+			got := invoke(args("pull")...)
+			Expect(got.code).To(Equal(3), "a log that is not there is not a refusal and not a usage error")
+			Expect(got.err).To(MatchError(ContainSubstring("pitmaster push")))
 		})
 	})
 

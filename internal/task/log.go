@@ -612,7 +612,7 @@ func (l *Log) Push() error {
 
 	// The remote is somewhere else, and answering which of the three states
 	// that is takes its commits, not just its tip.
-	tracking := "refs/remotes/" + remoteName + "/" + strings.TrimPrefix(l.ref, branchPrefix)
+	tracking := trackingRef(l.ref)
 	if _, fetchErr := gitNet(l.repo, "fetch", "--quiet", remoteName, "+"+l.ref+":"+tracking); fetchErr != nil {
 		return errors.Join(pushErr, fmt.Errorf("reading %s back: %w", remoteName, fetchErr))
 	}
@@ -639,6 +639,126 @@ func (l *Log) Push() error {
 		ErrRefDiverged, remoteName, fetched, local)
 }
 
+// PullLog brings the published log into this copy, fast-forward only. It is
+// push's answer on the other side: a second person reads the board by taking
+// what the first published.
+//
+// It is the one git command a reader would otherwise write by hand, and writing
+// it by hand means knowing a refspec -- `origin
+// refs/heads/pitmaster-state:refs/heads/pitmaster-state` -- and knowing that
+// the fetch a clone does leaves the log as a remote ref no verb reads. The
+// refspec is derived from the branch the verbs were already told about, so a
+// board on `--branch other-board` is taken correctly by the same command, which
+// is the half a documented git line cannot do.
+//
+// Fast-forward only, as Push is, and for a stronger reason. The log is a line
+// of commits each appending one event, so a copy holding appends the remote
+// does not is not behind it but divergent, and taking the remote's with a force
+// would drop events this copy holds -- the silent loss the whole design
+// refuses. A divergence is therefore ErrRefDiverged with nothing moved, and the
+// answer is the design's everywhere: read the log and act again against what it
+// says.
+//
+// It returns the tip this copy held before and the one it holds after, equal
+// where there was nothing to take. The before is empty where this copy held no
+// log at all, which is the ordinary case in a fresh clone.
+//
+// The objects come first and the branch moves last, and the order is not an
+// implementation detail: whether the remote's tip can be taken is a question
+// about history, and no local git can answer it about a commit this copy does
+// not hold. So the fetch lands in the tracking ref, which is a cache of what
+// the remote said and not state anybody decides from, and the branch is then
+// moved by a compare-and-swap against the tip this copy held -- the same swap
+// every append makes, so a pull racing an append leaves one of them unwritten
+// rather than both half-written.
+//
+// What it does not do is read what it fetched. A head pitmaster did not write
+// is refused by every verb that reads the branch, with the commit named (Read),
+// and refusing it here as well would make the verb that takes a published
+// repair the one verb that will not take it.
+func PullLog(repo, ref string) (before, after string, err error) {
+	if refErr := writableRef(ref); refErr != nil {
+		return "", "", refErr
+	}
+	// Asked before the fetch, because "the remote has no log on this branch"
+	// is a different answer from "the fetch failed", and a reader who has
+	// mistyped --branch is owed the first rather than git's account of the
+	// second.
+	published, err := remoteRefTip(repo, ref)
+	if err != nil {
+		return "", "", err
+	}
+	if published == "" {
+		return "", "", fmt.Errorf("%w on %s: %s holds no %s, so nothing has published a log there:"+
+			" pitmaster push publishes one", ErrRefMissing, remoteName, remoteName, ref)
+	}
+	before, err = resolveRef(repo, ref)
+	if err != nil && !errors.Is(err, ErrRefMissing) {
+		return "", "", err
+	}
+	if errors.Is(err, ErrRefMissing) {
+		before = ""
+	}
+	tracking := trackingRef(ref)
+	if _, fetchErr := gitNet(repo, "fetch", "--quiet", remoteName, "+"+ref+":"+tracking); fetchErr != nil {
+		return before, before, fmt.Errorf("taking %s from %s: %w", ref, remoteName, fetchErr)
+	}
+	fetched, err := resolveRef(repo, tracking)
+	if err != nil {
+		return before, before, err
+	}
+	if before == fetched {
+		return before, before, nil
+	}
+	if before != "" {
+		if blocked := fastForwardable(repo, before, fetched); blocked != nil {
+			return before, before, blocked
+		}
+	}
+	if _, moveErr := git(repo, "update-ref", ref, fetched, before); moveErr != nil {
+		if current, readErr := resolveRef(repo, ref); readErr == nil && current != before {
+			return before, current, fmt.Errorf("%w: %s moved to %s while it was being taken from %s",
+				ErrLostRace, ref, current, remoteName)
+		}
+		return before, before, fmt.Errorf("moving %s to the %s %s holds: %w", ref, published, remoteName, moveErr)
+	}
+	return before, fetched, nil
+}
+
+// trackingRef is where a fetch of the log's branch lands: the remote-tracking
+// ref git itself would use. It is a cache of what the remote said last, never
+// state a verb decides from -- every read is of the branch.
+func trackingRef(ref string) string {
+	return "refs/remotes/" + remoteName + "/" + strings.TrimPrefix(ref, branchPrefix)
+}
+
+// fastForwardable reports whether the remote's tip can be taken without losing
+// what this copy holds, and says which way it is otherwise.
+//
+// A remote behind the local tip is not a failure to take: there is nothing
+// there this copy does not have, and the answer is to publish. A remote that
+// contains neither is two writers, which is the one state nothing here settles.
+func fastForwardable(repo, local, remote string) error {
+	ahead, err := isAncestor(repo, local, remote)
+	if err != nil {
+		return err
+	}
+	if ahead {
+		return nil
+	}
+	behind, err := isAncestor(repo, remote, local)
+	if err != nil {
+		return err
+	}
+	if behind {
+		return fmt.Errorf("%s is at %s, which this copy's %s already contains, so there is nothing to take:"+
+			" pitmaster push publishes what this copy holds", remoteName, remote, local)
+	}
+	return fmt.Errorf("%w: %s is at %s and this copy is at %s, and neither contains the other:"+
+		" both hold events the other does not, and taking either would drop the other's",
+		ErrRefDiverged, remoteName, remote, local)
+}
+
 // PushStatus is the log's local tip and the tip the remote holds, so that a
 // stale copy is visible rather than assumed. The remote's is empty where the
 // remote holds no copy at all.
@@ -660,17 +780,22 @@ func (l *Log) PushStatus() (local, remote string, err error) {
 
 // remoteTip is the commit the remote holds at the log's ref, or the empty
 // string where it holds no such ref: a log that has never been published.
-func (l *Log) remoteTip() (string, error) {
-	out, err := gitNet(l.repo, "ls-remote", remoteName, l.ref)
+func (l *Log) remoteTip() (string, error) { return remoteRefTip(l.repo, l.ref) }
+
+// remoteRefTip is remoteTip over a repository and a ref rather than an open
+// log, because PullLog runs where there is no local ref to open: a fresh clone
+// holds the log as a remote ref and nothing else, which is the case pull is for.
+func remoteRefTip(repo, ref string) (string, error) {
+	out, err := gitNet(repo, "ls-remote", remoteName, ref)
 	if err != nil {
-		return "", fmt.Errorf("asking %s for %s: %w", remoteName, l.ref, err)
+		return "", fmt.Errorf("asking %s for %s: %w", remoteName, ref, err)
 	}
 	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
 	switch {
 	case len(lines) == 1 && lines[0] == "":
 		return "", nil
 	case len(lines) > 1:
-		return "", fmt.Errorf("%s answered for %s with %d refs", remoteName, l.ref, len(lines))
+		return "", fmt.Errorf("%s answered for %s with %d refs", remoteName, ref, len(lines))
 	}
 	sha, _, _ := strings.Cut(lines[0], "\t")
 	return sha, nil

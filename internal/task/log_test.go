@@ -61,6 +61,15 @@ func bareRemote(dir string) string {
 	return remote
 }
 
+// cloneOf is a clone of a published repository: what a second person has, and
+// the one copy whose log lives in a remote ref and nowhere a verb reads.
+func cloneOf(remote string) string {
+	GinkgoHelper()
+	dir := filepath.Join(GinkgoT().TempDir(), "clone")
+	plumb(filepath.Dir(dir), "", "clone", "-q", remote, dir)
+	return dir
+}
+
 // openLog initializes the log and fails the spec if it cannot.
 func openLog(repo, ref string) *task.Log {
 	l, err := task.InitLog(repo, ref)
@@ -706,6 +715,99 @@ var _ = Describe("the event log on a branch", func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(local).To(Equal(l.Tip()))
 			Expect(behind).To(Equal(published), "a stale copy is visible rather than assumed")
+		})
+	})
+
+	// Pull is push on the other side, and a clone is where it is run: the
+	// fetch a clone does leaves the log as a remote ref that no verb reads,
+	// so a copy with no local ref is the ordinary case rather than an edge.
+	Describe("PullLog", func() {
+		var (
+			l      *task.Log
+			remote string
+		)
+
+		BeforeEach(func() {
+			l = openLog(repo, ref)
+			remote = bareRemote(repo)
+			Expect(l.AppendAt(l.Tip(), task.Event{Task: "S1", Kind: task.Added, Actor: "specs"})).To(Succeed())
+			Expect(l.Push()).To(Succeed())
+		})
+
+		It("takes the published log into a copy that holds none", func() {
+			clone := cloneOf(remote)
+			before, after, err := task.PullLog(clone, ref)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(before).To(BeEmpty(), "a fresh clone holds no log, which is not an error")
+			Expect(after).To(Equal(l.Tip()))
+
+			read, err := task.OpenLog(clone, ref)
+			Expect(err).NotTo(HaveOccurred())
+			events, err := read.Read()
+			Expect(err).NotTo(HaveOccurred())
+			Expect(task.Fold(events).Declares("S1")).To(BeTrue(), "every verb reads it now")
+		})
+
+		It("fast-forwards a copy that is behind, and reports both tips", func() {
+			clone := cloneOf(remote)
+			_, first, err := task.PullLog(clone, ref)
+			Expect(err).NotTo(HaveOccurred())
+
+			Expect(l.AppendAt(l.Tip(), task.Event{Task: "S1", Kind: task.Started, Actor: "specs"})).To(Succeed())
+			Expect(l.Push()).To(Succeed())
+
+			before, after, err := task.PullLog(clone, ref)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(before).To(Equal(first))
+			Expect(after).To(Equal(l.Tip()))
+		})
+
+		It("writes nothing when the remote holds what this copy holds", func() {
+			before, after, err := task.PullLog(repo, ref)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(before).To(Equal(l.Tip()))
+			Expect(after).To(Equal(before))
+		})
+
+		It("says to publish, rather than failing, when the remote is behind", func() {
+			Expect(l.AppendAt(l.Tip(), task.Event{Task: "S1", Kind: task.Started, Actor: "specs"})).To(Succeed())
+
+			before, after, err := task.PullLog(repo, ref)
+			Expect(err).To(MatchError(ContainSubstring("pitmaster push")))
+			Expect(err).NotTo(MatchError(task.ErrRefDiverged), "a remote with nothing new is not two writers")
+			Expect(after).To(Equal(before), "nothing moved")
+		})
+
+		// The one state nothing here settles: both copies appended, so taking
+		// either tip drops the other's events, and that is the silent loss
+		// every part of this design refuses.
+		It("refuses a divergence and moves nothing", func() {
+			held := l.Tip()
+			clone := cloneOf(remote)
+			_, _, err := task.PullLog(clone, ref)
+			Expect(err).NotTo(HaveOccurred())
+
+			mine, err := task.OpenLog(clone, ref)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(mine.AppendAt(mine.Tip(), task.Event{Task: "S2", Kind: task.Added, Actor: "the other copy"})).To(Succeed())
+			Expect(l.AppendAt(held, task.Event{Task: "S1", Kind: task.Started, Actor: "specs"})).To(Succeed())
+			Expect(l.Push()).To(Succeed())
+
+			before, after, err := task.PullLog(clone, ref)
+			Expect(err).To(MatchError(task.ErrRefDiverged))
+			Expect(after).To(Equal(before))
+			Expect(plumb(clone, "", "rev-parse", ref)).To(Equal(mine.Tip()), "the copy's own events are still its tip")
+		})
+
+		It("says a remote that has published nothing is not a log", func() {
+			_, _, err := task.PullLog(repo, task.BranchRef("other-board"))
+			Expect(err).To(MatchError(task.ErrRefMissing))
+			Expect(err).To(MatchError(ContainSubstring("pitmaster push")))
+		})
+
+		It("refuses a ref no branch, as every write does", func() {
+			_, _, err := task.PullLog(repo, "refs/tags/v1")
+			Expect(err).To(MatchError(ContainSubstring("refs/heads/")))
 		})
 	})
 })

@@ -100,6 +100,24 @@ made may no longer be the right one.
 by hand. pitmaster refuses to operate on a log whose head it did not write, so
 that a hand-made commit is caught rather than silently trusted.
 
+**Published and taken, never merged.** `push` publishes the branch and `pull`
+takes it, both fast-forward only. A copy holding appends the remote does not
+is not behind it but divergent: the log is a line of commits each appending one
+event, so taking either tip would drop the other's events. A divergence is
+therefore reported with nothing moved, and the answer is the one every lost
+race gets — read the log and act again, against what it now says. There is no
+verb that merges two logs, because there is no reading of two divergent lines
+that is not somebody's judgment about which events to keep.
+
+`pull` exists rather than a line of `git fetch` in the guide for one reason
+beyond the symmetry with `push`: the refspec follows `--branch`, so a board
+kept on another branch is taken by the same command, and a reader never writes
+`origin refs/heads/pitmaster-state:refs/heads/pitmaster-state` or learns what a
+clone leaves behind. It fetches into the remote-tracking ref first, because
+whether the remote's tip can be taken is a question about history that no local
+git can answer about a commit this copy does not hold, and moves the branch by
+the same compare-and-swap an append uses.
+
 ### The fold
 
 Status is derived by folding the log in order. The fold is a total function of
@@ -152,8 +170,8 @@ names. That is what keeps the hatch from becoming the route.
 Working on a task: `add`, `start`, `stop`, `record`, `close`, `retract`,
 `force`, `show`, `history`, `depend`, `undepend`, `criteria`, `tag`, `untag`.
 
-The board and the record: `init`, `status`, `push`, `sync`, `reconcile`,
-`check`.
+The board and the record: `init`, `status`, `push`, `pull`, `sync`,
+`reconcile`, `check`.
 
 `init` creates the log branch, once and deliberately. No writing verb creates
 it as a side effect: a write that creates what it cannot find turns a mistyped

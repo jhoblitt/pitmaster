@@ -788,6 +788,53 @@ fast-forwarded is the one real failure.`,
 	}
 }
 
+// newPullCmd takes the published log into this copy.
+func newPullCmd(v *viper.Viper) *cobra.Command {
+	return &cobra.Command{
+		Use:   "pull",
+		Short: "take the published log into this copy, fast-forward only",
+		Long: `pull brings the board somebody else published into this copy.
+
+It is push on the other side. A clone's plain fetch leaves the log as a remote
+ref that no verb reads, so a fresh clone reports no board at all until this
+runs; after it, every verb reads what the remote published.
+
+It is fast-forward only. The log is a line of commits each appending one
+event, so a copy that holds appends the remote does not is not behind it but
+divergent, and taking the remote's over them would drop events this copy
+holds. A divergence moves nothing and says so; a remote with nothing new is
+not an error and writes nothing.
+
+It does not merge, and there is no verb that does. Two copies that both
+appended are two writers, which is the state this design keeps a
+compare-and-swap at the tip to prevent: read the log and make the act again
+against what it now says.
+
+A board on --branch other-board is taken by this same command, which is the
+reason it exists rather than a line of git in the guide: the refspec follows
+the branch the verbs were already told about.`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			branch := v.GetString("branch")
+			ref := task.BranchRef(branch)
+			before, after, err := task.PullLog(v.GetString("repo"), ref)
+			if err != nil {
+				return err
+			}
+			out := cmd.OutOrStdout()
+			switch before {
+			case "":
+				fmt.Fprintf(out, "took %s from the remote, at %s\n", branch, after)
+			case after:
+				fmt.Fprintf(out, "%s is already what the remote holds, at %s\n", branch, after)
+			default:
+				fmt.Fprintf(out, "%s moved from %s to %s\n", branch, before, after)
+			}
+			return nil
+		},
+	}
+}
+
 // forcing is the override the force verb was asked to record.
 type forcing struct {
 	reason    string
