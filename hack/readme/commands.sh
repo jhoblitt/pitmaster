@@ -69,15 +69,20 @@ oksh() {
 	fi
 }
 
-# newrepo is EXACTLY what README.md says a reader needs and nothing more: a git
-# repository with at least one commit. No remote in particular -- the guide used
-# to be checked against a repository it never told anybody to build, which is
-# how `pitmaster push` came to be shown passing in a guide whose own stated
-# prerequisite cannot satisfy it. A section that needs a remote now runs the
-# commands the guide prints for making one, through oksh, like any other.
-newrepo() {
+# scaffold is Part B's world, and Part B's only: a repository with a commit and
+# a remote, built here rather than from the guide, because Part B exercises the
+# synopsis forms the Reference half states rather than replaying a walkthrough.
+#
+# Part A builds nothing. It starts in an empty directory and runs the guide's
+# own commands, including the ones that make the repository and the remote,
+# which is the whole of this harness's value: a harness that supplies a
+# prerequisite the guide omits reports a guide nobody can follow as correct.
+# That is how `pitmaster push` came to be shown passing in a guide whose stated
+# prerequisite -- "a git repository with at least one commit" -- cannot satisfy
+# it.
+scaffold() {
 	d=$1
-	rm -rf "$d"
+	rm -rf "$d" "$d-remote.git"
 	mkdir -p "$d"
 	cd "$d" || exit 1
 	git init -q -b main .
@@ -86,15 +91,30 @@ newrepo() {
 	echo "the repository pitmaster tracks" > README.md
 	git add README.md
 	git commit -q -m "the repository pitmaster tracks"
+	git init -q --bare "$d-remote.git"
+	git remote add origin "$d-remote.git"
 }
 
 ###############################################################################
 printf '\n############ Part A: the transcripts ############\n'
 ###############################################################################
 
-newrepo "$SCRATCH/readme-a"
+# An empty directory, which is all the guide asks a reader to have.
+rm -rf "$SCRATCH/part-a"
+mkdir -p "$SCRATCH/part-a"
+cd "$SCRATCH/part-a" || exit 1
 
-# "Usage"
+# "Usage": the repository the walkthrough tracks is the guide's first block
+oksh 0 mkdir board-demo
+cd board-demo || exit 1
+oksh 0 git init -q -b main .
+oksh 0 git config user.name dana
+oksh 0 git config user.email dana@example.com
+echo "the repository pitmaster tracks" > README.md
+printf '\n$ echo "the repository pitmaster tracks" > README.md\n'
+oksh 0 git add README.md
+oksh 0 git commit -q -m "the repository pitmaster tracks"
+
 export PITMASTER_ACTOR=dana
 ok 0 init
 ok 0 add db-schema "the events table gets a version column" --tag unit=store
@@ -156,8 +176,9 @@ ok 0 push
 oksh 0 git clone -q ../board-remote.git ../board-clone
 cd ../board-clone || exit 1
 ok 3 status
-oksh 0 git fetch origin pitmaster-state:pitmaster-state
+ok 0 pull
 ok 0 status
+ok 0 pull
 cd "$A" || exit 1
 
 # "Forty tasks at once"
@@ -193,6 +214,31 @@ ok 0 add rotate-key "rotate the signing key"
 ok 0 force rotate-key --overrides start:incomplete --reason "a one-liner with no test to write"
 ok 0 start rotate-key
 
+# "Reading a task, and acting on what it says"
+ok 0 show typo --output text
+ok 0 stop typo --reason "the banner is being rewritten instead"
+ok 0 start typo --actor sam
+ok 0 retract db-schema --reason "the migration was reversible only on an empty table"
+ok 0 history db-schema
+
+# "Changing a task"
+ok 0 tag db-schema area=store --reason "it is the store unit's after all"
+ok 0 untag db-schema area --reason "it is not"
+cat > criteria.yaml <<'YAML'
+criteria:
+  - name: migration
+    text: the migration adds the column, the store reads it, and it reverses on a full table
+    command: go test ./internal/store -run TestMigrate
+  - name: rollback
+    text: the migration is reversible on a table with rows in it
+YAML
+printf '\n$ cat > criteria.yaml <<YAML ... YAML\n'
+cat criteria.yaml
+
+ok 0 criteria db-schema -f criteria.yaml
+ok 0 undepend db-backfill --on db-schema
+ok 0 depend db-backfill --on db-schema
+
 # "The log": this breaks the log, so nothing follows it in this repository
 oksh 0 git worktree add ../log-branch pitmaster-state
 oksh 0 git -C ../log-branch commit -q --allow-empty -m "tidy the log"
@@ -202,13 +248,8 @@ ok 3 status
 printf '\n############ Part B: every synopsis form ############\n'
 ###############################################################################
 
-newrepo "$SCRATCH/readme-b"
+scaffold "$SCRATCH/readme-b"
 TREE=$(git rev-parse "HEAD^{tree}")
-# Part B states its own world rather than replaying the guide's, and it exercises
-# push, so it makes the remote with the same two commands the guide prints.
-rm -rf ../board-b-remote.git ../board-b-clone
-git init -q --bare ../board-b-remote.git
-git remote add origin ../board-b-remote.git
 
 # Exit 3 before the log exists, and --repo / --branch
 ok 3 status
@@ -342,8 +383,9 @@ ok 2 reconcile --forge owner/repo
 # log and that push then refuses it. Nothing in the README shows that
 # transcript, so it is checked here rather than in Part A, whose commands are
 # compared to the guide's by position.
-oksh 0 git clone -q ../board-b-remote.git ../board-b-clone
-cd ../board-b-clone || exit 1
+rm -rf "$SCRATCH/readme-b-clone"
+oksh 0 git clone -q "$SCRATCH/readme-b-remote.git" "$SCRATCH/readme-b-clone"
+cd "$SCRATCH/readme-b-clone" || exit 1
 ok 0 init
 ok 0 add forked "a task on a second log"
 ok 3 push
