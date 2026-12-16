@@ -241,6 +241,12 @@ result of a run that already happened.
 -f - reads standard input, and --attest <criterion>=<text> is the short form
 for one a command does not settle.
 
+There is no --reason here, as there is none on start or record. What an
+acceptance says is the results beside it, and prose about one belongs against
+the criterion it is about, which is what --attest is: a note filed loose beside
+them would be a second account of the same thing, readable only by somebody who
+knew to look for it.
+
 Nothing here judges an answer. exit: 0 is as acceptable to the gate as exit:
 1, and what checks the answers is a person reading them before closing.`,
 		Args: cobra.ExactArgs(1),
@@ -258,14 +264,13 @@ Nothing here judges an answer. exit: 0 is as acceptable to the gate as exit:
 			if err != nil {
 				return err
 			}
-			if err := task.Close(l, d, id, who, strings.TrimSpace(v.GetString("note")), results); err != nil {
+			if err := task.Close(l, d, id, who, results); err != nil {
 				return err
 			}
 			fmt.Fprintln(cmd.OutOrStdout(), acceptance(d.Board(), id, results))
 			return nil
 		},
 	}
-	cmd.Flags().String("note", "", "what the acceptance records about itself")
 	addResultFlags(cmd)
 	return cmd
 }

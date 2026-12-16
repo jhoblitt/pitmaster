@@ -146,7 +146,7 @@ var _ = Describe("the gates", func() {
 		It("accepts, pinning the criteria the judgment was made against", func() {
 			tree := treeOf(repo)
 			l, d := seeded(repo, withCriteria("T-9", "gc-column"), act("T-9", task.Started))
-			Expect(task.Close(l, d, "T-9", "the controller", "it holds", []task.Result{
+			Expect(task.Close(l, d, "T-9", "the controller", []task.Result{
 				{Criterion: "gc-column", Tree: tree, Data: map[string]any{"exit": 0}},
 			})).To(Succeed())
 
@@ -163,14 +163,14 @@ var _ = Describe("the gates", func() {
 
 		It("does not judge an answer: a failing result is as acceptable as a passing one", func() {
 			l, d := seeded(repo, withCriteria("T-9", "gc-column"), act("T-9", task.Started))
-			Expect(task.Close(l, d, "T-9", "the controller", "", []task.Result{
+			Expect(task.Close(l, d, "T-9", "the controller", []task.Result{
 				{Criterion: "gc-column", Data: map[string]any{"exit": 1}},
 			})).To(Succeed())
 		})
 
 		It("refuses evidence that names a criterion the task does not declare", func() {
 			l, d := seeded(repo, withCriteria("T-9", "gc-column"), act("T-9", task.Started))
-			Expect(task.Close(l, d, "T-9", "the controller", "", []task.Result{
+			Expect(task.Close(l, d, "T-9", "the controller", []task.Result{
 				{Criterion: "scripts", Data: map[string]any{"exit": 0}},
 			})).To(MatchError(ContainSubstring("does not declare")))
 		})
@@ -220,7 +220,7 @@ var _ = Describe("the gates", func() {
 
 			Expect(task.Record(l, d, "T-9", "an implementer", absent)).
 				To(MatchError(ContainSubstring("does not hold")))
-			Expect(task.Close(l, d, "T-9", "the controller", "", absent)).
+			Expect(task.Close(l, d, "T-9", "the controller", absent)).
 				To(MatchError(ContainSubstring("does not hold")))
 		})
 
