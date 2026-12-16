@@ -147,7 +147,7 @@ ran against: optional, spelled in full, and checked to resolve here.
 $ cat > migration.yaml <<YAML
 results:
   - criterion: migration
-    tree: $(git rev-parse HEAD^{tree})
+    tree: $(git rev-parse "HEAD^{tree}")
     data:
       exit: 0
       tail: |
@@ -227,7 +227,7 @@ the acceptance gate refuses
 $ cat > backfill.yaml <<YAML
 results:
   - criterion: backfilled
-    tree: $(git rev-parse HEAD^{tree})
+    tree: $(git rev-parse "HEAD^{tree}")
     data:
       exit: 0
       tail: |
@@ -487,7 +487,8 @@ Commit messages follow [Conventional Commits](https://www.conventionalcommits.or
 commitlint enforces this on every pull request. Every GitHub Action is pinned
 to a commit SHA: run `pinact run` after editing a workflow and `actionlint`
 before committing it. `make check` is the local gate, and `make tools` installs
-the pinned linter.
+the pinned linter. `hack/readme/verify.sh` runs every command this file states
+and diffs every transcript against what it printed; run it after editing either.
 
 `docs/design.md` is the canonical description of the tool and the reasoning
 behind it.
