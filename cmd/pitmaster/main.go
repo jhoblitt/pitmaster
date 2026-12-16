@@ -28,10 +28,6 @@
 // Exit codes: 0 did it, 1 refused -- a gate, a reconciliation that found the
 // records and the repository disagreeing, a check that failed a pull request
 // -- 2 the call was malformed, 3 pitmaster could not carry it out.
-//
-// Run the built binary, never `go run`: a build takes a slot in a four-slot
-// host-wide semaphore, so a status read behind `go run` queues behind
-// whatever is compiling. `make build` links it into bin/pitmaster.
 package main
 
 import (
