@@ -10,13 +10,16 @@ import (
 // A gate is a question asked at a moment, not a thing that is configured. The
 // start gate asks whether every dependency is done and whether anybody has
 // written down what finishing the task means; the acceptance gate asks whether
-// every criterion has an answer. Neither is a security boundary and the design
+// anybody is working on the task and whether every criterion has an answer, and
+// `record` asks that first question too, since a result is recorded against
+// work somebody is doing. Neither gate is a security boundary and the design
 // says so outright: the closer supplies its own evidence and types its own
 // actor, the tool never runs the command it records, and nothing here depends
 // on two actors differing, because in a one-human project they never do. What
 // a gate refuses is an honest mistake -- starting a task whose prerequisites
-// are not done, or whose obligations nobody wrote down, and accepting one
-// whose criteria nothing has answered.
+// are not done, or whose obligations nobody wrote down, answering a criterion
+// of a task nobody has started, and accepting one whose criteria nothing has
+// answered.
 //
 // Every refusal has a name, and that name is the whole mechanism behind the
 // escape hatch: a force names the refusal it overrides, the gate checks that
@@ -36,21 +39,32 @@ var ErrRefused = errors.New("the gate refused")
 // It is not a dimension of anything a task declares. A dependency used to
 // carry the operation it held -- starting or finishing -- and measured across
 // the first consumer's 446 dependencies, none of them used the variant; what
-// survives is that a refusal belongs to one gate, so that a force quoting a
-// start refusal can neither satisfy the acceptance gate nor lapse against it.
+// survives is that a refusal belongs to one operation, so that a force quoting
+// a start refusal can neither satisfy the acceptance gate nor lapse against it.
+//
+// There are three operations and two gates. `start` and `close` are the gates'
+// own, and `record` is the acceptance gate's first question asked at the
+// earlier moment (RecordRefusals). What the values name is the act rather than
+// the gate, because what an override must not reach past is the act it was
+// written for: the same question refused to two verbs is two refusals, forced
+// one at a time.
 type Op string
 
 const (
 	// OpStart names the start gate's refusals.
 	OpStart Op = "start"
 
+	// OpRecord names the refusals record raises.
+	OpRecord Op = "record"
+
 	// OpClose names the acceptance gate's refusals.
 	OpClose Op = "close"
 )
 
-// OpOf reads the gate a refusal belongs to out of the refusal's own name,
-// whose first part is that gate: `start:blocked:T-7` is the start gate's and
-// `close:uncovered:scripts` the acceptance gate's.
+// OpOf reads the operation a refusal belongs to out of the refusal's own name,
+// whose first part is the verb that raised it: `start:blocked:T-7` is the start
+// gate's, `close:uncovered:scripts` the acceptance gate's, and
+// `record:unclaimed` the one a record raises.
 //
 // It is what lets a force quote the refusal and name the gate nowhere. Naming
 // it twice is a second answer to a settled question, and the two disagree the
@@ -58,24 +72,24 @@ const (
 // override of one gate's refusal, which the gate it meant will never find
 // covered.
 //
-// A first part that is no gate this binary has is the caller's mistake rather
-// than a refusal, for gateRefusals' reason: answering a typo with ErrRefused
-// would put it on the footing the exit-code contract keeps for an unmet gate.
-// This package has no opinion about exit codes, so what marks it as usage is
-// the caller.
+// A first part that is no operation this binary has is the caller's mistake
+// rather than a refusal, for opRefusals' reason: answering a typo with
+// ErrRefused would put it on the footing the exit-code contract keeps for an
+// unmet gate. This package has no opinion about exit codes, so what marks it as
+// usage is the caller.
 func OpOf(refusal string) (Op, error) {
 	name, _, found := strings.Cut(refusal, refusalSep)
 	if !found {
-		return "", fmt.Errorf("a refusal's name begins with the gate that raised it, and %s holds no %q:"+
+		return "", fmt.Errorf("a refusal's name begins with the verb that raised it, and %s holds no %q:"+
 			" quote it as show prints it, %s%sincomplete and the like",
 			Shown(refusal), refusalSep, OpStart, refusalSep)
 	}
 	switch op := Op(name); op {
-	case OpStart, OpClose:
+	case OpStart, OpRecord, OpClose:
 		return op, nil
 	default:
-		return "", fmt.Errorf("%s names the gate %s, and the gates are %q and %q",
-			Shown(refusal), Shown(name), OpStart, OpClose)
+		return "", fmt.Errorf("%s begins with %s, and a refusal begins with %q, %q or %q",
+			Shown(refusal), Shown(name), OpStart, OpRecord, OpClose)
 	}
 }
 
@@ -130,10 +144,17 @@ const (
 	// of the next agent's live one.
 	RefusalClaimed RefusalKind = "claimed"
 
-	// RefusalUnclaimed reports a close on a task nobody is working on. It is
-	// the acceptance gate's first question: without it a draft with no
-	// criteria is closable by no results, which routes around the criteria
-	// question and every dependency at once.
+	// RefusalUnclaimed reports an act on a task nobody is working on. It is the
+	// acceptance gate's first question -- without it a draft with no criteria
+	// is closable by no results, which routes around the criteria question and
+	// every dependency at once -- and `record` asks the same question, so that
+	// the two verbs agree about what a result is recorded against
+	// (RecordRefusals).
+	//
+	// Each verb raises it under its own Op and each has to be forced
+	// separately, as RefusalIncomplete is across the two gates: an override
+	// written to get a result recorded must not also let the acceptance past
+	// the question, or one force would accept a task nobody ever claimed.
 	RefusalUnclaimed RefusalKind = "unclaimed"
 
 	// RefusalUncovered reports an acceptance criterion nothing has answered,
@@ -314,6 +335,36 @@ func CloseRefusals(b Board, id string, recording []Result) []Refusal {
 	return out
 }
 
+// RecordRefusals is every reason a result may not be recorded against a task:
+// whether there is work in progress to record it against. It is the acceptance
+// gate's first question asked at the earlier moment, and it is the whole of the
+// list.
+//
+// Nothing else record could ask belongs here. A dependency that is not done, a
+// criterion nobody has written, an answer that contradicts yesterday's: none of
+// them is a reason to hold back an answer somebody already has, which would
+// make the honest act the awkward one and push the evidence back to close time,
+// against trees that have since moved (Record). What the answers add up to is
+// the acceptance gate's question and is asked once, there.
+//
+// The refusal is the verb's and not the acceptance gate's -- `record:unclaimed`
+// beside `close:unclaimed` -- so that an override written to get a result
+// recorded does not clear the acceptance too. Were it one refusal, a force past
+// it would leave the acceptance gate finding its first question covered, and
+// a task nobody ever claimed accepted on an override meant for something else:
+// the reason RefusalIncomplete is raised and forced once per gate.
+func RecordRefusals(b Board, id string) []Refusal {
+	var out []Refusal
+	// The status and not a claimant on the state, as in CloseRefusals: the
+	// fold keeps the claimant of a task that has since merged or been accepted
+	// (fold.go, State.Claimant).
+	if status := b.Status(id); status != StatusInProgress {
+		out = append(out, Refusal{Op: OpRecord, Kind: RefusalUnclaimed, Msg: fmt.Sprintf(
+			"%s is %s and nobody is working on it, so there is no work to record a result against", id, statusName(status))})
+	}
+	return out
+}
+
 // dependencyRefusals is what a task waits for, as the named gate refuses it.
 //
 // Both gates ask the same question, which is the whole of what collapsing the
@@ -394,19 +445,31 @@ func Stop(l *Log, d Folded, id, actor, reason string) error {
 	return l.AppendAt(d.tip, Event{Task: id, Kind: Stopped, Actor: actor, Reason: reason})
 }
 
-// Record writes results for a task that stays in progress.
+// Record writes results for a task somebody is working on, refusing where there
+// is no work to record them against.
 //
 // A result is recorded when it happens rather than assembled at the end: one
 // assembled at close time is a claim about runs whose output nobody still has,
 // against trees that have since moved, while one recorded as it happens names
 // the tree it actually ran against.
 //
-// No gate stands in front of it. The evidence is checked against the criteria
-// that bind -- a result names a criterion the task declares, says something,
-// and names a tree the repository holds if it names one at all -- and nothing
-// else is refused: holding back an answer somebody has would make the honest
+// One refusal stands in front of it, and it is the acceptance gate's first
+// question: a task nobody is working on has no work for a result to be about
+// (RecordRefusals). The two verbs read the same file and differ only in what
+// they do when the last criterion is answered, so a claim either binds both or
+// binds neither, and the acceptance gate has asked for one since it was
+// written. Everything else about the evidence is checked rather than judged:
+// a result names a criterion the task declares, says something, and names a
+// tree the repository holds if it names one at all. Nothing further is
+// refused, because holding back an answer somebody has would make the honest
 // act the awkward one, and the acceptance gate is where what the answers add
 // up to is decided.
+//
+// The gate is asked in the shape Close asks it: after the call itself is
+// checked, so a malformed one is not reported as a refusal somebody could force
+// past (resolving); against the board d folded and over the overrides the task
+// carries; and at the tip d was read at, so of two records decided from one
+// read exactly one lands (log.go, ErrLostRace).
 func Record(l *Log, d Folded, id, actor string, results []Result) error {
 	if err := named(id, actor); err != nil {
 		return err
@@ -417,6 +480,10 @@ func Record(l *Log, d Folded, id, actor string, results []Result) error {
 	}
 	if err := resolving(l, id, results); err != nil {
 		return err
+	}
+	st := d.board.State(id)
+	if standing := notOverridden(RecordRefusals(d.board, id), st.ForcedOver); len(standing) > 0 {
+		return refused(OpRecord, id, standing)
 	}
 	return l.AppendAt(d.tip, e)
 }
@@ -649,46 +716,48 @@ func Force(l *Log, d Folded, op Op, id, actor, reason, overrides string) error {
 	if strings.TrimSpace(overrides) == "" {
 		return errors.New("a force names the refusal it overrides, and no refusal was named")
 	}
-	raised, err := gateRefusals(op, d.board, id)
+	raised, err := opRefusals(op, d.board, id)
 	if err != nil {
 		return err
 	}
 	if !raises(raised, overrides) {
-		return fmt.Errorf("%w: a force names a refusal the gate raised, and the %s gate did not raise %s for %s: it raised %s",
-			ErrRefused, op, Shown(overrides), Safe(id), raisedNames(raised))
+		return fmt.Errorf("%w: a force names a refusal the gate raised, and %s did not raise %s for %s: it raised %s",
+			ErrRefused, refusing(op), Shown(overrides), Safe(id), raisedNames(raised))
 	}
 	return l.AppendAt(d.tip, Event{Task: id, Kind: Forced, Actor: actor, Reason: reason, Overrides: overrides})
 }
 
-// gateRefusals is one named gate's refusals, for the two callers that ask
-// about a gate rather than implement one: Force, which checks that the refusal
-// it is asked to override is one that gate raised, and Unlapsed, which asks
-// both.
+// opRefusals is one named operation's refusals, for the caller that asks about
+// an operation rather than implements one: Force, which checks that the refusal
+// it is asked to override is one that operation raised.
 //
-// A gate this binary does not have is a usage error and not a refusal. A force
-// naming one is a command nobody could have meant, and answering it with
+// An operation this binary does not have is a usage error and not a refusal. A
+// force naming one is a command nobody could have meant, and answering it with
 // ErrRefused would put a typo on the footing the exit-code contract keeps for
 // an unmet gate.
-func gateRefusals(op Op, b Board, id string) ([]Refusal, error) {
+func opRefusals(op Op, b Board, id string) ([]Refusal, error) {
 	switch op {
 	case OpStart:
 		return StartRefusals(b, id), nil
+	case OpRecord:
+		return RecordRefusals(b, id), nil
 	case OpClose:
 		return CloseRefusals(b, id, nil), nil
 	default:
-		return nil, fmt.Errorf("a force names the gate it overrides, and %q is not a gate this binary has", op)
+		return nil, fmt.Errorf("a force names the verb whose refusal it overrides, and %q raises none", op)
 	}
 }
 
 // Unlapsed lists the overrides recorded on a task that still stand: the
-// refusals a Forced event named that a gate would raise again now. The rest
-// have lapsed and are not reported.
+// refusals a Forced event named that would be raised again now. The rest have
+// lapsed and are not reported.
 //
-// Both gates are asked. An override names one gate's refusal and the names
-// cannot be mistaken for one another, so asking the start gate alone would
-// report every close override as lapsed from the moment it was written --
-// which is the one way an override can disappear without the refusal it covers
-// having stopped holding.
+// Every operation is asked. An override names one operation's refusal and the
+// names cannot be mistaken for one another, so asking the start gate alone
+// would report every close override as lapsed from the moment it was written
+// -- which is the one way an override can disappear without the refusal it
+// covers having stopped holding, and the same would go for a record's the day
+// an operation was left out of this list.
 //
 // Lapsing is what keeps the hatch from becoming the route. An override is
 // recorded against the refusal it names, so a force past "V21 holds this" stops
@@ -704,7 +773,7 @@ func Unlapsed(b Board, id string) []string {
 	if len(over) == 0 {
 		return nil
 	}
-	raised := slices.Concat(StartRefusals(b, id), CloseRefusals(b, id, nil))
+	raised := slices.Concat(StartRefusals(b, id), RecordRefusals(b, id), CloseRefusals(b, id, nil))
 	var standing []string
 	for _, name := range over {
 		if raises(raised, name) {
@@ -766,7 +835,33 @@ func refused(op Op, id string, refusals []Refusal) error {
 	for _, r := range refusals {
 		lines = append(lines, r.String())
 	}
-	return fmt.Errorf("%w: the %s gate refuses %s: %s", ErrRefused, op, Safe(id), strings.Join(lines, "; "))
+	return fmt.Errorf("%w: %s refuses %s: %s", ErrRefused, refusing(op), Safe(id), strings.Join(lines, "; "))
+}
+
+// refusing names what said no, as a sentence somebody reads names it -- which
+// is not the Op's own token.
+//
+// The token is the verb, because the verb is what a user types and quotes back
+// to a force; the two gates go by the names the design gives them, "the start
+// gate" and "the acceptance gate", which is what the brief has always called
+// them (cli/brief.go, writeExceptions) and what a reader looking either up will
+// find. A `close:` refusal reported as "the close gate" was the one name in
+// this program that appeared nowhere else.
+//
+// Record is named for the verb and not for a gate, because the question it
+// raises is the acceptance gate's own, asked at the earlier moment
+// (RecordRefusals), and a third gate is not what this program has.
+func refusing(op Op) string {
+	switch op {
+	case OpStart:
+		return "the start gate"
+	case OpClose:
+		return "the acceptance gate"
+	case OpRecord:
+		return string(OpRecord)
+	default:
+		return string(op)
+	}
 }
 
 // raisedNames says what the gate did raise, so that a force naming the wrong

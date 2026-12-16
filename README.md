@@ -184,7 +184,7 @@ One criterion is still unanswered, so the acceptance gate refuses:
 
 ```console
 $ pitmaster close db-schema
-pitmaster: the gate refused: the close gate refuses db-schema: nothing answers the criterion "rollback" of db-schema: the migration is reversible (close:uncovered:rollback)
+pitmaster: the gate refused: the acceptance gate refuses db-schema: nothing answers the criterion "rollback" of db-schema: the migration is reversible (close:uncovered:rollback)
 $ echo $?
 1
 ```

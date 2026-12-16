@@ -172,14 +172,18 @@ the command line is what says which:
 -f - reads standard input, and --attest <criterion>=<text> is the short form
 for one a command does not settle.
 
-No gate stands in front of it. A result names a criterion the task declares,
-says something, and names a tree the repository holds if it names one at all;
-nothing else is refused, because holding an answer back would make the honest
-act the awkward one, and what the answers add up to is the acceptance gate's
-question. Recording the same criterion twice is not an error either: the later
-answer is the one the gate reads and the earlier one stays in the log, a
-criterion that failed on Monday and passed on Wednesday being a true account
-of what happened.`,
+It refuses a task nobody is working on, as record:unclaimed. A result is
+recorded against work somebody is doing, which is the question close asks
+first, and two verbs that read the same file must not disagree about the claim
+they read it under. Start the task, or quote that refusal to force.
+
+Nothing else is refused. A result names a criterion the task declares, says
+something, and names a tree the repository holds if it names one at all;
+holding an answer back would make the honest act the awkward one, and what the
+answers add up to is the acceptance gate's question. Recording the same
+criterion twice is not an error either: the later answer is the one the gate
+reads and the earlier one stays in the log, a criterion that failed on Monday
+and passed on Wednesday being a true account of what happened.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id := args[0]
@@ -426,10 +430,10 @@ rather than a flag on a command. There is no --force flag on either of them.
 
   pitmaster force T-9 --overrides start:blocked:T-7 --reason <why>
 
-The gate is not named twice. A refusal's own name begins with the gate that
-raised it -- start:blocked:T-7, close:uncovered:scripts -- so quoting the
-refusal says which gate, and a positional gate beside it would be a second
-answer to a settled question, wrong half the time it disagreed.
+The gate is not named twice. A refusal's own name begins with the verb that
+raised it -- start:blocked:T-7, record:unclaimed, close:uncovered:scripts -- so
+quoting the refusal says which, and a positional gate beside it would be a
+second answer to a settled question, wrong half the time it disagreed.
 
 The refusal named must be one the gate raised in this call. show prints each
 refusal with the name to quote. An override lapses on its own once the gate

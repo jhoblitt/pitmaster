@@ -123,11 +123,19 @@ A gate is a question asked at a moment, not a thing that is configured.
 done, and does the task have acceptance criteria at all? A task with none is
 refused, because nobody has written down what finishing it would mean.
 
-**The acceptance gate** asks, when a task is to be closed: is every acceptance
-criterion answered?
+**The acceptance gate** asks, when a task is to be closed: is anybody working
+on it, and is every acceptance criterion answered?
 
-Both answer with named refusals — `start:blocked:V33`, `start:incomplete`,
-`close:uncovered:scripts` — and the name is what an override quotes.
+**A result is recorded against work somebody is doing.** `record` asks that
+first question at the earlier moment, so the two verbs differ only in what they
+do when the last criterion is answered and not in whether a claim was required.
+Its refusal is named for the verb, `record:unclaimed`, because an override
+written to get a result recorded must not accept the task as well.
+
+Each answers with named refusals — `start:blocked:V33`, `start:incomplete`,
+`record:unclaimed`, `close:uncovered:scripts` — and the name is what an override
+quotes. A refusal's first part is the verb somebody typed; the gate's own name
+is the one this section gives it, and that is the name a message uses.
 
 ## The escape hatch
 
@@ -340,13 +348,13 @@ claimant: the implementer
 defined: true
 ```
 
-The file is the same shape `close` reads, so the two verbs differ only in
-what they do when the last criterion is answered: `record` stops, `close`
-accepts.
+The file is the same shape `close` reads, and both are refused on a task
+nobody is working on, so the two verbs differ only in what they do when the
+last criterion is answered: `record` stops, `close` accepts.
 
 ```console
 $ pitmaster close t-9
-pitmaster: the gate refused: the close gate refuses T-9: nothing answers the criterion "scripts" of T-9: verdicts.sh, summ.sh and verdict-diff.py read th… (close:uncovered:scripts); nothing answers the criterion "withdrawn" of T-9: if the check is withdrawn instead, README.md s… (close:uncovered:withdrawn)
+pitmaster: the gate refused: the acceptance gate refuses T-9: nothing answers the criterion "scripts" of T-9: verdicts.sh, summ.sh and verdict-diff.py read th… (close:uncovered:scripts); nothing answers the criterion "withdrawn" of T-9: if the check is withdrawn instead, README.md s… (close:uncovered:withdrawn)
 ```
 
 Every refusal carries the name a `force` has to quote, and a criterion's text

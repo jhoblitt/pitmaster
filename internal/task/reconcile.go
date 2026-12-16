@@ -20,7 +20,7 @@ package task
 //
 // A task is likewise completable with no pull request at all. Reconfiguring a
 // repository's settings and changing a kernel's command line are work that
-// merges nothing, and the close gate has never asked for a merge (gate.go,
+// merges nothing, and the acceptance gate has never asked for a merge (gate.go,
 // CloseRefusals): nothing here may ask for one either.
 //
 // What that leaves is disagreement. A body names a task no board holds; a
@@ -895,9 +895,9 @@ func reconcileMisnamed(misnamed []Misnamed) []Finding {
 // merge nothing. Earlier drafts reported such a task at error severity, and
 // then needed a second finding at note severity to exempt the 195 tasks the
 // migration closed by hand from it -- 195 lines of report whose whole content
-// was that a check was not checking something. Both are gone: the close gate
-// has never asked for a merge (gate.go, CloseRefusals) and nothing here asks
-// for one either.
+// was that a check was not checking something. Both are gone: the acceptance
+// gate has never asked for a merge (gate.go, CloseRefusals) and nothing here
+// asks for one either.
 //
 // What that drops with them is the sharper check the owner did name -- a task
 // the log records SHIPPED whose pull request the forge says never merged.

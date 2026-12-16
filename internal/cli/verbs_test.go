@@ -674,6 +674,22 @@ results:
 			Expect(shown.stdout).To(ContainSubstring("answered: true"))
 		})
 
+		// A result is recorded against work somebody is doing, which is the
+		// question close asks first. The refusal is a gate's, so it is exit 1
+		// and an override may stand in for it, and it names itself for the verb
+		// that raised it.
+		It("refuses a result for a task nobody has started, at the exit code a refusal has", func() {
+			got := invoke(args("record", "S1", "-f", suiteResult())...)
+			Expect(got.err).To(MatchError(task.ErrRefused))
+			Expect(got.code).To(Equal(1))
+			Expect(got.err.Error()).To(ContainSubstring("record:unclaimed"))
+
+			Expect(invoke(args("force", "S1",
+				"--overrides", "record:unclaimed",
+				"--reason", "the run happened before the claim was given up")...).code).To(Equal(0))
+			Expect(invoke(args("record", "S1", "-f", suiteResult())...).code).To(Equal(0))
+		})
+
 		// close -f is shorthand for recording the rest and accepting in one
 		// act, which is only true if the two read one file.
 		It("accepts with the rest of the results, recorded or carried", func() {
