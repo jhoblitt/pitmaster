@@ -37,11 +37,17 @@ Release archives for linux amd64 and arm64 are on the
 `git` must be on the path. `sync` and `reconcile` additionally need
 [`gh`](https://cli.github.com/), authenticated against the forge they ask about.
 
-## Five minutes
+## Usage
 
-Every block below runs, in order, in a git repository with at least one commit;
-paste them and you end up with the board at the bottom. Object ids are from one
-run and yours will differ, and `...` marks output cut for length.
+Every block below runs, in order, in a git repository with at least one commit,
+and nothing else is assumed: the two sections that need a remote — publishing
+the log, and reading it from a clone — create one with the commands they show.
+Object ids are from one run and yours will differ, and `...` marks output cut
+for length.
+
+Each block is a step of one walkthrough rather than an example on its own, so
+the board grows as you go and the last `status` in each section is the board at
+that point, not at the end.
 
 Every event records who wrote it, so name an actor once:
 
@@ -101,6 +107,12 @@ store
 
 ```
 
+`store` is the heading because the rows are grouped by the `unit` tag, which is
+`--group-by`'s default; any tag key will do, and a task carrying none lands under
+`(untagged)`. "Merged and unaccepted" is the `shipped` state: work whose pull
+request merged with nobody having accepted it, which only `sync` records, from
+the forge. Nothing in this walkthrough reaches it.
+
 Starting the blocked one is refused, by name:
 
 ```console
@@ -140,8 +152,16 @@ the acceptance gate refuses
 The gate lines are each gate's answer *now*, not a failure: a task you just
 claimed is one the start gate would refuse a second claim on.
 
-You run the command; pitmaster records what it said. `tree` names the tree it
-ran against: optional, spelled in full, and checked to resolve here.
+You run the command; pitmaster records what it said. A result names a
+`criterion` the task declares and carries a `data` map that must say something;
+everything else is optional, and pitmaster reads nothing inside `data`. `tree`
+names the tree the run happened against: spelled in full, and checked to resolve
+in this repository, which is what makes the answer checkable later. A result is
+recorded against work somebody is doing, so `record` refuses a task nobody has
+started.
+
+The file is written by hand or by whatever ran the command. pitmaster does not
+run it, and has no helper that does.
 
 ```console
 $ cat > migration.yaml <<YAML
@@ -158,7 +178,12 @@ $ pitmaster record db-schema -f migration.yaml
 recorded 1 result for db-schema: migration
 ```
 
-Read the evidence before accepting it:
+`show` says which criteria have been answered and the tree each answer named, so
+you can check that tree out and run the command again. It does not print the
+`data` itself: that is unbounded, pitmaster never interprets it, and only the
+latest answer per criterion would be there to print — the series of answers is
+the log's account and not this verb's. What you read here is what is still
+unanswered before you accept anything.
 
 ```console
 $ pitmaster show db-schema
@@ -179,6 +204,10 @@ criteria:
 claimant: dana
 defined: true
 ```
+
+`defined: true` says an `add` brought this id into being. The log can hold
+events about an id nothing ever added — a dependency naming one, say — and such
+a task reads `defined: false`.
 
 One criterion is still unanswered, so the acceptance gate refuses:
 
@@ -250,10 +279,18 @@ store
 
 ```
 
-Publish the log to the repository's `origin`, so that others read the same
-board:
+### Publishing the board
+
+`push` publishes the log branch to the repository's `origin`, so that others
+read the same board. It is the one verb here that needs a remote: a repository
+with none is nothing to publish to, and `push` fails saying so. A real project
+already has its `origin`; this walkthrough makes one, which is also what the
+next section clones.
 
 ```console
+$ git init -q --bare ../board-remote.git
+$ git remote add origin ../board-remote.git
+
 $ pitmaster push
 refs/heads/pitmaster-state
   local   74fbaef35746eead77e48c9246b194171b59e968
@@ -262,12 +299,15 @@ refs/heads/pitmaster-state
 
 ### Reading the board from a clone
 
-This one runs in a *clone* of that repository, not in it. `git clone` leaves the
-log branch as a remote ref, so a clone has no board and `status` says so — and
-its advice to `init` is wrong here: that starts a second log, and `push` then
-refuses to fast-forward the remote over it. Fetch the branch instead.
+This section runs in a *clone* of that repository, not in it. `git clone` leaves
+the log branch as a remote ref, so a clone has no board and `status` says so —
+and its advice to `init` is wrong here: that starts a second log, and `push`
+then refuses to fast-forward the remote over it. Fetch the branch instead.
 
 ```console
+$ git clone -q ../board-remote.git ../board-clone
+$ cd ../board-clone
+
 $ pitmaster status
 pitmaster: the log does not exist: . holds no refs/heads/pitmaster-state: pitmaster init creates it
 $ echo $?
@@ -282,11 +322,17 @@ board  ████████████████████████�
 ...
 ```
 
+The rest of the walkthrough is back in the first repository: `cd` out of the
+clone before going on.
+
 ### Forty tasks at once
 
 `add -f` reads one task, or a list under `tasks:`, each with its tags,
-dependencies and criteria. A list is validated whole and written whole: a defect
-on the three-hundredth entry leaves nothing written, and the refusal names the
+dependencies and criteria. An entry needs an `id`; `title`, `tags`,
+`dependencies` and `criteria` are optional, a criterion needs a `name` and
+`text` and may carry a `command`, and a key none of those names is refused
+rather than ignored. A list is validated whole and written whole: a defect on
+the three-hundredth entry leaves nothing written, and the refusal names the
 entry.
 
 ```console
@@ -363,8 +409,37 @@ recorded the override of start:incomplete on rotate-key: a one-liner with no tes
 
 $ pitmaster start rotate-key
 started rotate-key
-...
+
+rotate-key  in_progress
+  title     "rotate the signing key"
+  claimant  "dana"
+
+criteria
+  none: nothing says what finishing rotate-key means, so the start gate holds it
+
+dependencies
+  none
+
+overrides that still stand
+  start:incomplete
+
+the start gate refuses
+  rotate-key carries no acceptance criteria, so nobody has written down what finishing it means (start:incomplete)
+  rotate-key is already being worked on by dana (start:claimed:dana)
+
+the acceptance gate refuses
+  rotate-key carries no acceptance criteria, so there is nothing for the evidence to answer (close:incomplete)
 ```
+
+The brief is printed in full here because what it says next matters. The start
+landed, and the start gate still reports `start:incomplete`: the gate lines are
+each gate's answer *now*, and the override above them is what let the start
+through. The override covers that one refusal and no other, so the acceptance
+gate is already refusing `close:incomplete` — a task with no criteria has
+nothing for the evidence to answer, and accepting it takes a second `force`
+quoting that name. One override past the start gate is deliberately not a way
+past the acceptance gate. On the board, a task whose state rests on an override
+that still stands carries `!forced` beside it.
 
 ## Reference
 

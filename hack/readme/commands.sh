@@ -69,9 +69,15 @@ oksh() {
 	fi
 }
 
+# newrepo is EXACTLY what README.md says a reader needs and nothing more: a git
+# repository with at least one commit. No remote in particular -- the guide used
+# to be checked against a repository it never told anybody to build, which is
+# how `pitmaster push` came to be shown passing in a guide whose own stated
+# prerequisite cannot satisfy it. A section that needs a remote now runs the
+# commands the guide prints for making one, through oksh, like any other.
 newrepo() {
 	d=$1
-	rm -rf "$d" "$d-remote.git"
+	rm -rf "$d"
 	mkdir -p "$d"
 	cd "$d" || exit 1
 	git init -q -b main .
@@ -80,8 +86,6 @@ newrepo() {
 	echo "the repository pitmaster tracks" > README.md
 	git add README.md
 	git commit -q -m "the repository pitmaster tracks"
-	git init -q --bare "$d-remote.git"
-	git remote add origin "$d-remote.git"
 }
 
 ###############################################################################
@@ -90,7 +94,7 @@ printf '\n############ Part A: the transcripts ############\n'
 
 newrepo "$SCRATCH/readme-a"
 
-# "Five minutes"
+# "Usage"
 export PITMASTER_ACTOR=dana
 ok 0 init
 ok 0 add db-schema "the events table gets a version column" --tag unit=store
@@ -139,13 +143,18 @@ cat backfill.yaml
 
 ok 0 close db-backfill -f backfill.yaml
 ok 0 status
+
+# "Publishing the board": push needs a remote, and the guide makes one here.
+# Both commands are the guide's own, run from the repository it runs in.
+A=$PWD
+rm -rf ../board-remote.git ../board-clone
+oksh 0 git init -q --bare ../board-remote.git
+oksh 0 git remote add origin ../board-remote.git
 ok 0 push
 
-# "Reading the board from a clone": a clone of the repository above
-A=$PWD
-rm -rf "$SCRATCH/readme-a-clone" "$SCRATCH/readme-a-clone2"
-oksh 0 git clone -q "$SCRATCH/readme-a-remote.git" "$SCRATCH/readme-a-clone"
-cd "$SCRATCH/readme-a-clone" || exit 1
+# "Reading the board from a clone": the clone the guide tells a reader to make
+oksh 0 git clone -q ../board-remote.git ../board-clone
+cd ../board-clone || exit 1
 ok 3 status
 oksh 0 git fetch origin pitmaster-state:pitmaster-state
 ok 0 status
@@ -195,6 +204,11 @@ printf '\n############ Part B: every synopsis form ############\n'
 
 newrepo "$SCRATCH/readme-b"
 TREE=$(git rev-parse "HEAD^{tree}")
+# Part B states its own world rather than replaying the guide's, and it exercises
+# push, so it makes the remote with the same two commands the guide prints.
+rm -rf ../board-b-remote.git ../board-b-clone
+git init -q --bare ../board-b-remote.git
+git remote add origin ../board-b-remote.git
 
 # Exit 3 before the log exists, and --repo / --branch
 ok 3 status
@@ -328,9 +342,8 @@ ok 2 reconcile --forge owner/repo
 # log and that push then refuses it. Nothing in the README shows that
 # transcript, so it is checked here rather than in Part A, whose commands are
 # compared to the guide's by position.
-rm -rf "$SCRATCH/readme-a-clone2"
-oksh 0 git clone -q "$SCRATCH/readme-a-remote.git" "$SCRATCH/readme-a-clone2"
-cd "$SCRATCH/readme-a-clone2" || exit 1
+oksh 0 git clone -q ../board-b-remote.git ../board-b-clone
+cd ../board-b-clone || exit 1
 ok 0 init
 ok 0 add forked "a task on a second log"
 ok 3 push
