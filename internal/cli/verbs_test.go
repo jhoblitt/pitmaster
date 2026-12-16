@@ -232,7 +232,7 @@ var _ = Describe("the command tree", func() {
 			got := invoke("--help")
 			board := strings.Index(got.stdout, "The board and the record:")
 			for _, verb := range []string{
-				"add", "start", "stop", "close", "retract", "force", "show",
+				"add", "start", "stop", "record", "close", "retract", "force", "show",
 				"depend", "undepend", "criteria", "tag", "untag",
 				"init", "status", "push", "sync", "check", "reconcile", "help", "completion",
 			} {
@@ -307,6 +307,50 @@ var _ = Describe("the command tree", func() {
 				Expect(got.stdout).To(BeEmpty(),
 					"a flag pitmaster cannot act on is refused rather than ignored")
 			}
+		})
+
+		// A tag names which tasks are being asked about, which is a different
+		// question from how they are laid out, so both renderings answer it.
+		Describe("--tag", func() {
+			BeforeEach(func() {
+				Expect(invoke(args("add", "T-9", "another unit", "--tag", "unit=T")...).code).To(Equal(0))
+				Expect(invoke(args("tag", "S1", "area=tooling")...).code).To(Equal(0))
+			})
+
+			It("narrows the board to the tasks carrying the tag", func() {
+				listing := boardOf("--tag", "unit=S")
+				ids := make([]string, 0, len(listing.Tasks))
+				for _, row := range listing.Tasks {
+					ids = append(ids, row.ID)
+				}
+				Expect(ids).To(Equal([]string{"S1", "S2"}))
+				Expect(listing.Totals.Tasks).To(Equal(2), "the counts are the counts of what was asked for")
+			})
+
+			It("ANDs every pair it was given", func() {
+				Expect(boardOf("--tag", "unit=S", "--tag", "area=tooling").Tasks).To(HaveLen(1))
+				Expect(boardOf("--tag", "unit=T", "--tag", "area=tooling").Tasks).To(BeEmpty())
+			})
+
+			It("narrows the picture a person reads as well", func() {
+				got := invoke(args("status", "--tag", "unit=T")...)
+				Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
+				Expect(got.stdout).To(ContainSubstring("T-9"))
+				Expect(got.stdout).NotTo(ContainSubstring("S1"))
+			})
+
+			It("answers an empty board rather than refusing, nothing carrying the tag", func() {
+				got := invoke(args("status", "--tag", "unit=Q")...)
+				Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
+				Expect(got.code).To(Equal(0))
+				Expect(boardOf("--tag", "unit=Q").Totals.Tasks).To(Equal(0))
+			})
+
+			It("refuses a pair that is not one, and a key given twice", func() {
+				Expect(invoke(args("status", "--tag", "unit")...).code).To(Equal(2))
+				Expect(invoke(args("status", "--tag", "unit=S", "--tag", "unit=T")...).code).To(Equal(2),
+					"a task carries one value per key, so two would select nothing at all")
+			})
 		})
 
 		It("carries every task's own tags, so a caller groups them itself", func() {
@@ -530,15 +574,24 @@ var _ = Describe("the command tree", func() {
 		})
 	})
 
-	Describe("start, close and retract", func() {
-		// The evidence a close records, in the shape the design states: the
-		// criterion by name, the tree it ran against, and a data map pitmaster
-		// stores and never reads.
-		evidenceFile := func(body string) string {
+	Describe("start, record, close and retract", func() {
+		// The results file, in the shape the design states: `results:` holding
+		// one entry per criterion, each naming the criterion, optionally the
+		// tree it ran against, and a data map pitmaster stores and never reads.
+		// One file, read by `record` and by `close -f` alike.
+		resultsFile := func(body string) string {
 			GinkgoHelper()
-			path := filepath.Join(GinkgoT().TempDir(), "evidence.yaml")
+			path := filepath.Join(GinkgoT().TempDir(), "results.yaml")
 			Expect(os.WriteFile(path, []byte(body), 0o600)).To(Succeed())
 			return path
+		}
+
+		// suiteResult is an answer to S1's `suite` criterion against a tree the
+		// fixture holds, which is what makes the answer checkable.
+		suiteResult := func() string {
+			GinkgoHelper()
+			return resultsFile("results:\n  - criterion: suite\n    tree: " +
+				git(repo, "rev-parse", "main^{tree}") + "\n    data:\n      exit: 0\n")
 		}
 
 		It("starts a task and hands back its brief", func() {
@@ -557,21 +610,134 @@ var _ = Describe("the command tree", func() {
 			Expect(invoke(args("start", "S1")...).code).To(Equal(0))
 
 			tree := git(repo, "rev-parse", "main^{tree}")
-			evidence := evidenceFile(`
-- criterion: suite
-  tree: ` + tree + `
-  data:
-    exit: 0
-    tail: |
-      ok  ./...  4.1s
+			results := resultsFile(`
+results:
+  - criterion: suite
+    tree: ` + tree + `
+    data:
+      exit: 0
+      tail: |
+        ok  ./...  4.1s
 `)
 			got := invoke(args("close", "S1",
-				"--evidence", evidence,
+				"-f", results,
 				"--attest", "diff=the owner read the diff on 2026-12-15")...)
 			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
 			Expect(got.code).To(Equal(0))
+			Expect(got.stdout).To(Equal("accepted S1, recording 2 results: suite, diff\n"))
 			Expect(boardOf().Totals.Done).To(Equal(1))
 		})
+
+		// The whole of what `record` is for: a result is written when it
+		// happens, against the tree it actually ran against, rather than
+		// assembled at close time from runs whose output nobody still has.
+		It("records a result and leaves the task in progress", func() {
+			Expect(invoke(args("start", "S1")...).code).To(Equal(0))
+
+			got := invoke(args("record", "S1", "-f", suiteResult())...)
+			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
+			Expect(got.code).To(Equal(0))
+			Expect(got.stdout).To(Equal("recorded 1 result for S1: suite\n"))
+			Expect(boardOf().Totals.InProgress).To(Equal(1), "record stops where close accepts")
+
+			shown := invoke(args("show", "S1")...)
+			Expect(shown.stdout).To(ContainSubstring("answered: true"))
+		})
+
+		// close -f is shorthand for recording the rest and accepting in one
+		// act, which is only true if the two read one file.
+		It("accepts with the rest of the results, recorded or carried", func() {
+			Expect(invoke(args("start", "S1")...).code).To(Equal(0))
+			Expect(invoke(args("record", "S1", "-f", suiteResult())...).code).To(Equal(0))
+
+			got := invoke(args("close", "S1", "--attest", "diff=the owner read it")...)
+			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
+			Expect(boardOf().Totals.Done).To(Equal(1))
+		})
+
+		It("accepts with nothing of its own when every answer is already in the log", func() {
+			Expect(invoke(args("start", "S1")...).code).To(Equal(0))
+			Expect(invoke(args("record", "S1", "-f", suiteResult())...).code).To(Equal(0))
+			Expect(invoke(args("record", "S1", "--attest", "diff=the owner read it")...).code).To(Equal(0))
+
+			got := invoke(args("close", "S1")...)
+			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
+			Expect(got.stdout).To(Equal("accepted S1\n"),
+				"a line reporting 0 results would read as an acceptance that answered nothing")
+			Expect(boardOf().Totals.Done).To(Equal(1))
+		})
+
+		It("records the same criterion twice, the later answer being the one the gate reads", func() {
+			Expect(invoke(args("start", "S1")...).code).To(Equal(0))
+			monday := resultsFile("results:\n  - criterion: suite\n    data:\n      exit: 1\n")
+			Expect(invoke(args("record", "S1", "-f", monday)...).code).To(Equal(0))
+
+			got := invoke(args("record", "S1", "-f", suiteResult())...)
+			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
+			Expect(invoke(args("close", "S1", "--attest", "diff=read")...).code).To(Equal(0),
+				"Wednesday's answer covers the criterion")
+		})
+
+		It("refuses a record that states no result at all", func() {
+			Expect(invoke(args("start", "S1")...).code).To(Equal(0))
+			got := invoke(args("record", "S1")...)
+			Expect(got.code).To(Equal(2), "error: %v", got.err)
+			Expect(got.err.Error()).To(ContainSubstring("-f"))
+		})
+
+		It("refuses a results file naming a tree the repository does not hold", func() {
+			Expect(invoke(args("start", "S1")...).code).To(Equal(0))
+			absent := resultsFile("results:\n  - criterion: suite\n    tree: " +
+				strings.Repeat("0", 40) + "\n    data:\n      exit: 0\n")
+
+			for _, verb := range [][]string{{"record", "S1"}, {"close", "S1"}} {
+				got := invoke(args(append(verb, "-f", absent)...)...)
+				Expect(got.code).To(Equal(2), "error: %v", got.err)
+				Expect(got.err.Error()).To(ContainSubstring("does not hold"))
+				Expect(got.err).NotTo(MatchError(task.ErrRefused),
+					"a file naming an object nobody has is the call being malformed, not the board saying no")
+			}
+		})
+
+		It("reads a results file on standard input, as add and criteria do", func() {
+			Expect(invoke(args("start", "S1")...).code).To(Equal(0))
+			got := invokeWithStdin("results:\n  - criterion: suite\n    data:\n      exit: 0\n",
+				args("record", "S1", "-f", "-")...)
+			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
+			Expect(got.stdout).To(Equal("recorded 1 result for S1: suite\n"))
+		})
+
+		It("refuses a results file that names the task the argument already named", func() {
+			Expect(invoke(args("start", "S1")...).code).To(Equal(0))
+			got := invoke(args("record", "S1", "-f", resultsFile(
+				"task: S1\nresults:\n  - criterion: suite\n    data:\n      exit: 0\n"))...)
+			Expect(got.code).To(Equal(2), "error: %v", got.err)
+			Expect(got.err.Error()).To(ContainSubstring(`"task"`))
+		})
+
+		DescribeTable("refuses a results file nothing could be read out of",
+			func(body string, matches ...string) {
+				Expect(invoke(args("start", "S1")...).code).To(Equal(0))
+				got := invoke(args("record", "S1", "-f", resultsFile(body))...)
+				Expect(got.code).To(Equal(2), "error: %v", got.err)
+				for _, match := range matches {
+					Expect(got.err.Error()).To(ContainSubstring(match))
+				}
+			},
+			Entry("a key no result is written with",
+				"results:\n  - criterion: suite\n    treee: x\n    data:\n      exit: 0\n",
+				"result 1 of", `"treee"`),
+			Entry("a result naming no criterion",
+				"results:\n  - data:\n      exit: 0\n", "names no criterion"),
+			Entry("a result carrying no data",
+				"results:\n  - criterion: suite\n", "may not say nothing"),
+			Entry("a result whose data says nothing",
+				"results:\n  - criterion: suite\n    data: {}\n", "may not say nothing"),
+			Entry("an empty list", "results: []\n", "holds no result"),
+			Entry("no list at all", "criterion: suite\n", `"criterion"`),
+			Entry("data that is not a map",
+				"results:\n  - criterion: suite\n    data: 7\n", "result 1 of", "does not read"),
+		)
 
 		It("refuses a close whose evidence leaves a criterion uncovered, by name", func() {
 			Expect(invoke(args("start", "S1")...).code).To(Equal(0))
@@ -605,9 +771,8 @@ var _ = Describe("the command tree", func() {
 
 		It("withdraws a judgment and reports the dependents that had started", func() {
 			Expect(invoke(args("start", "S1")...).code).To(Equal(0))
-			tree := git(repo, "rev-parse", "main^{tree}")
 			Expect(invoke(args("close", "S1",
-				"--evidence", evidenceFile("- criterion: suite\n  tree: "+tree+"\n  data:\n    exit: 0\n"),
+				"-f", suiteResult(),
 				"--attest", "diff=the owner read the diff")...).code).To(Equal(0))
 			Expect(invoke(args("start", "S2")...).code).To(Equal(0))
 
@@ -628,41 +793,62 @@ var _ = Describe("the command tree", func() {
 				got := invoke(args(rest...)...)
 				Expect(got.code).To(Equal(2), "error: %v", got.err)
 			},
-			Entry("the verb with neither", "force", "start", "S0"),
-			Entry("the verb with no reason", "force", "start", "S0", "--overrides", "start:incomplete"),
-			Entry("the verb with no refusal", "force", "start", "S0", "--reason", "the plan says so"),
-			Entry("the flag with neither", "start", "S0", "--force"),
-			Entry("the flag with no reason", "start", "S0", "--force", "--overrides", "start:incomplete"),
-			Entry("the flag with no refusal", "start", "S0", "--force", "--reason", "the plan says so"),
+			Entry("neither", "force", "S0"),
+			Entry("no reason", "force", "S0", "--overrides", "start:incomplete"),
+			Entry("no refusal", "force", "S0", "--reason", "the plan says so"),
+			Entry("a refusal whose name begins with no gate", "force", "S0",
+				"--reason", "the plan says so", "--overrides", "incomplete"),
+			Entry("a refusal naming a gate this binary does not have", "force", "S0",
+				"--reason", "the plan says so", "--overrides", "frobnicate:incomplete"),
+			Entry("no task at all", "force", "--reason", "r", "--overrides", "start:incomplete"),
 		)
 
 		It("records an override the gate raised, which the start after it finds covered", func() {
-			got := invoke(args("force", "start", "S0",
+			got := invoke(args("force", "S0",
 				"--reason", "the criteria are being written",
 				"--overrides", "start:incomplete")...)
 			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
+			Expect(got.stdout).To(ContainSubstring("start:incomplete"))
 
 			Expect(invoke(args("start", "S0")...).code).To(Equal(0))
+			view := boardOf()
+			Expect(view.Totals.Forced).To(Equal(1))
+			Expect(view.Totals.InProgress).To(Equal(1))
+		})
+
+		// The gate is not named twice: the refusal's own prefix says which
+		// raised it, so an acceptance refusal reaches the acceptance gate with
+		// nothing on the command line saying so.
+		It("reads the gate out of the refusal, the acceptance gate included", func() {
+			Expect(invoke(args("start", "S1")...).code).To(Equal(0))
+
+			got := invoke(args("force", "S1",
+				"--reason", "the suite cannot be run until the harness lands",
+				"--overrides", "close:uncovered:suite")...)
+			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
+			Expect(invoke(args("close", "S1", "--attest", "diff=the owner read it")...).code).To(Equal(0))
 		})
 
 		It("refuses an override of a refusal the gate never raised", func() {
-			got := invoke(args("force", "start", "S0",
+			got := invoke(args("force", "S0",
 				"--reason", "a refusal nobody raised", "--overrides", "start:blocked:S9")...)
 			Expect(got.err).To(MatchError(task.ErrRefused))
 			Expect(got.code).To(Equal(1))
 		})
 
-		It("starts in one call when the flag carries both", func() {
-			got := invoke(args("start", "S0", "--force",
-				"--reason", "the criteria are being written",
-				"--overrides", "start:incomplete")...)
-			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
-			Expect(got.code).To(Equal(0))
-
-			view := boardOf()
-			Expect(view.Totals.Forced).To(Equal(1))
-			Expect(view.Totals.InProgress).To(Equal(1))
-		})
+		// Recording an override and acting on it are two commands, which is
+		// what makes an exception a line in the log that stands on its own.
+		DescribeTable("is not a flag on the verb it clears the way for",
+			func(rest ...string) {
+				got := invoke(args(rest...)...)
+				Expect(got.code).To(Equal(2), "error: %v", got.err)
+				Expect(got.err.Error()).To(ContainSubstring("--force"))
+			},
+			Entry("on start", "start", "S0", "--force",
+				"--reason", "the criteria are being written", "--overrides", "start:incomplete"),
+			Entry("on close", "close", "S1", "--force",
+				"--reason", "the criteria are being written", "--overrides", "close:uncovered:suite"),
+		)
 	})
 
 	// The log branch is one anybody with a push can write to, and what the
@@ -709,7 +895,7 @@ var _ = Describe("the command tree", func() {
 			Expect(invoke(args("add", "S0", "no criteria")...).code).To(Equal(0))
 			hand := handCommitOnLog()
 
-			got := invoke(args("start", "S0", "--force",
+			got := invoke(args("force", "S0",
 				"--reason", "the criteria are being written",
 				"--overrides", "start:incomplete")...)
 			Expect(got.err).To(MatchError(task.ErrForeignCommit))

@@ -48,6 +48,37 @@ const (
 	OpClose Op = "close"
 )
 
+// OpOf reads the gate a refusal belongs to out of the refusal's own name,
+// whose first part is that gate: `start:blocked:T-7` is the start gate's and
+// `close:uncovered:scripts` the acceptance gate's.
+//
+// It is what lets a force quote the refusal and name the gate nowhere. Naming
+// it twice is a second answer to a settled question, and the two disagree the
+// moment somebody edits half of the command -- a force that then records an
+// override of one gate's refusal, which the gate it meant will never find
+// covered.
+//
+// A first part that is no gate this binary has is the caller's mistake rather
+// than a refusal, for gateRefusals' reason: answering a typo with ErrRefused
+// would put it on the footing the exit-code contract keeps for an unmet gate.
+// This package has no opinion about exit codes, so what marks it as usage is
+// the caller.
+func OpOf(refusal string) (Op, error) {
+	name, _, found := strings.Cut(refusal, refusalSep)
+	if !found {
+		return "", fmt.Errorf("a refusal's name begins with the gate that raised it, and %s holds no %q:"+
+			" quote it as show prints it, %s%sincomplete and the like",
+			Shown(refusal), refusalSep, OpStart, refusalSep)
+	}
+	switch op := Op(name); op {
+	case OpStart, OpClose:
+		return op, nil
+	default:
+		return "", fmt.Errorf("%s names the gate %s, and the gates are %q and %q",
+			Shown(refusal), Shown(name), OpStart, OpClose)
+	}
+}
+
 // RefusalKind is what a gate refused on.
 //
 // Each value is written into a Forced event's Overrides field and compared for
@@ -371,10 +402,11 @@ func Stop(l *Log, d Folded, id, actor, reason string) error {
 // the tree it actually ran against.
 //
 // No gate stands in front of it. The evidence is checked against the criteria
-// that bind -- a result names a criterion the task declares and says something
-// -- and nothing else is refused: holding back an answer somebody has would
-// make the honest act the awkward one, and the acceptance gate is where what
-// the answers add up to is decided.
+// that bind -- a result names a criterion the task declares, says something,
+// and names a tree the repository holds if it names one at all -- and nothing
+// else is refused: holding back an answer somebody has would make the honest
+// act the awkward one, and the acceptance gate is where what the answers add
+// up to is decided.
 func Record(l *Log, d Folded, id, actor string, results []Result) error {
 	if err := named(id, actor); err != nil {
 		return err
@@ -383,7 +415,56 @@ func Record(l *Log, d Folded, id, actor string, results []Result) error {
 	if err := d.board.Validate([]Event{e}); err != nil {
 		return err
 	}
+	if err := resolving(l, id, results); err != nil {
+		return err
+	}
 	return l.AppendAt(d.tip, e)
+}
+
+// resolving refuses a result naming a tree the repository does not hold.
+//
+// WHERE, and the design names the acceptance gate: "the acceptance gate checks
+// that every criterion has an answer and that any tree named resolves". It is
+// asked here instead, in both verbs that write a result and over the results
+// the act carries, and that is the stronger reading of the same sentence. A
+// tree recorded on Monday and found unresolvable at Friday's close is a late
+// failure about an act four days old, and the log is append-only: the answer
+// nobody can check stays in it, and the way past is another answer or a force.
+// Asked at the door, no tree pitmaster ever wrote failed to resolve, so the
+// gate's question is answered by construction -- which is the direction this
+// design takes everywhere else.
+//
+// It is not asked again over the answers already in the log, and that is the
+// deliberate half. A tree that resolved when it was written and has since been
+// pruned is the repository changing under a record of what happened, not a
+// mistake anybody made, and re-refusing it would hold the acceptance of a task
+// whose evidence was good on the day for a reason nobody can now fix. It would
+// also make the brief and `show` -- read-only verbs a person runs constantly --
+// ask git once per answered criterion.
+//
+// WHAT KIND of refusal: the call being malformed, which is what ErrRejected
+// means, and the same family as a result naming a criterion the task does not
+// declare. A gate's refusal would be wrong in both directions. It would be
+// forceable, and a force over "the object is not here" records an override of a
+// fact rather than of a judgment; and it would be exit 1, which tells a script
+// the board said no about a task, when what happened is that the file it was
+// handed named something the repository has never held.
+func resolving(l *Log, id string, results []Result) error {
+	for _, r := range results {
+		if r.Tree == "" {
+			continue
+		}
+		held, err := l.holdsTree(r.Tree)
+		if err != nil {
+			return err
+		}
+		if !held {
+			return fmt.Errorf("%w: the result for %q of %s names the tree %s, which this repository does not hold:"+
+				" an answer whose referent nobody can check out is an answer nobody can weigh",
+				ErrRejected, r.Criterion, Safe(id), Shown(r.Tree))
+		}
+	}
+	return nil
 }
 
 // Close records a task accepted against its criteria, refusing wherever the
@@ -399,7 +480,10 @@ func Record(l *Log, d Folded, id, actor string, results []Result) error {
 // this package does not read, and `exit: 1` is as acceptable to the gate as
 // `exit: 0`; what checks the answers is a person reading them before closing.
 // The gate is bookkeeping, and the design says so rather than implying
-// otherwise.
+// otherwise. The one part of a result it does check is the tree, which has to
+// resolve in the repository -- not because a tree says the answer was good,
+// but because an answer whose referent nobody can check out is an answer
+// nobody can weigh (resolving).
 //
 // As in Start, the gate is evaluated against the board d folded and the append
 // is made at the tip d was read at, so of two closes decided from one read
@@ -410,6 +494,13 @@ func Close(l *Log, d Folded, id, actor, reason string, results []Result) error {
 	}
 	e := Event{Task: id, Kind: Closed, Actor: actor, Reason: reason, Results: results}
 	if err := d.board.Validate([]Event{e}); err != nil {
+		return err
+	}
+	// Before the gate, because this is the call being malformed and the gate's
+	// answer is the board's: a close carrying a tree the repository does not
+	// hold must not be reported as a refusal somebody could force past
+	// (resolving).
+	if err := resolving(l, id, results); err != nil {
 		return err
 	}
 	st := d.board.State(id)

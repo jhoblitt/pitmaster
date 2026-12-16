@@ -361,17 +361,62 @@ func ValidCriterionName(name string) error {
 	return printable("criterion name", name)
 }
 
+// The lengths an object id is written in: sha-1's twenty bytes, and sha-256's
+// thirty-two, so that a repository on either hash is readable.
+const (
+	sha1Hex   = 40
+	sha256Hex = 64
+)
+
+// ValidTree refuses a tree a result could not be checked against.
+//
+// A tree is an object id IN FULL, and an abbreviation is refused even though
+// git would resolve one today. An abbreviation that is unambiguous now becomes
+// ambiguous as the repository grows, so a referent recorded today stops
+// resolving later with the object still sitting there -- and the whole of what
+// a tree is for is that "the tests passed" has a referent somebody can check
+// out and re-run years afterwards. A log on a branch is permanent; a
+// seven-character prefix is not.
+//
+// It is also what makes asking git the question safe. A tree goes into a
+// revision argument, so a value beginning with a dash would be read as an
+// option by the plumbing that resolves it, and a value hex by construction
+// cannot be: that is a guarantee rather than an assumption a call site makes
+// (log.go, holdsTree).
+func ValidTree(tree string) error {
+	switch len(tree) {
+	case sha1Hex, sha256Hex:
+	case 0:
+		return errors.New("a tree is an object id, and this one is empty")
+	default:
+		return fmt.Errorf("the tree %s is %d characters, and a tree is an object id in full:"+
+			" %d hex digits, or %d in a repository on sha-256",
+			Shown(tree), len(tree), sha1Hex, sha256Hex)
+	}
+	for _, r := range tree {
+		switch {
+		case r >= '0' && r <= '9', r >= 'a' && r <= 'f', r >= 'A' && r <= 'F':
+		default:
+			return fmt.Errorf("the tree %s holds %q, and an object id is hex digits", Shown(tree), r)
+		}
+	}
+	return nil
+}
+
 // ValidateResults refuses evidence a task's criteria cannot take.
 //
-// Three rules, and the design states all three. A result names a criterion the
+// Four rules, and the design states all four. A result names a criterion the
 // task declares, because evidence filed against an obligation that does not
 // exist is evidence nothing reads. It says something: `data` is required and
 // non-empty, since a result that said nothing would record that somebody
-// answered a criterion and nothing whatever about how. And one act answers a
-// criterion once -- two results for one criterion inside one event leave
-// nothing to say which of them answered it, while the same criterion answered
-// again in a LATER event is ordinary and expected: the later answer is the one
-// the gate reads and the earlier one stays in the log.
+// answered a criterion and nothing whatever about how. A tree it names is
+// written as an object id in full, which is half of "verified to resolve": the
+// other half needs a repository and is asked where a result is written
+// (gate.go, resolving). And one act answers a criterion once -- two results
+// for one criterion inside one event leave nothing to say which of them
+// answered it, while the same criterion answered again in a LATER event is
+// ordinary and expected: the later answer is the one the gate reads and the
+// earlier one stays in the log.
 //
 // What it does not do is judge an answer. `exit: 0` and `exit: 1` are both
 // acceptable, and the gate is bookkeeping (design, "It does not verify a
@@ -385,6 +430,11 @@ func ValidateResults(d Def, results []Result) error {
 		case len(r.Data) == 0:
 			return fmt.Errorf("the result for %q of %s carries no data: a result may say anything, and it may not say nothing",
 				r.Criterion, d.ID)
+		}
+		if r.Tree != "" {
+			if err := ValidTree(r.Tree); err != nil {
+				return fmt.Errorf("the result for %q of %s: %w", r.Criterion, d.ID, err)
+			}
 		}
 		if _, declared := d.Criterion(r.Criterion); !declared {
 			return fmt.Errorf("the result for %q of %s names a criterion the task does not declare; it declares %s",

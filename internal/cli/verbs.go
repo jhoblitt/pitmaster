@@ -3,13 +3,10 @@ package cli
 import (
 	"errors"
 	"fmt"
-	"io"
-	"os"
 	"strings"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
-	"go.yaml.in/yaml/v3"
 
 	"github.com/jhoblitt/pitmaster/internal/task"
 )
@@ -80,7 +77,12 @@ would have to quote.
 
 A start that lands prints the task's brief, which is what show prints: a
 re-dispatched implementer is never locked out of a brief by the claim it
-already made.`,
+already made.
+
+There is no --force here. Recording an override and acting on it are two
+commands, which is what makes an exception a line in the log that stands on
+its own rather than a modifier on another act: force records the override, and
+the start that follows is an ordinary one that finds the refusal covered.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id := args[0]
@@ -88,15 +90,7 @@ already made.`,
 			if err != nil {
 				return err
 			}
-			f, err := forceFlags(v)
-			if err != nil {
-				return err
-			}
-			l, err := openLog(v)
-			if err != nil {
-				return err
-			}
-			d, err := decide(l, task.OpStart, id, who, f)
+			l, d, err := opened(v)
 			if err != nil {
 				return err
 			}
@@ -113,7 +107,6 @@ already made.`,
 			return nil
 		},
 	}
-	addForceFlags(cmd, "start")
 	return cmd
 }
 
@@ -153,31 +146,100 @@ merged and unaccepted, and withdrawing an acceptance is the retract verb.`,
 	return cmd
 }
 
+// newRecordCmd writes results for a task that stays in progress.
+func newRecordCmd(v *viper.Viper) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "record <id>",
+		Short: "record a result for an acceptance criterion, the task staying in progress",
+		Long: `record answers acceptance criteria as they are answered, one act at a time.
+
+A result is recorded when it happens rather than assembled at the end: one
+assembled at close time is a claim about runs whose output nobody still has,
+against trees that have since moved, while one recorded as it happens names
+the tree it actually ran against.
+
+-f reads the file close -f reads, holding results: and no task -- the id on
+the command line is what says which:
+
+  results:
+    - criterion: gc-column
+      tree: 9a1f7b546f80fb79e59b7e1f5cbba1bc11bb36dc
+      data:
+        exit: 0
+        tail: |
+          ok  ./hack/olhsched  4.1s
+
+-f - reads standard input, and --attest <criterion>=<text> is the short form
+for one a command does not settle.
+
+No gate stands in front of it. A result names a criterion the task declares,
+says something, and names a tree the repository holds if it names one at all;
+nothing else is refused, because holding an answer back would make the honest
+act the awkward one, and what the answers add up to is the acceptance gate's
+question. Recording the same criterion twice is not an error either: the later
+answer is the one the gate reads and the earlier one stays in the log, a
+criterion that failed on Monday and passed on Wednesday being a true account
+of what happened.`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			id := args[0]
+			who, err := actor(v)
+			if err != nil {
+				return err
+			}
+			// Read before the log, as criteria does: a malformed call must not
+			// spend a read on a typo.
+			results, err := answers(cmd, v)
+			if err != nil {
+				return err
+			}
+			if len(results) == 0 {
+				return usagef("record writes the results it is given, and none was given:" +
+					" -f names a file stating them, and --attest states one on the command line")
+			}
+			l, d, err := opened(v)
+			if err != nil {
+				return err
+			}
+			if err := task.Record(l, d, id, who, results); err != nil {
+				return err
+			}
+			fmt.Fprintln(cmd.OutOrStdout(), recording(d.Board(), id, results))
+			return nil
+		},
+	}
+	addResultFlags(cmd)
+	return cmd
+}
+
 // newCloseCmd accepts a task against its criteria.
 func newCloseCmd(v *viper.Viper) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "close <id>",
-		Short: "accept a task against its criteria, recording the evidence",
+		Short: "accept a task against its criteria, recording the rest of the evidence",
 		Long: `close records a task accepted, with an answer to every criterion it carries.
+
+-f reads the file record reads, so close -f is shorthand for recording the
+rest and accepting in one act: the two verbs differ only in what they do when
+the last criterion is answered. A criterion record already answered needs no
+answer here, and a close carrying nothing at all is the ordinary end of a task
+whose results were recorded as they happened.
 
 The results are recorded and not produced: pitmaster does not run the
 commands, because a multi-minute build queues behind one host-wide lock and
 would run against a tree another change may have broken. A close supplies the
 result of a run that already happened.
 
---evidence reads a YAML or JSON list of results, each naming the criterion it
-answers, optionally the tree it ran against, and a data map pitmaster stores
-and never reads:
+  results:
+    - criterion: gc-column
+      tree: 9a1f7b546f80fb79e59b7e1f5cbba1bc11bb36dc
+      data:
+        exit: 0
+        tail: |
+          ok  ./hack/olhsched  4.1s
 
-  - criterion: gc-column
-    tree: 9a1f7b5
-    data:
-      exit: 0
-      tail: |
-        ok  ./hack/olhsched  4.1s
-
-- reads standard input. --attest <name>=<text> is the short form for a
-criterion no command settles.
+-f - reads standard input, and --attest <criterion>=<text> is the short form
+for one a command does not settle.
 
 Nothing here judges an answer. exit: 0 is as acceptable to the gate as exit:
 1, and what checks the answers is a person reading them before closing.`,
@@ -188,35 +250,33 @@ Nothing here judges an answer. exit: 0 is as acceptable to the gate as exit:
 			if err != nil {
 				return err
 			}
-			f, err := forceFlags(v)
+			results, err := answers(cmd, v)
 			if err != nil {
 				return err
 			}
-			results, err := evidence(v, cmd.InOrStdin())
-			if err != nil {
-				return err
-			}
-			l, err := openLog(v)
-			if err != nil {
-				return err
-			}
-			d, err := decide(l, task.OpClose, id, who, f)
+			l, d, err := opened(v)
 			if err != nil {
 				return err
 			}
 			if err := task.Close(l, d, id, who, strings.TrimSpace(v.GetString("note")), results); err != nil {
 				return err
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "accepted %s, recording %d results\n", id, len(results))
+			fmt.Fprintln(cmd.OutOrStdout(), acceptance(d.Board(), id, results))
 			return nil
 		},
 	}
-	flags := cmd.Flags()
-	flags.String("evidence", "", "a YAML or JSON list of results, or - for standard input")
-	flags.StringArray("attest", nil, "<criterion>=<what was attested>, repeatable")
-	flags.String("note", "", "what the acceptance records about itself")
-	addForceFlags(cmd, "close")
+	cmd.Flags().String("note", "", "what the acceptance records about itself")
+	addResultFlags(cmd)
 	return cmd
+}
+
+// addResultFlags gives a verb that records results the two forms a result is
+// stated in, so that `record` and `close` read the same file and the same
+// short form.
+func addResultFlags(cmd *cobra.Command) {
+	flags := cmd.Flags()
+	flags.StringP("file", "f", "", "a file stating the results: list, or - for standard input")
+	flags.StringArray("attest", nil, "<criterion>=<what was attested>, repeatable")
 }
 
 // attestKey is the key an --attest result files its text under. The map is
@@ -224,33 +284,44 @@ Nothing here judges an answer. exit: 0 is as acceptable to the gate as exit:
 // (event.go, Result.Data).
 const attestKey = "attest"
 
-// evidence is the results the close records: the file or standard input
-// --evidence names, then every --attest in the order it was given.
-func evidence(v *viper.Viper, stdin io.Reader) ([]task.Result, error) {
+// answers is the results an act records: the file -f names, then every
+// --attest in the order it was given.
+//
+// There is one way to state a result and it is the file; --attest is not a
+// second one, but the one-criterion short form of it, and the design's own
+// example of a result that no command settles is an `attest:` key inside data.
+// A verb with two flags that read the same thing differently is the defect
+// this project keeps finding, which is why --evidence is gone rather than kept
+// beside -f.
+//
+// --attest is read off the command rather than through viper, for the reason
+// define.go's repeated states: viper renders a repeated flag as `[a,b]` and
+// reads it back as comma-separated values, and an attestation is prose, where
+// a comma is ordinary. Through viper, `--attest "diff=read it, and signed
+// off"` came back as two flags, the second of which names no criterion.
+func answers(cmd *cobra.Command, v *viper.Viper) ([]task.Result, error) {
 	var results []task.Result
-	if src := strings.TrimSpace(v.GetString("evidence")); src != "" {
-		data, err := readSource(src, stdin)
+	if src := strings.TrimSpace(v.GetString("file")); src != "" {
+		read, err := readResults(src, cmd.InOrStdin())
 		if err != nil {
 			return nil, err
 		}
-		dec := yaml.NewDecoder(strings.NewReader(string(data)))
-		dec.KnownFields(true)
-		if err := dec.Decode(&results); err != nil {
-			// The decoder's error quotes the bytes the file chose, so it is
-			// neutralized rather than wrapped: specfile.go, unreadable.
-			return nil, usagef("the evidence in %s is not a list of results: %s", src, unreadable(err))
-		}
+		results = read
 	}
-	for _, spec := range v.GetStringSlice("attest") {
+	attested, err := repeated(cmd, "attest")
+	if err != nil {
+		return nil, err
+	}
+	for _, spec := range attested {
 		name, text, found := strings.Cut(spec, "=")
 		name = strings.TrimSpace(name)
 		switch {
 		case !found:
-			return nil, usagef("--attest reads <criterion>=<what was attested>, and %q names no criterion", spec)
+			return nil, usagef("--attest reads <criterion>=<what was attested>, and %s names no criterion", task.Shown(spec))
 		case name == "":
-			return nil, usagef("--attest %q names no criterion", spec)
+			return nil, usagef("--attest %s names no criterion", task.Shown(spec))
 		case strings.TrimSpace(text) == "":
-			return nil, usagef("--attest %q attests nothing, and a result may not say nothing", spec)
+			return nil, usagef("--attest %s attests nothing, and a result may not say nothing", task.Shown(spec))
 		}
 		results = append(results, task.Result{
 			Criterion: name,
@@ -260,21 +331,36 @@ func evidence(v *viper.Viper, stdin io.Reader) ([]task.Result, error) {
 	return results, nil
 }
 
-// readSource reads a file the caller named, or standard input for -.
-func readSource(src string, stdin io.Reader) ([]byte, error) {
-	if src == "-" {
-		data, err := io.ReadAll(stdin)
-		if err != nil {
-			return nil, fmt.Errorf("reading standard input: %w", err)
-		}
-		return data, nil
+// recording is what a record that landed says: how many results, which task,
+// and every criterion by the name a result answers it under.
+func recording(b task.Board, id string, results []task.Result) string {
+	return fmt.Sprintf("recorded %s for %s: %s",
+		count(len(results), "result", "results"), defined(b, id), answered(results))
+}
+
+// acceptance is what a close that landed says.
+//
+// A close that carried no result of its own names none: its answers were
+// recorded as they happened, which is the flow record exists for, and a line
+// reporting "0 results" would read as an acceptance that answered nothing.
+func acceptance(b task.Board, id string, results []task.Result) string {
+	if len(results) == 0 {
+		return "accepted " + defined(b, id)
 	}
-	//nolint:gosec // the path is an argument of this command line, which is the one place a path is allowed to come from
-	data, err := os.ReadFile(src)
-	if err != nil {
-		return nil, fmt.Errorf("reading %s: %w", src, err)
+	return fmt.Sprintf("accepted %s, recording %s: %s",
+		defined(b, id), count(len(results), "result", "results"), answered(results))
+}
+
+// answered lists the criteria a set of results answers. The names come from a
+// file, so they go through Safe like every other value from outside this
+// process -- the task layer has already refused any that no criterion of the
+// task declares, but the refusal is what prints them, not this.
+func answered(results []task.Result) string {
+	names := make([]string, 0, len(results))
+	for _, r := range results {
+		names = append(names, task.Safe(r.Criterion))
 	}
-	return data, nil
+	return strings.Join(names, ", ")
 }
 
 // newRetractCmd withdraws an acceptance.
@@ -326,26 +412,28 @@ be taking it.`,
 // newForceCmd records an override of one refusal.
 func newForceCmd(v *viper.Viper) *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "force <start|close> <id>",
+		Use:   "force <id> --overrides <refusal> --reason <why>",
 		Short: "record an override of one refusal a gate raised",
 		Long: `force records that one refusal was overridden, and does not act on it.
 
 The start or close that follows is an ordinary one, which finds the refusal
 covered; keeping the two apart is what makes the exception a line in the log
-rather than a flag on a command. start --force and close --force do both in
-one call.
+rather than a flag on a command. There is no --force flag on either of them.
+
+  pitmaster force T-9 --overrides start:blocked:T-7 --reason <why>
+
+The gate is not named twice. A refusal's own name begins with the gate that
+raised it -- start:blocked:T-7, close:uncovered:scripts -- so quoting the
+refusal says which gate, and a positional gate beside it would be a second
+answer to a settled question, wrong half the time it disagreed.
 
 The refusal named must be one the gate raised in this call. show prints each
 refusal with the name to quote. An override lapses on its own once the gate
 stops raising the refusal it names, which is what keeps the hatch from
 becoming the route.`,
-		Args: cobra.ExactArgs(2),
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			op, err := gateOp(args[0])
-			if err != nil {
-				return err
-			}
-			id := args[1]
+			id := args[0]
 			who, err := actor(v)
 			if err != nil {
 				return err
@@ -354,6 +442,10 @@ becoming the route.`,
 			if err != nil {
 				return err
 			}
+			op, err := task.OpOf(f.overrides)
+			if err != nil {
+				return usageError{err: err}
+			}
 			l, d, err := opened(v)
 			if err != nil {
 				return err
@@ -361,7 +453,13 @@ becoming the route.`,
 			if err := task.Force(l, d, op, id, who, f.reason, f.overrides); err != nil {
 				return err
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "recorded the override of %s on %s: %s\n", f.overrides, id, f.reason)
+			// The refusal prints as it stands: Force has just matched it
+			// against one the gate raised, whose every part is an id, an actor
+			// or a criterion's name the decoder refuses unless it is printable
+			// (task/event.go, Event.validate). The reason is free text nobody
+			// has checked, so it goes through Safe.
+			fmt.Fprintf(cmd.OutOrStdout(), "recorded the override of %s on %s: %s\n",
+				f.overrides, defined(d.Board(), id), task.Safe(f.reason))
 			return nil
 		},
 	}
@@ -369,19 +467,6 @@ becoming the route.`,
 	flags.String("reason", "", "why the gate was overridden (PITMASTER_REASON)")
 	flags.String("overrides", "", "the refusal this overrides, as show prints it (PITMASTER_OVERRIDES)")
 	return cmd
-}
-
-// gateOp reads the gate a force names. A gate this binary does not have is a
-// usage error and not a refusal: naming one is a command nobody could have
-// meant, and the gate layer says so itself (gate.go, gateRefusals).
-func gateOp(name string) (task.Op, error) {
-	switch op := task.Op(name); op {
-	case task.OpStart, task.OpClose:
-		return op, nil
-	default:
-		return "", usagef("a force names the gate it overrides, and %q is not one: it is %q or %q",
-			name, task.OpStart, task.OpClose)
-	}
 }
 
 // newStatusCmd renders the board.
@@ -400,6 +485,13 @@ It renders for a person by default. The flood bar is a picture, not data, so
 --output yaml is what a caller reads: every task the log holds, flat and in id
 order, with its own tags, the state the log says it is in and the counts.
 
+--tag <key>=<value> narrows the board to the tasks carrying that tag,
+repeatable and ANDed. It names which tasks are being asked about rather than
+how they are laid out, so it applies to both renderings and the counts are the
+counts of what was asked for. A dependency outside the selection is still
+reported as what holds a task: what the board was narrowed to does not change
+what the log says.
+
 --group-by names the tag the rows are grouped by, and is "unit" by default: a
 unit is a tag like any other, so the board groups by any of them.
 
@@ -412,7 +504,7 @@ Both of those shape the picture, so neither goes with --output yaml: the YAML
 carries every task's tags and a caller groups them whichever way it needs.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			opts, err := boardOpts(v)
+			opts, err := boardOpts(cmd, v)
 			if err != nil {
 				return err
 			}
@@ -440,27 +532,45 @@ carries every task's tags and a caller groups them whichever way it needs.`,
 	}
 	flags := cmd.Flags()
 	addOutputFlag(cmd, task.OutputText)
+	flags.StringArray("tag", nil, "<key>=<value> a task must carry, repeatable and ANDed")
 	flags.String("group-by", task.DefaultGroup, "the tag key the board is grouped by (PITMASTER_GROUP_BY)")
 	flags.StringArray("group", nil, "a group to render, repeatable, in the order given")
 	return cmd
 }
 
-// boardOpts is the rendering status was asked for, and the grouping the
-// picture takes.
+// boardOpts is the rendering status was asked for, the tasks it was asked
+// about, and the grouping the picture takes.
 //
 // A grouping asked for alongside the rendering that is not grouped is refused
 // here. Reading a flag the call cannot act on, and acting anyway, is how a
-// caller learns that pitmaster ignored half of what it said -- the same answer
-// --reason and --overrides get without --force. The default grouping is not a
-// request, so `--output yaml` on its own is fine; naming another tag, or any
-// group, is an instruction the YAML cannot carry out.
-func boardOpts(v *viper.Viper) (task.RenderOpts, error) {
+// caller learns that pitmaster ignored half of what it said. The default
+// grouping is not a request, so `--output yaml` on its own is fine; naming
+// another tag, or any group, is an instruction the YAML cannot carry out.
+//
+// --tag is not in that refusal, and the difference is the one that matters: a
+// grouping is a lens over the same tasks, which a caller of the flat YAML
+// applies itself, while a selection is a different question -- which tasks
+// carry this -- whose answer a caller would otherwise reimplement, ANDing
+// included. Both renderings answer it.
+func boardOpts(cmd *cobra.Command, v *viper.Viper) (task.RenderOpts, error) {
 	out, err := output(v)
+	if err != nil {
+		return task.RenderOpts{}, err
+	}
+	asked, err := repeated(cmd, "tag")
+	if err != nil {
+		return task.RenderOpts{}, err
+	}
+	// Two values for one key select nothing at all, every task carrying one
+	// value per key, so the pair is refused rather than answered with an empty
+	// board (define.go, pairs).
+	tags, err := pairs(asked, "--tag")
 	if err != nil {
 		return task.RenderOpts{}, err
 	}
 	opts := task.RenderOpts{
 		Output: out,
+		Tags:   task.TagsOf(tags),
 		Group:  strings.TrimSpace(v.GetString("group-by")),
 		Groups: v.GetStringSlice("group"),
 	}
@@ -599,49 +709,18 @@ fast-forwarded is the one real failure.`,
 	}
 }
 
-// forcing is the override a verb was asked to record before it acts.
+// forcing is the override the force verb was asked to record.
 type forcing struct {
-	on        bool
 	reason    string
 	overrides string
 }
 
-// addForceFlags gives a gated verb the three flags that force it.
-func addForceFlags(cmd *cobra.Command, gate string) {
-	flags := cmd.Flags()
-	flags.Bool("force", false, "record an override of one refusal, then "+gate+" over it")
-	flags.String("reason", "", "with --force: why the gate was overridden (PITMASTER_REASON)")
-	flags.String("overrides", "", "with --force: the refusal to override, as show prints it (PITMASTER_OVERRIDES)")
-}
-
-// forceFlags reads --force and the two flags a force cannot be recorded
-// without.
+// forceArgs reads the reason and the refusal a force names.
 //
 // Both are required at this layer as well as in the gate, which is where the
 // requirement belongs twice over: the gate answers a force with no reason with
 // a plain error rather than a refusal, and this layer is what turns that into
 // the usage code rather than spending a log read first.
-//
-// A reason or a refusal given with no --force is refused too. Reading a flag
-// the call cannot act on, and acting anyway, is how a caller learns that
-// pitmaster ignored half of what it said.
-func forceFlags(v *viper.Viper) (forcing, error) {
-	if !v.GetBool("force") {
-		if strings.TrimSpace(v.GetString("reason")) != "" || strings.TrimSpace(v.GetString("overrides")) != "" {
-			return forcing{}, usagef("--reason and --overrides describe a force, and --force was not given")
-		}
-		return forcing{}, nil
-	}
-	f, err := forceArgs(v)
-	if err != nil {
-		return forcing{}, err
-	}
-	f.on = true
-	return f, nil
-}
-
-// forceArgs reads the reason and the refusal a force names, for the force
-// verb, where there is no flag to ask about.
 func forceArgs(v *viper.Viper) (forcing, error) {
 	reason, err := required(v, "reason", "a force records why the gate was overridden")
 	if err != nil {
@@ -653,22 +732,4 @@ func forceArgs(v *viper.Viper) (forcing, error) {
 		return forcing{}, err
 	}
 	return forcing{reason: reason, overrides: overrides}, nil
-}
-
-// decide is the board a gate decides against: the fold of the log, with an
-// override recorded first where the call asked for one.
-//
-// The fold is taken again after a force because the override is an event of
-// its own and the gate that follows is an ordinary one which finds the refusal
-// covered. A decision folded before the override would not see it (gate.go,
-// Force).
-func decide(l *task.Log, op task.Op, id, who string, f forcing) (task.Folded, error) {
-	d, err := task.FoldLog(l)
-	if err != nil || !f.on {
-		return d, err
-	}
-	if err := task.Force(l, d, op, id, who, f.reason, f.overrides); err != nil {
-		return task.Folded{}, err
-	}
-	return task.FoldLog(l)
 }

@@ -9,13 +9,17 @@
 //
 //	pitmaster init                      create the event log branch
 //	pitmaster add <id> <title>          put a task on the board
-//	pitmaster claim <id>                start it, and print its brief
-//	pitmaster unclaim <id> --reason R   give the claim up
-//	pitmaster close <id> --evidence E   accept it against its criteria
+//	pitmaster depend <id> --on <other>  make it wait for another
+//	pitmaster criteria <id> --name N --text T  say what finishing it means
+//	pitmaster tag <id> k=v              label it; untag <id> <key> unlabels
+//	pitmaster start <id>                start it, and print its brief
+//	pitmaster stop <id> --reason R      give the claim up
+//	pitmaster record <id> -f <file>     answer a criterion, and go on working
+//	pitmaster close <id> [-f <file>]    accept it against its criteria
 //	pitmaster retract <id> --reason R   withdraw an acceptance
-//	pitmaster force <claim|close> <id> --reason R --overrides N
-//	pitmaster status [--format json] [--audit] [--unit U]
-//	pitmaster show <id>                 print one task's brief, read-only
+//	pitmaster force <id> --overrides N --reason R
+//	pitmaster status [--output yaml] [--tag k=v] [--group-by TAG]
+//	pitmaster show <id> [--spec]        print one task as YAML, read-only
 //	pitmaster push                      publish the log to the remote
 //	pitmaster sync --forge owner/repo   record what has merged
 //	pitmaster reconcile --forge owner/repo

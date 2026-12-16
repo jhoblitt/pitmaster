@@ -28,14 +28,16 @@ pitmaster tag <id> k=v [k=v ...]    label it
 pitmaster untag <id> <key>          drop a label
 pitmaster start <id>                start it, and print its brief
 pitmaster stop <id> --reason R      give the claim up
-pitmaster close <id> --evidence E   accept it against its criteria
+pitmaster record <id> -f <file>     answer a criterion, and go on working
+pitmaster record <id> --attest N=T  ... or one a command does not settle
+pitmaster close <id> [-f <file>]    accept it against its criteria
 pitmaster retract <id> --reason R   withdraw an acceptance
-pitmaster force <start|close> <id> --reason R --overrides N
+pitmaster force <id> --overrides N --reason R
 pitmaster show <id> [--spec]        print one task as YAML, read-only
 
 The board and the record:
 pitmaster init                      create the event log branch
-pitmaster status [--output yaml] [--group-by TAG] [--group G]
+pitmaster status [--output yaml] [--tag k=v] [--group-by TAG] [--group G]
 pitmaster push                      publish the log to the remote
 pitmaster sync --forge owner/repo   record what has merged
 pitmaster reconcile --forge owner/repo
@@ -67,11 +69,21 @@ read, and a forger copies it. pitmaster is not a security boundary, and this
 does not make it one.
 
 `--repo` is the repository, `--branch` the branch the log lives on, and
-`--actor` who the events record. Every flag reads `PITMASTER_<FLAG>` from the
-environment and a `--config` file too, in that order of precedence.
+`--actor` who the events record. A flag reads `PITMASTER_<FLAG>` from the
+environment and a `--config` file too, in that order of precedence — except
+`--on`, `--tag` and `--attest`, which are read off the command line and have no
+environment or config form at all: the configuration reader renders a repeated
+flag as `[a,b]` and reads it back as comma-separated values, and a comma is a
+character a task id, a tag's value and an attestation may each hold, so a value
+that round-tripped through it would be cut in two.
 
 A **unit is a tag**, not a field: `status --group-by` groups the board by any
-tag key, and `unit` is the one it groups by when nobody says.
+tag key, and `unit` is the one it groups by when nobody says. `status --tag
+<key>=<value>`, repeatable and ANDed, narrows the board to the tasks carrying
+those tags — which tasks are being asked about rather than how they are laid
+out, so it applies to both renderings and the counts are the counts of what was
+asked for. A dependency outside the selection is still named as what holds a
+task: narrowing the board does not change the answer the log gives.
 
 **YAML in both directions, with the same key names going out as coming in.**
 `--output` is the one flag that chooses a rendering, and it is `yaml` or
@@ -148,9 +160,60 @@ that is the whole argument for keeping a definition here; it is optional
 because capture must not need a sentence, and a verb that demanded one would
 collect `.`.
 
-One verb the design names is not built yet: `record`, which answers one
-acceptance criterion at a time. Until it lands, `close --evidence` is the only
-thing that records a result.
+**`record` and `close -f` read one file**, and the two verbs differ only in
+what they do when the last criterion is answered: `record` stops, `close`
+accepts. So `close -f` is shorthand for recording the rest and accepting in one
+act, and a close whose answers were all recorded as they happened carries
+nothing at all.
+
+```yaml
+results:
+  - criterion: gc-column
+    tree: 9a1f7b546f80fb79e59b7e1f5cbba1bc11bb36dc
+    data:
+      exit: 0
+      tail: |
+        ok  ./hack/olhsched  4.1s
+```
+
+The file names no task — the id on the command line is what says which — and
+`--attest <criterion>=<text>` is the short form for one no command settles.
+`criterion` must name a criterion the task declares and `data` must say
+something: a result may say anything, and it may not say nothing. Nothing in
+pitmaster reads `data`, so `exit: 1` answers a criterion as surely as `exit: 0`
+and what judges an answer is a person reading it. `show` reports that a
+criterion was answered and the tree its answer named, and no more than that:
+`data` is unbounded — a build's output tail, by the design's own example — so
+printing it would make the verb a person reads most the one that can fill a
+terminal, and the board holds only the latest answer where the question "why
+was this accepted?" is answered by the whole series, which is the log's to
+hold.
+
+**A `tree` is optional and verified to resolve.** It is the one part of a
+result pitmaster understands, and it is what makes "the tests passed"
+falsifiable: a reader checks it out and runs the command again, where evidence
+naming no tree is unfalsifiable. It cannot be required, a task with no code
+having no tree, but a tree that is named must be an object id in full that this
+repository holds — checked where the result is written, by both verbs, so that
+a tree nobody can check out is refused on the day it is offered rather than at
+a close four days later. An abbreviation is refused however well git resolves
+it today: the log is permanent, and a prefix that is unambiguous now will not
+stay so.
+
+Recording the same criterion twice is **not** an error. An event is appended,
+the later answer is the one the gate reads, and the earlier one stays in the
+log: a criterion that failed on Monday and passed on Wednesday is a true
+account of what happened, and erasing the Monday is what a log on a branch
+exists to prevent.
+
+**`force` records an override and does not act on it.** The start or close that
+follows is an ordinary one that finds the refusal covered, and **there is no
+`--force` flag on either** — keeping the two apart is what makes an exception a
+line in the log that stands on its own rather than a modifier on another act.
+The gate is named once: a refusal's own name begins with the gate that raised
+it, `start:blocked:T-7` or `close:uncovered:scripts`, so quoting the refusal
+says which. An override lapses on its own once the gate stops raising the
+refusal it names, which is what keeps the hatch from becoming the route.
 
 ## Development
 

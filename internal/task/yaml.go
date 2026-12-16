@@ -400,8 +400,13 @@ type Listing struct {
 }
 
 // NewListing builds the board a caller parses.
-func NewListing(b Board) Listing {
-	ids := b.IDs()
+//
+// It takes the options for one of them: the tags the board was narrowed to. A
+// selection is which tasks are being asked about rather than how they are laid
+// out, so a caller reading this document is answered about the same tasks a
+// person reading the picture is (status.go, RenderOpts.Tags).
+func NewListing(b Board, opts RenderOpts) Listing {
+	ids := Selected(b, opts.Tags)
 	out := Listing{Tasks: make([]Row, 0, len(ids))}
 	for _, id := range ids {
 		row := newRow(b, id)
