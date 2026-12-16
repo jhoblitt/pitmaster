@@ -485,14 +485,21 @@ func resolving(l *Log, id string, results []Result) error {
 // but because an answer whose referent nobody can check out is an answer
 // nobody can weigh (resolving).
 //
+// It records no reason, as Record does not and as Start does not. What an
+// acceptance says is the results it carries, and prose about one belongs
+// against the criterion it is about, inside that result's data; a reason filed
+// loose beside them would be a second account of the same judgment, which
+// nothing reads and which the design asks of no act but a withdrawal or an
+// override (Stop, Retract, Force).
+//
 // As in Start, the gate is evaluated against the board d folded and the append
 // is made at the tip d was read at, so of two closes decided from one read
 // exactly one lands and the other is ErrLostRace with nothing written.
-func Close(l *Log, d Folded, id, actor, reason string, results []Result) error {
+func Close(l *Log, d Folded, id, actor string, results []Result) error {
 	if err := named(id, actor); err != nil {
 		return err
 	}
-	e := Event{Task: id, Kind: Closed, Actor: actor, Reason: reason, Results: results}
+	e := Event{Task: id, Kind: Closed, Actor: actor, Results: results}
 	if err := d.board.Validate([]Event{e}); err != nil {
 		return err
 	}

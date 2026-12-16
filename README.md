@@ -25,23 +25,24 @@ pitmaster undepend <id> --on <other>   drop that edge
 pitmaster criteria <id> --name N --text T [--command C]
 pitmaster criteria <id> -f <file>   ... or the whole list, from a file
 pitmaster tag <id> k=v [k=v ...]    label it
-pitmaster untag <id> <key>          drop a label
+pitmaster untag <id> <key> [<key> ...]   drop a label
 pitmaster start <id>                start it, and print its brief
 pitmaster stop <id> --reason R      give the claim up
 pitmaster record <id> -f <file>     answer a criterion, and go on working
 pitmaster record <id> --attest N=T  ... or one a command does not settle
-pitmaster close <id> [-f <file>]    accept it against its criteria
+pitmaster close <id> [-f <file>] [--attest N=T]
 pitmaster retract <id> --reason R   withdraw an acceptance
 pitmaster force <id> --overrides N --reason R
-pitmaster show <id> [--spec]        print one task as YAML, read-only
+pitmaster show <id> [--spec | --output text]   print one task, read-only
 
 The board and the record:
 pitmaster init                      create the event log branch
-pitmaster status [--output yaml] [--tag k=v] [--group-by TAG] [--group G]
+pitmaster status [--tag k=v] [--group-by TAG] [--group G]
+pitmaster status --output yaml [--tag k=v]   ... flat; a grouping is refused
 pitmaster push                      publish the log to the remote
-pitmaster sync --forge owner/repo   record what has merged
-pitmaster reconcile --forge owner/repo
-pitmaster check --body <file|->     judge one pull request
+pitmaster sync --forge owner/repo --since <rfc3339>
+pitmaster reconcile --forge owner/repo --since <rfc3339>
+pitmaster check --body <file|-> [--author A] [--pr owner/repo#N]
 ```
 
 `pitmaster init` creates the branch the log lives on, and is the only verb
@@ -74,8 +75,10 @@ environment and a `--config` file too, in that order of precedence — except
 `--on`, `--tag` and `--attest`, which are read off the command line and have no
 environment or config form at all: the configuration reader renders a repeated
 flag as `[a,b]` and reads it back as comma-separated values, and a comma is a
-character a task id, a tag's value and an attestation may each hold, so a value
-that round-tripped through it would be cut in two.
+character a task id and an attestation may each hold, so a value that
+round-tripped through it would be cut in two. A tag is narrower than either —
+Kubernetes label semantics admit no comma in a key or a value — and `--tag` is
+read the same way because one reader serves every repeated flag.
 
 A **unit is a tag**, not a field: `status --group-by` groups the board by any
 tag key, and `unit` is the one it groups by when nobody says. `status --tag
@@ -132,8 +135,15 @@ mistake:
 |---|---|
 | `0` | it did what it was asked |
 | `1` | refused: a gate said no, a reconciliation found the records and the repository disagreeing, or a check failed a pull request |
-| `2` | the call was malformed: a verb or a flag that does not exist, a missing argument, a force naming neither a reason nor a refusal |
+| `2` | the call was malformed, or the board will not take what it states: a verb or a flag that does not exist, a missing argument, a force naming neither a reason nor a refusal; a duplicate id, an edge to a task no definition declares or one that would close a cycle, a result naming a criterion the task does not declare, a tree the repository does not hold |
 | `3` | pitmaster could not carry it out: no log on the branch, a commit on it pitmaster did not write, a ref that does not exist, git or gh failed |
+
+**A board rejection is `2` and not `1`**, and the difference is what a `force`
+is for. A gate's refusal is a judgment about where a task stands, which an
+override may stand in for; a duplicate id, an edge to a task nothing declares,
+a cycle, a result naming a criterion the task does not declare or a tree
+nobody holds is a call stating something that is not so, and an override that
+waved one of those through would record an exception to a fact.
 
 `status` on a missing log exits `3` and prints nothing. An absent log and an
 empty log are different facts, and a clean board printed for the first is the
@@ -149,7 +159,10 @@ holds no task at all: finding nothing to check is not finding nothing wrong.
 is, each as its own recorded act. A `-f` file is input and not state: its
 content is recorded and its path is not, so editing it afterwards changes
 nothing and feeding the same `add` file again is a duplicate-id error rather
-than an update. A list is validated whole and written whole — a defect on the
+than an update. An `add -f` file states one task's keys, or a list of them
+under `tasks:`; a `criteria -f` file states the whole list under `criteria:`,
+the same key a task carries its own under, so a block moves between the two
+unedited. A list is validated whole and written whole — a defect on the
 three-hundredth entry leaves nothing written, and the refusal names which
 entry — and an unknown key is refused, because a misspelled key that was
 silently ignored would leave a field empty and nobody would notice.
@@ -176,8 +189,10 @@ results:
         ok  ./hack/olhsched  4.1s
 ```
 
-The file names no task — the id on the command line is what says which — and
-`--attest <criterion>=<text>` is the short form for one no command settles.
+The file names no task — the id on the command line is what says which, and a
+`task:` key beside it is refused, naming the key and saying what to state
+instead — and `--attest <criterion>=<text>` is the short form for one no
+command settles.
 `criterion` must name a criterion the task declares and `data` must say
 something: a result may say anything, and it may not say nothing. Nothing in
 pitmaster reads `data`, so `exit: 1` answers a criterion as surely as `exit: 0`
@@ -205,6 +220,13 @@ the later answer is the one the gate reads, and the earlier one stays in the
 log: a criterion that failed on Monday and passed on Wednesday is a true
 account of what happened, and erasing the Monday is what a log on a branch
 exists to prevent.
+
+**Neither verb takes a `--reason`**, as `start` does not. What either records
+is the results, and prose about one belongs against the criterion it is about,
+inside that result's data — which is exactly what `--attest` writes — rather
+than loose beside them, where only somebody who knew to look would read it. The
+verbs that do take one are the six that write what a task is, optionally, and
+`stop`, `retract` and `force`, which require it.
 
 **`force` records an override and does not act on it.** The start or close that
 follows is an ordinary one that finds the refusal covered, and **there is no

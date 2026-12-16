@@ -142,7 +142,7 @@ names. That is what keeps the hatch from becoming the route.
 ## The verbs
 
 Working on a task: `add`, `start`, `stop`, `record`, `close`, `retract`,
-`force`, `show`, `depend`, `undepend`, `criteria`, `tag`.
+`force`, `show`, `depend`, `undepend`, `criteria`, `tag`, `untag`.
 
 The board and the record: `init`, `status`, `push`, `sync`, `reconcile`,
 `check`.
@@ -228,11 +228,12 @@ criteria:
     text: if the check is withdrawn instead, README.md says so
 ```
 
-`pitmaster add -f tasks.yaml` reads one task or a list. **A list is validated
-whole and written whole**: a defect on the three-hundredth line leaves nothing
-written, rather than two hundred and ninety-nine tasks and no way to tell
-which. That list is how a planning session adds forty tasks at once — it still
-writes a file, and pitmaster is still the only thing that writes state.
+`pitmaster add -f tasks.yaml` reads one task, or a list of them under `tasks:`.
+**A list is validated whole and written whole**: a defect on the
+three-hundredth line leaves nothing written, rather than two hundred and
+ninety-nine tasks and no way to tell which. That list is how a planning session
+adds forty tasks at once — it still writes a file, and pitmaster is still the
+only thing that writes state.
 
 **The content is recorded, never the path.** Nothing stores where a file was.
 Editing or deleting it afterwards changes nothing, and re-running it is a
@@ -255,7 +256,6 @@ that wants JSON has a one-line conversion.
 ## What a close records
 
 ```yaml
-task: T-9
 results:
   - criterion: gc-column
     tree: 9a1f7b546f80fb79e59b7e1f5cbba1bc11bb36dc
@@ -284,6 +284,11 @@ it merely **stores**.
 - **`data`** is required, non-empty, and never interpreted. A result may say
   anything; it may not say nothing.
 
+The file names no task, and a `task:` key is refused rather than taken. The id
+is the positional argument, as it is for every verb that acts on one; the two
+could disagree, and a file that silently decided which task a result answered
+would be the one input nobody reads twice.
+
 The command is not echoed back: the criterion's name identifies it, the
 definition holds it, and a criterion may not change after a close without a
 retraction first, so there is no drift to capture.
@@ -295,7 +300,6 @@ writes results for a task that stays in progress:
 
 ```yaml
 # gc-column.yaml
-task: T-9
 results:
   - criterion: gc-column
     tree: 9a1f7b546f80fb79e59b7e1f5cbba1bc11bb36dc
@@ -306,17 +310,25 @@ results:
 ```
 
 ```console
-$ pitmaster record -f gc-column.yaml
+$ pitmaster record T-9 -f gc-column.yaml
 recorded 1 result for T-9: gc-column
 
 $ pitmaster show t-9
 id: T-9
+title: the schedule harness's parts-retired check, made real or withdrawn
 state: in_progress
+tags:
+  area: tooling
+  unit: T
+dependencies:
+  - id: V33
+    state: done
 criteria:
   - name: gc-column
     text: the GC column sums the 32 shards and the verdict function reads it
     command: go test ./hack/olhsched/testdata -run TestV33Adv
     answered: true
+    tree: 9a1f7b546f80fb79e59b7e1f5cbba1bc11bb36dc
   - name: scripts
     text: verdicts.sh, summ.sh and verdict-diff.py read the new line format
     command: bash hack/olhsched/verdicts.sh --check
@@ -324,6 +336,8 @@ criteria:
   - name: withdrawn
     text: if the check is withdrawn instead, README.md says so
     answered: false
+claimant: the implementer
+defined: true
 ```
 
 The file is the same shape `close` reads, so the two verbs differ only in
@@ -332,9 +346,11 @@ accepts.
 
 ```console
 $ pitmaster close t-9
-pitmaster: the gate refused: close:uncovered:scripts, close:uncovered:withdrawn
-  two acceptance criteria have no result, so nothing says they hold
+pitmaster: the gate refused: the close gate refuses T-9: nothing answers the criterion "scripts" of T-9: verdicts.sh, summ.sh and verdict-diff.py read th… (close:uncovered:scripts); nothing answers the criterion "withdrawn" of T-9: if the check is withdrawn instead, README.md s… (close:uncovered:withdrawn)
 ```
+
+Every refusal carries the name a `force` has to quote, and a criterion's text
+is cut where a message stops being readable on a screen.
 
 `close -f` is therefore shorthand for recording the rest and accepting in one
 act. Recording the same criterion twice is **not** an error: an event is

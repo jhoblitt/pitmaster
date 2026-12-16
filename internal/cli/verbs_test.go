@@ -94,6 +94,24 @@ func writeFixture(dir, name, body string) {
 	Expect(os.WriteFile(full, []byte(body), 0o600)).To(Succeed())
 }
 
+// lastEvent is the newest event a repository's log holds about a task, which is
+// where a reason is recorded and the only place it is kept.
+func lastEvent(repo, id string) task.Event {
+	GinkgoHelper()
+	l, err := task.OpenLog(repo, task.BranchRef(task.DefaultBranch))
+	Expect(err).NotTo(HaveOccurred())
+	events, err := l.Read()
+	Expect(err).NotTo(HaveOccurred())
+	last, found := task.Event{}, false
+	for _, e := range events {
+		if task.SameID(e.Task, id) {
+			last, found = e, true
+		}
+	}
+	Expect(found).To(BeTrue(), "the log holds an event about %s", id)
+	return last
+}
+
 // git runs one git command in dir with the host's configuration out of the
 // way, so a fixture is the same repository whoever runs the suite.
 func git(dir string, args ...string) string {
@@ -543,6 +561,18 @@ var _ = Describe("the command tree", func() {
 			Expect(brief.stdout).To(ContainSubstring("unanswered"))
 		})
 
+		// A tag is not a field. A line per tag put `unit` in the very column
+		// `title` and `claimant` occupy, so a reader of `  unit      "S"` had
+		// nothing to tell a label somebody invented from one the tool defines
+		// -- where the YAML says it correctly, under `tags:`.
+		It("labels the tags as tags in the brief, as the YAML groups them", func() {
+			got := invoke(args("show", "S1", "--output", "text")...)
+			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
+			Expect(got.stdout).To(ContainSubstring("  tags      unit=\"S\"\n"))
+			Expect(got.stdout).NotTo(ContainSubstring("\n  unit "),
+				"a tag must not read as a field of its own")
+		})
+
 		It("finds a task under either case of its id, and echoes the defined spelling", func() {
 			// A board holds one task under one spelling, and a rendering that
 			// echoed the query back is how a reader comes to believe there are
@@ -653,6 +683,22 @@ results:
 			got := invoke(args("close", "S1", "--attest", "diff=the owner read it")...)
 			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
 			Expect(boardOf().Totals.Done).To(Equal(1))
+		})
+
+		// An acceptance records no reason of its own, as a start and a record
+		// do not. What it says is the results, and prose about one goes against
+		// the criterion it is about, which is what --attest is for; a sentence
+		// filed loose beside them would be a second account of one judgment.
+		It("records no reason beside the results, and takes no flag that would", func() {
+			Expect(invoke(args("start", "S1")...).code).To(Equal(0))
+
+			got := invoke(args("close", "S1", "-f", suiteResult(),
+				"--attest", "diff=the owner read it")...)
+			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
+			Expect(lastEvent(repo, "S1").Reason).To(BeEmpty())
+
+			Expect(invoke(args("close", "S1", "--note", "a note nobody chose")...).code).To(Equal(2))
+			Expect(invoke(args("close", "S1", "--reason", "a reason the results carry")...).code).To(Equal(2))
 		})
 
 		It("accepts with nothing of its own when every answer is already in the log", func() {
