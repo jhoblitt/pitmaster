@@ -654,6 +654,77 @@ brief.`,
 	return cmd
 }
 
+// newHistoryCmd prints what happened, and writes nothing.
+func newHistoryCmd(v *viper.Viper) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "history [<id>]",
+		Short: "print what happened to a task, in log order, with the evidence",
+		Long: `history prints the log's own account: who did what, why, and what it carried.
+
+Every other reading of the log is folded. The board, the brief and show report
+where a task stands, which is what a decision is made against, and the fold
+keeps the latest answer per criterion: a criterion that failed on Monday and
+passed on Wednesday reads as answered. This verb reports the events
+themselves, so Monday is in it, and so are the actor and the reason of every
+act -- which is what an event carries and a file's diff does not.
+
+It is also where a result's data is read. show carries whether a criterion is
+answered and the tree the answer named, and not the answer: data is unbounded
+and the tool never interprets it, so the verb a person reads constantly does
+not print it and this one, asked for it, does.
+
+With no id, it reports every task's events in one list, each line naming the
+task. With an id, that task's alone, and an id the log holds nothing about is
+an empty history rather than an error, as show reports an unadded task rather
+than refusing.
+
+Order is the log's own, oldest first, and there are no times in it: an event
+carries no clock, so two copies of a board agree about order without agreeing
+about a clock. Each entry carries the event's own id, which is the trailer of
+the commit that appended it, so git log on the log branch is what dates it.
+
+--output yaml emits the same account for a caller, with every result's data
+whole.`,
+		Args: cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			out, err := output(v)
+			if err != nil {
+				return err
+			}
+			l, err := openLog(v)
+			if err != nil {
+				return err
+			}
+			// Read and not the fold: the fold is the summary this verb exists
+			// not to give.
+			events, readErr := l.Read()
+			if readErr != nil && len(events) == 0 {
+				return readErr
+			}
+			if readErr != nil {
+				// As status does, and for its reason: one object this binary
+				// will not read must not cost the account of everything that
+				// is whole, and the call still fails.
+				fmt.Fprintln(cmd.ErrOrStderr(), readErr)
+			}
+			var id string
+			if len(args) == 1 {
+				id = args[0]
+			}
+			write := task.RenderHistory
+			if out == task.OutputYAML {
+				write = task.WriteHistory
+			}
+			if err := write(cmd.OutOrStdout(), events, id); err != nil {
+				return err
+			}
+			return readErr
+		},
+	}
+	addOutputFlag(cmd, task.OutputText)
+	return cmd
+}
+
 // addOutputFlag gives a verb that renders the one flag that chooses a
 // rendering.
 //

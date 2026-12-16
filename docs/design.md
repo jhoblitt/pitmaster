@@ -150,7 +150,7 @@ names. That is what keeps the hatch from becoming the route.
 ## The verbs
 
 Working on a task: `add`, `start`, `stop`, `record`, `close`, `retract`,
-`force`, `show`, `depend`, `undepend`, `criteria`, `tag`, `untag`.
+`force`, `show`, `history`, `depend`, `undepend`, `criteria`, `tag`, `untag`.
 
 The board and the record: `init`, `status`, `push`, `sync`, `reconcile`,
 `check`.
@@ -256,6 +256,21 @@ notices.
 state — which `add` will not accept, so the output does not round-trip.
 `show --spec` emits the settable subset. `status` renders the board for a
 person, with `--output yaml` for a caller.
+
+**`history` is the one reading that is not folded.** Every other rendering
+answers where a task stands, which is what a gate decides against, and the fold
+keeps the latest answer per criterion. This reports the events: who acted, in
+what order, with what reason, and what the evidence said — the account that is
+the whole reason state lives in an append-only log rather than in a file, since
+an event carries an actor and a reason per change and a file's diff carries
+neither. It takes a task id or none, which is every task's events in one list.
+
+It is also where a result's `data` is read. `show` carries whether a criterion
+is answered and the tree the answer named, not the answer itself: `data` is
+unbounded and never interpreted, so the verb a person reads constantly does not
+print it, and the verb asked for it does. There are no times in it — the log is
+ordered by position and carries no clock — and each entry names the event whose
+id the commit that appended it carries, which is what dates one.
 
 `--output` is the one flag that chooses a rendering, with `yaml` and `text` as
 its values. There is no JSON form: YAML is what a caller gets, and a consumer

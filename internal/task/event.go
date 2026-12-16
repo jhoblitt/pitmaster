@@ -238,8 +238,11 @@ type Result struct {
 	// Tree is the tree the result was produced against, so that "the tests
 	// passed" has a referent somebody can check out and re-run; evidence
 	// naming no tree is unfalsifiable. It is optional, because a task with no
-	// code has no tree and forcing one would mean an empty field or a lie.
-	Tree string `json:"tree,omitzero" yaml:"tree"`
+	// code has no tree and forcing one would mean an empty field or a lie, and
+	// it is omitted from a rendering rather than emitted empty: `history`
+	// writes results back out, and `tree: ""` there would read as a tree
+	// somebody recorded as nothing.
+	Tree string `json:"tree,omitzero" yaml:"tree,omitempty"`
 
 	// Data is everything else the result says, and it is never interpreted. An
 	// exit code, an output tail, an attestation, a pull request, a setting

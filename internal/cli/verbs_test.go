@@ -251,7 +251,7 @@ var _ = Describe("the command tree", func() {
 			board := strings.Index(got.stdout, "The board and the record:")
 			for _, verb := range []string{
 				"add", "start", "stop", "record", "close", "retract", "force", "show",
-				"depend", "undepend", "criteria", "tag", "untag",
+				"history", "depend", "undepend", "criteria", "tag", "untag",
 				"init", "status", "push", "sync", "check", "reconcile", "help", "completion",
 			} {
 				Expect(got.stdout).To(ContainSubstring("\n  "+verb+" "), "the %s verb is listed", verb)
@@ -979,6 +979,70 @@ results:
 			local := git(repo, "rev-parse", task.BranchRef(task.DefaultBranch))
 			Expect(got.stdout).To(ContainSubstring(local))
 			Expect(git(remote, "rev-parse", task.BranchRef(task.DefaultBranch))).To(Equal(local))
+		})
+	})
+
+	Describe("history", func() {
+		// The account the fold drops: who did what, in order, with the
+		// evidence. Monday's failing answer is in it and Wednesday's is the
+		// one show reports.
+		It("prints every event about one task, with the data show leaves out", func() {
+			Expect(invoke(args("start", "S1")...).code).To(Equal(0))
+			Expect(invoke(args("record", "S1", "--attest", "suite=ran it by hand")...).code).To(Equal(0))
+
+			got := invoke(args("history", "S1")...)
+			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
+			Expect(got.stdout).To(HavePrefix("S1  3 events"))
+			Expect(got.stdout).To(ContainSubstring("added"))
+			Expect(got.stdout).To(ContainSubstring("started"))
+			Expect(got.stdout).To(ContainSubstring("recorded"))
+			Expect(got.stdout).To(ContainSubstring("ran it by hand"), "the evidence itself")
+
+			shown := invoke(args("show", "S1")...)
+			Expect(shown.stdout).NotTo(ContainSubstring("ran it by hand"))
+		})
+
+		It("reports the board's events when no task is named", func() {
+			got := invoke(args("history")...)
+			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
+			Expect(got.stdout).To(HavePrefix("the board  2 events"))
+			Expect(got.stdout).To(ContainSubstring("S1"))
+			Expect(got.stdout).To(ContainSubstring("S2"))
+		})
+
+		It("emits the same account for a caller", func() {
+			got := invoke(args("history", "S1", "--output", "yaml")...)
+			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
+			var c struct {
+				Task   string `yaml:"task"`
+				Events []struct {
+					Kind  string `yaml:"kind"`
+					Actor string `yaml:"actor"`
+					Event string `yaml:"event"`
+				} `yaml:"events"`
+			}
+			Expect(yaml.Unmarshal([]byte(got.stdout), &c)).To(Succeed())
+			Expect(c.Task).To(Equal("S1"))
+			Expect(c.Events).To(HaveLen(1))
+			Expect(c.Events[0].Kind).To(Equal("added"))
+			Expect(c.Events[0].Event).NotTo(BeEmpty(), "each entry names the commit that appended it")
+		})
+
+		It("writes nothing, as every read-only verb does", func() {
+			before := git(repo, "rev-parse", task.BranchRef(task.DefaultBranch))
+			Expect(invoke(args("history")...).code).To(Equal(0))
+			Expect(invoke(args("history", "S1")...).code).To(Equal(0))
+			Expect(git(repo, "rev-parse", task.BranchRef(task.DefaultBranch))).To(Equal(before))
+		})
+
+		It("reports an id the log holds nothing about as nothing, not as an error", func() {
+			got := invoke(args("history", "nosuch")...)
+			Expect(got.code).To(Equal(0))
+			Expect(got.stdout).To(HavePrefix("nosuch  0 events"))
+		})
+
+		It("refuses a rendering this binary does not have", func() {
+			Expect(invoke(args("history", "S1", "--output", "csv")...).code).To(Equal(2))
 		})
 	})
 })
