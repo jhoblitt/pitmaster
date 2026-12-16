@@ -30,7 +30,9 @@ and a plan file that anything with a file write can edit is not a gate.
 $ go install github.com/jhoblitt/pitmaster/cmd/pitmaster@latest
 ```
 
-Release archives for linux amd64 and arm64 are on the
+`go install` puts the binary in `$(go env GOPATH)/bin`, which has to be on your
+`PATH` for the commands below to be found. Release archives for linux amd64 and
+arm64 are on the
 [releases page](https://github.com/jhoblitt/pitmaster/releases). From a clone,
 `make build` links `bin/pitmaster`.
 
@@ -42,8 +44,9 @@ Release archives for linux amd64 and arm64 are on the
 Every block below runs, in order, starting in an empty directory, and nothing
 else is assumed: the blocks make the repository, the tasks and the remote they
 need. Object ids are from one run and yours will differ, and `...` marks output
-cut for length. A harness in this repository runs every command here and diffs
-every transcript against what it printed, so what you see is what it said.
+cut for length. A harness in pitmaster's own repository runs every command
+printed here, in this order, from an empty directory, and diffs every transcript
+against what that run produced: what you see below is what it said.
 
 Each block is a step of one walkthrough rather than an example on its own, so
 the board grows as you go and the last `status` in each section is the board at
@@ -388,7 +391,10 @@ added 2 tasks: api-errors, api-docs
 ```
 
 The file's content is recorded; its path is not. Editing it afterwards changes
-nothing, and feeding it again is a duplicate rather than an update:
+nothing, and feeding it again is a duplicate rather than an update. The same
+goes for the results files above: every one of them is scratch, read once and
+never again, so keep them or delete them as you like — nothing in the board
+points at them.
 
 ```console
 $ pitmaster add -f tasks.yaml
@@ -662,7 +668,10 @@ on an outage.
 
 `--repo` is the repository (default `.`), `--branch` the branch the log lives on
 (default `pitmaster-state`), and `--actor` who the events record — required by
-every verb that writes.
+every verb that writes, usually as `PITMASTER_ACTOR` in the environment. There
+is no fallback to git's `user.name`: an actor is the provenance of a judgment,
+and inferring it from a git identity would record a judgment as somebody who
+typed nothing.
 
 A flag is read from the command line, then from `PITMASTER_<FLAG>`, then from a
 `--config` file holding flag values. `--on`, `--tag` and `--attest` are command
@@ -672,8 +681,11 @@ contain a comma.
 ## The log
 
 `pitmaster-state` is an orphan branch sharing no history with your own, so it
-never appears in a diff or a merge. Its events are content-addressed and ordered
-by their position in the log, never by a clock.
+never appears in a diff or a merge. Nothing above ever switched branches or
+touched a working tree: pitmaster writes its commits to that ref directly, which
+is why the board can be read and written in the middle of your own work. Its
+events are content-addressed and ordered by their position in the log, never by
+a clock.
 
 **Every commit pitmaster writes carries a `Pitmaster-Event` trailer, and it
 refuses to operate on a log whose commits do not.** A write appends nothing and
@@ -694,8 +706,41 @@ $ echo $?
 No flag waives that, and `force` does not cover it: a force records its override
 as an event, so it would have to append to the very head it was excusing. The
 remedy, which the refusal spells out, is to reset the branch to the last commit
-whose trailer is whole and then run the verb that records what the hand-made
-commit was reaching for.
+whose trailer is whole, and then to run the verb that records what the hand-made
+commit was reaching for. Here that is the commit just made, and nothing was
+reaching for anything:
+
+```console
+$ git -C ../log-branch reset -q --hard HEAD~1
+$ git worktree remove ../log-branch
+
+$ pitmaster status
+board  ███████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  1 of 6 accepted (17%), 0 merged and unaccepted, 3 in progress
+
+  (untagged)  ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  0/2  +2 in progress
+  api         ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  0/2
+  store       ███████████████░░░░░░░░░░░░░░░  1/2  +1 in progress
+
+  █ accepted   ▒ merged and unaccepted   ░ not merged
+
+(untagged)
+  ░ rotate-key   in_progress  rotate the signing key                  dana  !forced
+  ░ typo         in_progress  fix the typo in the banner              sam
+
+api
+  ░ api-docs     blocked      the error body is documented            waits on api-errors
+  ░ api-errors   ready        the API returns a typed error body
+
+store
+  █ db-backfill  done         existing rows get a version
+  ░ db-schema    in_progress  the events table gets a version column  dana
+
+```
+
+That is the board the whole walkthrough built: six tasks, one accepted, one
+back in progress after its judgment was withdrawn, one held by a dependency,
+one handed to a second actor, and one whose claim rests on an override, marked
+`!forced`.
 
 It catches the hand that did not mean it — a `git commit` on the branch, an
 event file edited in a worktree, a revert, a cherry-pick. It catches nobody who

@@ -239,10 +239,14 @@ ok 0 criteria db-schema -f criteria.yaml
 ok 0 undepend db-backfill --on db-schema
 ok 0 depend db-backfill --on db-schema
 
-# "The log": this breaks the log, so nothing follows it in this repository
+# "The log": broken on purpose, then repaired by the commands the guide gives,
+# so that a reader who follows it verbatim ends with a board that reads.
 oksh 0 git worktree add ../log-branch pitmaster-state
 oksh 0 git -C ../log-branch commit -q --allow-empty -m "tidy the log"
 ok 3 status
+oksh 0 git -C ../log-branch reset -q --hard HEAD~1
+oksh 0 git worktree remove ../log-branch
+ok 0 status
 
 ###############################################################################
 printf '\n############ Part B: every synopsis form ############\n'
