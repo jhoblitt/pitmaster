@@ -14,8 +14,13 @@ sometimes still the clearest account of a decision, and it is **not**
 authoritative: where it describes a verb or a file the design no longer has,
 the design governs.
 
-There is no configuration document, and no configuration file. One used to
-tell pitmaster where a repository's plan files were and how to read the
-dependency declarations in them. pitmaster now owns a task entirely, so there
-is nothing left for a repository to state about its own conventions. The log
-branch's name is a flag, `--branch`, or `PITMASTER_BRANCH`.
+There is no configuration document, and nothing a repository has to carry. A
+file used to tell pitmaster where a repository's plan files were and how to
+read the dependency declarations in them. pitmaster now owns a task entirely,
+so there is nothing left for a repository to state about its own conventions.
+The log branch's name is a flag, `--branch`, or `PITMASTER_BRANCH`.
+
+`--config` does name a file, and it holds nothing but flag values: a flag is
+read from the command line first, then from `PITMASTER_<FLAG>` in the
+environment, then from that file. It says nothing pitmaster could not be told
+on the command line, which is why there is no document about it.

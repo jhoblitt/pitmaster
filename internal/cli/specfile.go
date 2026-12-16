@@ -187,10 +187,11 @@ func readCriteria(src string, stdin io.Reader) ([]task.Criterion, error) {
 // finding, two accounts of one thing that read alike until the day one of them
 // gains a field.
 //
-// It carries no `task:` key, as a criteria file does not, and the refusal says
-// so by name: the design's own example blocks still show one, so a reader
-// copying from the design writes it, and "which is not one of results" would
-// leave them to work out what to do instead.
+// It carries no `task:` key, as a criteria file does not, and the refusal names
+// the key and says what to state instead rather than only what is wrong:
+// `task:` is what a reader who has seen `add -f`, whose file DOES carry the id,
+// reaches for, and "which is not one of results" would leave them to work the
+// remedy out.
 func readResults(src string, stdin io.Reader) ([]task.Result, error) {
 	data, err := readSource(src, stdin)
 	if err != nil {
