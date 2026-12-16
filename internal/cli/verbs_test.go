@@ -543,6 +543,18 @@ var _ = Describe("the command tree", func() {
 			Expect(brief.stdout).To(ContainSubstring("unanswered"))
 		})
 
+		// A tag is not a field. A line per tag put `unit` in the very column
+		// `title` and `claimant` occupy, so a reader of `  unit      "S"` had
+		// nothing to tell a label somebody invented from one the tool defines
+		// -- where the YAML says it correctly, under `tags:`.
+		It("labels the tags as tags in the brief, as the YAML groups them", func() {
+			got := invoke(args("show", "S1", "--output", "text")...)
+			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
+			Expect(got.stdout).To(ContainSubstring("  tags      unit=\"S\"\n"))
+			Expect(got.stdout).NotTo(ContainSubstring("\n  unit "),
+				"a tag must not read as a field of its own")
+		})
+
 		It("finds a task under either case of its id, and echoes the defined spelling", func() {
 			// A board holds one task under one spelling, and a rendering that
 			// echoed the query back is how a reader comes to believe there are

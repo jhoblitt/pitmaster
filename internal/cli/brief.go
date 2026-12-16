@@ -43,8 +43,8 @@ func writeBrief(w io.Writer, b task.Board, id string) {
 	if def.Title != "" {
 		fmt.Fprintf(w, "  title     %s\n", task.Shown(def.Title))
 	}
-	for _, key := range slices.Sorted(maps.Keys(def.Tags)) {
-		fmt.Fprintf(w, "  %-9s %s\n", task.Safe(key), task.Shown(def.Tags[key]))
+	if labels := tagline(def.Tags); labels != "" {
+		fmt.Fprintf(w, "  tags      %s\n", labels)
 	}
 	if st.Claimant != "" {
 		fmt.Fprintf(w, "  claimant  %s\n", task.Shown(st.Claimant))
@@ -53,6 +53,26 @@ func writeBrief(w io.Writer, b task.Board, id string) {
 	writeCriteria(w, b, named, def, declared)
 	writeDependencies(w, b, named, def)
 	writeExceptions(w, b, named)
+}
+
+// tagline is a task's tags as one value of the brief's label column: every
+// pair in key order, as the tag verb itself reports a set it wrote.
+//
+// One line, under the label `tags`, because a line per tag put `unit` and
+// `area` in the very column `title` and `claimant` occupy, and a reader of
+// `  area      "core"` had nothing to tell a label somebody invented from one
+// the tool defines. The YAML says it correctly -- the pairs are under `tags:`
+// -- and this is the same statement laid out for a person.
+//
+// The key is Safe and the value is Shown, as they were a line each: a tag's
+// value is free text out of the log, and the quotes are also what keeps a value
+// holding a comma from reading as two pairs.
+func tagline(tags map[string]string) string {
+	pairs := make([]string, 0, len(tags))
+	for _, key := range slices.Sorted(maps.Keys(tags)) {
+		pairs = append(pairs, task.Safe(key)+"="+task.Shown(tags[key]))
+	}
+	return strings.Join(pairs, ", ")
 }
 
 // writeCriteria writes the obligations an acceptance has to answer, each under
