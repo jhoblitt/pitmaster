@@ -43,10 +43,13 @@ arm64 are on the
 
 Every block below runs, in order, starting in an empty directory, and nothing
 else is assumed: the blocks make the repository, the tasks and the remote they
-need. Object ids are from one run and yours will differ, and `...` marks output
-cut for length. A harness in pitmaster's own repository runs every command
-printed here, in this order, from an empty directory, and diffs every transcript
-against what that run produced: what you see below is what it said.
+need. Every object id below is from one run and they agree with each other: the
+commit ids will differ in yours, and the tree ids, which are content rather than
+history, will not. `...` marks output cut for length. A harness in pitmaster's
+own repository runs every command printed here, in this order, from an empty
+directory, diffs the output of every `pitmaster` command against what that run
+printed, and checks the exit code of every other command it states: what you see
+below is what it said.
 
 Each block is a step of one walkthrough rather than an example on its own, so
 the board grows as you go and the last `status` in each section is the board at
@@ -79,7 +82,7 @@ Create the branch the log lives on — the only command that creates it:
 
 ```console
 $ pitmaster init
-created the log on pitmaster-state, at 3552dca56e00c61093933fd80e25152d3e8d0681
+created the log on pitmaster-state, at c0ce7400f96d70af602d650df21d8f719ece45dd
 ```
 
 Two tasks, the second waiting on the first:
@@ -226,7 +229,7 @@ criteria:
     text: the migration adds the column and the store reads it
     command: go test ./internal/store -run TestMigrate
     answered: true
-    tree: 853694aae8816094a0d875fee7ea26278dbf5d0f
+    tree: 9072be7e64cfc31a215fc61a21d0cb42715bc54c
   - name: rollback
     text: the migration is reversible
     answered: false
@@ -322,8 +325,8 @@ $ git remote add origin ../board-remote.git
 
 $ pitmaster push
 refs/heads/pitmaster-state
-  local   74fbaef35746eead77e48c9246b194171b59e968
-  remote  74fbaef35746eead77e48c9246b194171b59e968
+  local   b5faeec866fa995077a79f954fd803508e2af952
+  remote  b5faeec866fa995077a79f954fd803508e2af952
 ```
 
 ### Reading the board from a clone
@@ -333,8 +336,16 @@ the log branch as a remote ref, so a clone has no board and `status` says so —
 and its advice to `init` is wrong here: that starts a second log, and `push`
 then refuses to fast-forward the remote over it. Fetch the branch instead.
 
+`git clone` warns here, and leaves a working tree with no files in it. That is
+this walkthrough's remote and not a failure: the block above made it empty and
+`pitmaster push` published the log branch alone, so its `HEAD` still names a
+default branch nothing ever pushed and there is nothing to check out. A real
+project's `origin` already carries its code and clones normally. Either way the
+board is not in the working tree, and every command below reads it the same.
+
 ```console
 $ git clone -q ../board-remote.git ../board-clone
+warning: remote HEAD refers to nonexistent ref, unable to checkout
 $ cd ../board-clone
 
 $ pitmaster status
@@ -343,7 +354,7 @@ $ echo $?
 3
 
 $ pitmaster pull
-took pitmaster-state from the remote, at e3ebc835b93e7f3a864c7c6eff618489c87d5047
+took pitmaster-state from the remote, at b5faeec866fa995077a79f954fd803508e2af952
 
 $ pitmaster status
 board  ████████████████████████████████████████  2 of 2 accepted (100%), 0 merged and unaccepted, 0 in progress
@@ -353,15 +364,21 @@ board  ████████████████████████�
 `pull` is `push` on the other side, and it takes the branch rather than merging
 it: a copy that has appended events of its own is not behind the remote but
 divergent, and taking either tip would drop the other's events, so it says so
-and moves nothing. Run again with nothing new to take, it writes nothing:
+and moves nothing. Nothing merges two logs and no verb does, so a divergence is
+put right by hand: read what the remote now holds, and make this copy's acts
+again against that. Run again with nothing new to take, `pull` writes nothing:
 
 ```console
 $ pitmaster pull
-pitmaster-state is already what the remote holds, at e3ebc835b93e7f3a864c7c6eff618489c87d5047
+pitmaster-state is already what the remote holds, at b5faeec866fa995077a79f954fd803508e2af952
 ```
 
-The rest of the walkthrough is back in the first repository: `cd` out of the
-clone before going on.
+The rest of the walkthrough is back in the first repository, so go back to it
+before running anything else — every block below is read as running there:
+
+```console
+$ cd ../board-demo
+```
 
 ### Forty tasks at once
 
@@ -706,7 +723,7 @@ what it holds:
 $ git worktree add ../log-branch pitmaster-state
 $ git -C ../log-branch commit -q --allow-empty -m "tidy the log"
 $ pitmaster status
-the log on refs/heads/pitmaster-state in . is not whole: the log holds a commit pitmaster did not write: commit b87ac4102c01973af181a637a235d8a774d23678 on refs/heads/pitmaster-state: it carries no Pitmaster-Event trailer, and every commit pitmaster writes carries one
+the log on refs/heads/pitmaster-state in . is not whole: the log holds a commit pitmaster did not write: commit 488d86e91d66c877400a262c5f5e2bc3ebc4fbd9 on refs/heads/pitmaster-state: it carries no Pitmaster-Event trailer, and every commit pitmaster writes carries one
 ...
 $ echo $?
 3

@@ -166,7 +166,6 @@ ok 0 status
 
 # "Publishing the board": push needs a remote, and the guide makes one here.
 # Both commands are the guide's own, run from the repository it runs in.
-A=$PWD
 rm -rf ../board-remote.git ../board-clone
 oksh 0 git init -q --bare ../board-remote.git
 oksh 0 git remote add origin ../board-remote.git
@@ -179,7 +178,10 @@ ok 3 status
 ok 0 pull
 ok 0 status
 ok 0 pull
-cd "$A" || exit 1
+# The path the guide prints, not an absolute one saved before the clone: a
+# reader who follows the guide verbatim has only this to get back with, and a
+# guide whose cd is wrong runs the rest of the walkthrough in the clone.
+cd ../board-demo || exit 1
 
 # "Forty tasks at once"
 cat > tasks.yaml <<'YAML'
