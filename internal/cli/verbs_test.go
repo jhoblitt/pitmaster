@@ -936,8 +936,12 @@ results:
 			Expect(got.code).To(Equal(3), "error: %v", got.err)
 			Expect(got.stdout).To(ContainSubstring("S1"),
 				"a board nobody can read is the worse answer for the one person who has to repair this")
-			Expect(got.stderr).To(ContainSubstring(hand), "the commit to undo is named")
-			Expect(got.stderr).To(ContainSubstring("force does not cover this"))
+			// Returned, not printed by the verb: main prints what Run returns,
+			// so a verb that printed it as well put the whole refusal on the
+			// screen twice.
+			Expect(got.stderr).To(BeEmpty())
+			Expect(got.err.Error()).To(ContainSubstring(hand), "the commit to undo is named")
+			Expect(got.err.Error()).To(ContainSubstring("force does not cover this"))
 		})
 
 		It("refuses a write, and the refusal is not a gate's", func() {

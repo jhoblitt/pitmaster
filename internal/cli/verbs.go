@@ -524,14 +524,17 @@ carries every task's tags and a caller groups them whichever way it needs.`,
 			if readErr != nil && len(events) == 0 {
 				return readErr
 			}
-			if readErr != nil {
-				// The log holds something this binary will not read, and the
-				// rest of it is whole. One hand-edited object must not cost the
-				// whole board, so the board is rendered -- and the call still
-				// fails, so that nothing automated takes a board read around a
-				// refusal for a board read whole.
-				fmt.Fprintln(cmd.ErrOrStderr(), readErr)
-			}
+			// A log holding something this binary will not read, whose rest is
+			// whole, is rendered anyway: one hand-edited object must not cost
+			// the whole board, and the person repairing a log by hand is the one
+			// who needs to see what it holds. The call still fails, so that
+			// nothing automated takes a board read around a refusal for a board
+			// read whole.
+			//
+			// readErr is returned and not printed here. main prints what Run
+			// returns, so printing it as well put the whole refusal on the
+			// screen twice; returning it alone also puts it AFTER the board,
+			// which is what the guide says this verb does.
 			if err := task.Render(cmd.OutOrStdout(), task.Fold(events), opts); err != nil {
 				return err
 			}
@@ -701,12 +704,10 @@ whole.`,
 			if readErr != nil && len(events) == 0 {
 				return readErr
 			}
-			if readErr != nil {
-				// As status does, and for its reason: one object this binary
-				// will not read must not cost the account of everything that
-				// is whole, and the call still fails.
-				fmt.Fprintln(cmd.ErrOrStderr(), readErr)
-			}
+			// As status does, and for its reasons: one object this binary will
+			// not read must not cost the account of everything that is whole,
+			// the call still fails, and readErr is returned rather than printed
+			// here so that main prints it once.
 			var id string
 			if len(args) == 1 {
 				id = args[0]
