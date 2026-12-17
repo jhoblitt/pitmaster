@@ -241,6 +241,10 @@ ok 0 criteria db-schema -f criteria.yaml
 ok 0 undepend db-backfill --on db-schema
 ok 0 depend db-backfill --on db-schema
 
+# "The graph"
+ok 0 graph
+ok 0 graph --language dot
+
 # "What a caller parses", in the Reference half, which the guide states before
 # "The log" and so runs here: the two documents a caller is told to read.
 ok 0 status --output yaml --tag unit=api
@@ -378,6 +382,10 @@ ok 0 status --output yaml
 ok 0 status --output yaml --tag unit=T
 ok 2 status --output yaml --group-by area
 ok 2 status --output yaml --group V
+ok 0 graph
+ok 0 graph --language dot
+ok 2 graph --language svg
+ok 2 graph --output yaml
 ok 0 push
 ok 0 push
 printf 'Adds the typed error body.\n\nTask: S1\n' > body.md

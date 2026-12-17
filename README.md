@@ -724,6 +724,55 @@ renames one, or takes one off the board: an id, once added, is an id this board
 holds for ever, and a task that is not going to be done is one somebody closes
 with an attestation saying so, or leaves where it is.
 
+### The graph
+
+`graph` writes what waits on what, in a language something else draws. The board
+reports what holds each task a row at a time and `show` goes one edge deep from
+one task; a chain is what neither of them shows.
+
+```console
+$ pitmaster graph
+flowchart TD
+  %% pitmaster: 6 tasks, 2 dependencies
+  %% an arrow points from a task to what it waits on
+  n0["api-docs: blocked"]
+  n1["api-errors: ready"]
+  n2["db-backfill: done"]
+  n3["db-schema: in_progress"]
+  n4["rotate-key: in_progress"]
+  n5["typo: in_progress"]
+  n0 --> n1
+  n2 --> n3
+```
+
+Paste it into any Markdown viewer that draws Mermaid — a pull request, an issue,
+a plan file — and it is a picture. Each node is a task's id and the state the
+board reports for it, so an edge can be read: an edge out of a task that is
+`done` is holding nothing, which is why `db-backfill` is startable and
+`api-docs` is not. The nodes are numbered rather than named because a task id
+may hold a character either language reserves, and the comment about the arrows
+is in the document because both conventions are in use and the wrong one reads
+the whole picture backwards.
+
+`--language dot` writes the same graph as Graphviz DOT, for a board big enough
+to want Graphviz's layout:
+
+```console
+$ pitmaster graph --language dot
+digraph pitmaster {
+  // pitmaster: 6 tasks, 2 dependencies
+...
+```
+
+Like every other reading, it comes from the log: nothing parses anything, and
+nothing in the repository's files is consulted. Unlike `status`, it refuses a
+log it cannot read whole rather than drawing what it could — a graph's whole
+content is its edges, and an event that would not decode can leave a node drawn
+and false, waiting on nothing, with nothing in the picture to say so. A
+dependency cycle is drawn as it stands and named in a comment; writing an edge
+that closes one is refused, so a cycle on a board came from a log something
+other than pitmaster wrote.
+
 ## Reference
 
 `pitmaster --help` lists every verb, grouped by whether it is about one task or
@@ -1059,7 +1108,10 @@ means it: the trailer is one line anybody can copy.
   assembling them at close time against trees that have since moved.
 - Parse `status --output yaml`, `show <id>` and `history <id> --output yaml`,
   not the text renderings. The first two say where a task stands; the third says
-  what happened to it, with every result's `data`.
+  what happened to it, with every result's `data`. Their shapes are under
+  "What a caller parses". Do not set `PITMASTER_OUTPUT` and expect `graph` to
+  follow it: a graph language is `--language`, which is the whole reason it is
+  not `--output`.
 - `pitmaster <verb> --help` states what that verb refuses and why. Read it
   before deciding a refusal is a bug.
 - A result is recorded against work somebody is doing: `record` and `close` both

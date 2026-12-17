@@ -12,10 +12,6 @@
 // the forge in reconcile.go, and what every one of them loads first in
 // session.go; exit.go owns the exit-code contract, which is the part of this
 // layer a script depends on.
-//
-// One verb the plan names is not here: graph, whose exporter is the deferred
-// DAG task (plan, round 8). It is a command constructor and one line in
-// newRootCmd when that lands.
 package cli
 
 import (
@@ -134,6 +130,7 @@ request -- 2 the call was malformed, 3 pitmaster could not carry it out.`,
 	addGrouped(cmd, groupBoard,
 		newInitCmd(v),
 		newStatusCmd(v),
+		newGraphCmd(v),
 		newPushCmd(v),
 		newPullCmd(v),
 		newSyncCmd(v),
