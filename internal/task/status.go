@@ -323,8 +323,8 @@ func (c *Counts) merge(o Counts) {
 // rendering replaces so that the owner's familiar output survives the move.
 const (
 	glyphDone    = "█" // a full block: accepted
-	glyphShipped = "▒" // a medium shade: merged and unaccepted
-	glyphOpen    = "░" // a light shade: not merged
+	glyphShipped = "▒" // a medium shade: shipped, not accepted
+	glyphOpen    = "░" // a light shade: not accepted
 	totalWidth   = 40
 	groupWidth   = 30
 )
@@ -367,7 +367,12 @@ func writeView(w io.Writer, v View) error {
 	out := bufio.NewWriter(w)
 	fmt.Fprintf(out, "board  %s  %s\n\n", bar(v.Totals, totalWidth), summary(v.Totals))
 	writeGroupRows(out, v)
-	fmt.Fprintf(out, "\n  %s accepted   %s merged and unaccepted   %s not merged\n\n",
+	// The legend names the bands on the axis the bar measures, which is
+	// acceptance and never merging. `not merged` was the hand-kept board's
+	// vocabulary, and it read as a claim about a merge on every `draft`,
+	// `blocked`, `ready` and `in_progress` row, in a tool where a task may be
+	// accepted with no pull request at all.
+	fmt.Fprintf(out, "\n  %s accepted   %s shipped, not accepted   %s not accepted\n\n",
 		glyphDone, glyphShipped, glyphOpen)
 	writeUnaccepted(out, v)
 	writeRows(out, v)

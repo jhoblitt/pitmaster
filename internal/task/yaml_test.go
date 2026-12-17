@@ -272,7 +272,10 @@ defined: true
 
 		It("carries no bar, no legend and no picture", func() {
 			out := listed(board)
-			for _, glyph := range []string{"█", "▒", "░", "accepted", "merged and unaccepted"} {
+			for _, glyph := range []string{
+				"█", "▒", "░", "accepted",
+				"merged and unaccepted", "shipped, not accepted",
+			} {
 				Expect(out).NotTo(ContainSubstring(glyph))
 			}
 		})

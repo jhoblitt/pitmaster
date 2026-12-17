@@ -43,10 +43,13 @@ arm64 are on the
 
 Every block below runs, in order, starting in an empty directory, and nothing
 else is assumed: the blocks make the repository, the tasks and the remote they
-need. Object ids are from one run and yours will differ, and `...` marks output
-cut for length. A harness in pitmaster's own repository runs every command
-printed here, in this order, from an empty directory, and diffs every transcript
-against what that run produced: what you see below is what it said.
+need. Every object id below is from one run and they agree with each other: the
+commit ids will differ in yours, and the tree ids, which are content rather than
+history, will not. `...` marks output cut for length. A harness in pitmaster's
+own repository runs every command printed here, in this order, from an empty
+directory, diffs the output of every `pitmaster` command against what that run
+printed, and checks the exit code of every other command it states: what you see
+below is what it said.
 
 Each block is a step of one walkthrough rather than an example on its own, so
 the board grows as you go and the last `status` in each section is the board at
@@ -79,7 +82,7 @@ Create the branch the log lives on — the only command that creates it:
 
 ```console
 $ pitmaster init
-created the log on pitmaster-state, at 3552dca56e00c61093933fd80e25152d3e8d0681
+created the log on pitmaster-state, at c0ce7400f96d70af602d650df21d8f719ece45dd
 ```
 
 Two tasks, the second waiting on the first:
@@ -119,7 +122,7 @@ board  ░░░░░░░░░░░░░░░░░░░░░░░░�
 
   store  ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  0/2
 
-  █ accepted   ▒ merged and unaccepted   ░ not merged
+  █ accepted   ▒ shipped, not accepted   ░ not accepted
 
 store
   ░ db-backfill  blocked      existing rows get a version             waits on db-schema
@@ -129,9 +132,18 @@ store
 
 `store` is the heading because the rows are grouped by the `unit` tag, which is
 `--group-by`'s default; any tag key will do, and a task carrying none lands under
-`(untagged)`. "Merged and unaccepted" is the `shipped` state: work whose pull
-request merged with nobody having accepted it, which only `sync` records, from
-the forge. Nothing in this walkthrough reaches it.
+`(untagged)`. `--tag unit=store` narrows the board to the tasks carrying that
+tag, counts and all, and `--group` names which groups are rendered and in what
+order, so a group nothing carries the tag for yet still gets a row.
+
+Every bar measures one thing, acceptance, which is why a task nobody has
+accepted leaves it empty whatever else is true of that task. The counts beside a
+group's bar are what its unaccepted band does not distinguish: `+2 in progress`
+is two of that group's tasks claimed and not yet accepted, and `+2 unaccepted`
+would be two that merged. "Merged and unaccepted" in the headline and `shipped`
+in the legend are one state: work whose pull request merged with nobody having
+accepted it, which only `sync` records, from the forge. Nothing in this
+walkthrough reaches it.
 
 Starting the blocked one is refused, by name:
 
@@ -178,7 +190,8 @@ everything else is optional, and pitmaster reads nothing inside `data`. `tree`
 names the tree the run happened against: spelled in full, and checked to resolve
 in this repository, which is what makes the answer checkable later. A result is
 recorded against work somebody is doing, so `record` refuses a task nobody has
-started.
+started. A criterion that already has an answer may be answered again, and the
+new result supersedes the old: nothing is overwritten, and both stay in the log.
 
 The file is written by hand or by whatever ran the command. pitmaster does not
 run it, and has no helper that does.
@@ -217,7 +230,7 @@ criteria:
     text: the migration adds the column and the store reads it
     command: go test ./internal/store -run TestMigrate
     answered: true
-    tree: 853694aae8816094a0d875fee7ea26278dbf5d0f
+    tree: 9072be7e64cfc31a215fc61a21d0cb42715bc54c
   - name: rollback
     text: the migration is reversible
     answered: false
@@ -238,7 +251,10 @@ $ echo $?
 1
 ```
 
-`--attest` answers a criterion no command settles, and `close` accepts:
+`--attest` answers a criterion no command settles: it records a result whose
+`data` is the sentence itself, under the key `attest`, which is what `history`
+prints below. It is repeatable, one `<criterion>=<text>` per criterion, and
+`record` takes it too. Here it covers the last one, and `close` accepts:
 
 ```console
 $ pitmaster close db-schema --attest "rollback=reverted on a copy of staging, the column came back"
@@ -291,7 +307,7 @@ board  ████████████████████████�
 
   store  ██████████████████████████████  2/2
 
-  █ accepted   ▒ merged and unaccepted   ░ not merged
+  █ accepted   ▒ shipped, not accepted   ░ not accepted
 
 store
   █ db-backfill  done         existing rows get a version
@@ -313,8 +329,8 @@ $ git remote add origin ../board-remote.git
 
 $ pitmaster push
 refs/heads/pitmaster-state
-  local   74fbaef35746eead77e48c9246b194171b59e968
-  remote  74fbaef35746eead77e48c9246b194171b59e968
+  local   b5faeec866fa995077a79f954fd803508e2af952
+  remote  b5faeec866fa995077a79f954fd803508e2af952
 ```
 
 ### Reading the board from a clone
@@ -324,8 +340,16 @@ the log branch as a remote ref, so a clone has no board and `status` says so —
 and its advice to `init` is wrong here: that starts a second log, and `push`
 then refuses to fast-forward the remote over it. Fetch the branch instead.
 
+`git clone` warns here, and leaves a working tree with no files in it. That is
+this walkthrough's remote and not a failure: the block above made it empty and
+`pitmaster push` published the log branch alone, so its `HEAD` still names a
+default branch nothing ever pushed and there is nothing to check out. A real
+project's `origin` already carries its code and clones normally. Either way the
+board is not in the working tree, and every command below reads it the same.
+
 ```console
 $ git clone -q ../board-remote.git ../board-clone
+warning: remote HEAD refers to nonexistent ref, unable to checkout
 $ cd ../board-clone
 
 $ pitmaster status
@@ -334,7 +358,7 @@ $ echo $?
 3
 
 $ pitmaster pull
-took pitmaster-state from the remote, at e3ebc835b93e7f3a864c7c6eff618489c87d5047
+took pitmaster-state from the remote, at b5faeec866fa995077a79f954fd803508e2af952
 
 $ pitmaster status
 board  ████████████████████████████████████████  2 of 2 accepted (100%), 0 merged and unaccepted, 0 in progress
@@ -344,15 +368,21 @@ board  ████████████████████████�
 `pull` is `push` on the other side, and it takes the branch rather than merging
 it: a copy that has appended events of its own is not behind the remote but
 divergent, and taking either tip would drop the other's events, so it says so
-and moves nothing. Run again with nothing new to take, it writes nothing:
+and moves nothing. Nothing merges two logs and no verb does, so a divergence is
+put right by hand: read what the remote now holds, and make this copy's acts
+again against that. Run again with nothing new to take, `pull` writes nothing:
 
 ```console
 $ pitmaster pull
-pitmaster-state is already what the remote holds, at e3ebc835b93e7f3a864c7c6eff618489c87d5047
+pitmaster-state is already what the remote holds, at b5faeec866fa995077a79f954fd803508e2af952
 ```
 
-The rest of the walkthrough is back in the first repository: `cd` out of the
-clone before going on.
+The rest of the walkthrough is back in the first repository, so go back to it
+before running anything else — every block below is read as running there:
+
+```console
+$ cd ../board-demo
+```
 
 ### Forty tasks at once
 
@@ -501,10 +531,20 @@ the acceptance gate refuses
 Read it as the answer to four questions. What finishing it means is under
 `criteria`, with `[unanswered]` on each one nothing has answered. What it waits
 for is under `dependencies`. Who holds it is `claimant`. And each gate's answer
-*right now* is at the bottom, every refusal with the name in brackets that a
+*right now* is at the bottom, every refusal with the name in parentheses that a
 `force` quotes — `pitmaster force typo --overrides close:uncovered:fixed
 --reason <why>`. A task you just started always refuses a second start, so a
 gate line is not a fault to fix.
+
+A refusal's name is `<verb>:<kind>`, and `<verb>:<kind>:<subject>` where the
+kind alone would not say which one it is about. The verb is `start`, `record` or
+`close` — the act that was refused, so one gate's names can never be mistaken
+for another's in an override. The kind is what it refused on: `incomplete`,
+`blocked`, `claimed`, `unclaimed`, `uncovered`, `undeclared` or `unadded`. The
+subject, where there is one, is the dependency, the claimant or the criterion.
+So `start:incomplete` is about the whole task and `close:uncovered:fixed` is
+about one criterion of it, and an override of the second says nothing about any
+other criterion.
 
 **Handing a task over** is two acts and no override. `stop` gives the claim up —
 a dead agent is not a reason to force — and anybody can start it after that:
@@ -556,6 +596,10 @@ db-schema  7 events
       attest: reverted on a copy of staging, the column came back
   retracted     dana  "the migration was reversible only on an empty table"
 ```
+
+`criteria_set` is the whole list as it stood after the act, never the one
+criterion that act named, which is why two `criteria --name` calls read
+cumulatively above: a criteria event states the list and not a change to it.
 
 With no id it reports every task's events in one list, each line naming the
 task. There are no times in it: the log is ordered by position and carries no
@@ -610,7 +654,7 @@ added 1 dependency to db-backfill: db-schema
 
 Nothing is erased by any of this. The event that set the tag, and the criteria
 that were replaced, stay in the log and stay readable with `history`: what
-changed is what the fold accumulates.
+changed is what folding them now yields.
 
 ## Reference
 
@@ -628,6 +672,13 @@ merge of one into a shipment, which is the only way a task becomes `shipped`;
 `check` judges one pull request. The trailer is an enrichment and never an
 obligation — a body naming no task passes with nothing reported, and a task may
 be completed with no pull request at all.
+
+There is nothing to configure. `sync` and `reconcile` are told what to ask about
+each time: `--forge owner/repo`, repeatable because work lands in more than one
+repository and numbers collide across them, and `--since` an RFC 3339 time
+bounding the window of merges to read. `check` is given one body instead, with
+`--body <file>` or `--body -`, and `--pr owner/repo#number` so every finding can
+name it. Authentication is `gh`'s, not pitmaster's.
 
 ### States
 
@@ -666,12 +717,13 @@ on an outage.
 
 ### Flags
 
-`--repo` is the repository (default `.`), `--branch` the branch the log lives on
-(default `pitmaster-state`), and `--actor` who the events record — required by
-every verb that writes, usually as `PITMASTER_ACTOR` in the environment. There
-is no fallback to git's `user.name`: an actor is the provenance of a judgment,
-and inferring it from a git identity would record a judgment as somebody who
-typed nothing.
+`--repo` is the repository (default `.`, which git resolves to the enclosing
+one, so a verb runs from a subdirectory as well as from the root), `--branch`
+the branch the log lives on (default `pitmaster-state`, and `pull` follows it
+too), and `--actor` who the events record — required by every verb that writes,
+usually as `PITMASTER_ACTOR` in the environment. There is no fallback to git's
+`user.name`: an actor is the provenance of a judgment, and inferring it from a
+git identity would record a judgment as somebody who typed nothing.
 
 A flag is read from the command line, then from `PITMASTER_<FLAG>`, then from a
 `--config` file holding flag values. `--on`, `--tag` and `--attest` are command
@@ -697,7 +749,7 @@ what it holds:
 $ git worktree add ../log-branch pitmaster-state
 $ git -C ../log-branch commit -q --allow-empty -m "tidy the log"
 $ pitmaster status
-the log on refs/heads/pitmaster-state in . is not whole: the log holds a commit pitmaster did not write: commit b87ac4102c01973af181a637a235d8a774d23678 on refs/heads/pitmaster-state: it carries no Pitmaster-Event trailer, and every commit pitmaster writes carries one
+the log on refs/heads/pitmaster-state in . is not whole: the log holds a commit pitmaster did not write: commit 488d86e91d66c877400a262c5f5e2bc3ebc4fbd9 on refs/heads/pitmaster-state: it carries no Pitmaster-Event trailer, and every commit pitmaster writes carries one
 ...
 $ echo $?
 3
@@ -721,7 +773,7 @@ board  ███████░░░░░░░░░░░░░░░░░�
   api         ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  0/2
   store       ███████████████░░░░░░░░░░░░░░░  1/2  +1 in progress
 
-  █ accepted   ▒ merged and unaccepted   ░ not merged
+  █ accepted   ▒ shipped, not accepted   ░ not accepted
 
 (untagged)
   ░ rotate-key   in_progress  rotate the signing key                  dana  !forced
