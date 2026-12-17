@@ -190,7 +190,8 @@ everything else is optional, and pitmaster reads nothing inside `data`. `tree`
 names the tree the run happened against: spelled in full, and checked to resolve
 in this repository, which is what makes the answer checkable later. A result is
 recorded against work somebody is doing, so `record` refuses a task nobody has
-started.
+started. A criterion that already has an answer may be answered again, and the
+new result supersedes the old: nothing is overwritten, and both stay in the log.
 
 The file is written by hand or by whatever ran the command. pitmaster does not
 run it, and has no helper that does.
@@ -250,7 +251,10 @@ $ echo $?
 1
 ```
 
-`--attest` answers a criterion no command settles, and `close` accepts:
+`--attest` answers a criterion no command settles: it records a result whose
+`data` is the sentence itself, under the key `attest`, which is what `history`
+prints below. It is repeatable, one `<criterion>=<text>` per criterion, and
+`record` takes it too. Here it covers the last one, and `close` accepts:
 
 ```console
 $ pitmaster close db-schema --attest "rollback=reverted on a copy of staging, the column came back"
@@ -527,10 +531,20 @@ the acceptance gate refuses
 Read it as the answer to four questions. What finishing it means is under
 `criteria`, with `[unanswered]` on each one nothing has answered. What it waits
 for is under `dependencies`. Who holds it is `claimant`. And each gate's answer
-*right now* is at the bottom, every refusal with the name in brackets that a
+*right now* is at the bottom, every refusal with the name in parentheses that a
 `force` quotes — `pitmaster force typo --overrides close:uncovered:fixed
 --reason <why>`. A task you just started always refuses a second start, so a
 gate line is not a fault to fix.
+
+A refusal's name is `<verb>:<kind>`, and `<verb>:<kind>:<subject>` where the
+kind alone would not say which one it is about. The verb is `start`, `record` or
+`close` — the act that was refused, so one gate's names can never be mistaken
+for another's in an override. The kind is what it refused on: `incomplete`,
+`blocked`, `claimed`, `unclaimed`, `uncovered`, `undeclared` or `unadded`. The
+subject, where there is one, is the dependency, the claimant or the criterion.
+So `start:incomplete` is about the whole task and `close:uncovered:fixed` is
+about one criterion of it, and an override of the second says nothing about any
+other criterion.
 
 **Handing a task over** is two acts and no override. `stop` gives the claim up —
 a dead agent is not a reason to force — and anybody can start it after that:
@@ -582,6 +596,10 @@ db-schema  7 events
       attest: reverted on a copy of staging, the column came back
   retracted     dana  "the migration was reversible only on an empty table"
 ```
+
+`criteria_set` is the whole list as it stood after the act, never the one
+criterion that act named, which is why two `criteria --name` calls read
+cumulatively above: a criteria event states the list and not a change to it.
 
 With no id it reports every task's events in one list, each line naming the
 task. There are no times in it: the log is ordered by position and carries no
@@ -636,7 +654,7 @@ added 1 dependency to db-backfill: db-schema
 
 Nothing is erased by any of this. The event that set the tag, and the criteria
 that were replaced, stay in the log and stay readable with `history`: what
-changed is what the fold accumulates.
+changed is what folding them now yields.
 
 ## Reference
 
@@ -654,6 +672,13 @@ merge of one into a shipment, which is the only way a task becomes `shipped`;
 `check` judges one pull request. The trailer is an enrichment and never an
 obligation — a body naming no task passes with nothing reported, and a task may
 be completed with no pull request at all.
+
+There is nothing to configure. `sync` and `reconcile` are told what to ask about
+each time: `--forge owner/repo`, repeatable because work lands in more than one
+repository and numbers collide across them, and `--since` an RFC 3339 time
+bounding the window of merges to read. `check` is given one body instead, with
+`--body <file>` or `--body -`, and `--pr owner/repo#number` so every finding can
+name it. Authentication is `gh`'s, not pitmaster's.
 
 ### States
 
@@ -692,12 +717,13 @@ on an outage.
 
 ### Flags
 
-`--repo` is the repository (default `.`), `--branch` the branch the log lives on
-(default `pitmaster-state`), and `--actor` who the events record — required by
-every verb that writes, usually as `PITMASTER_ACTOR` in the environment. There
-is no fallback to git's `user.name`: an actor is the provenance of a judgment,
-and inferring it from a git identity would record a judgment as somebody who
-typed nothing.
+`--repo` is the repository (default `.`, which git resolves to the enclosing
+one, so a verb runs from a subdirectory as well as from the root), `--branch`
+the branch the log lives on (default `pitmaster-state`, and `pull` follows it
+too), and `--actor` who the events record — required by every verb that writes,
+usually as `PITMASTER_ACTOR` in the environment. There is no fallback to git's
+`user.name`: an actor is the provenance of a judgment, and inferring it from a
+git identity would record a judgment as somebody who typed nothing.
 
 A flag is read from the command line, then from `PITMASTER_<FLAG>`, then from a
 `--config` file holding flag values. `--on`, `--tag` and `--attest` are command
