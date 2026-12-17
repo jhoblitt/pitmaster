@@ -119,7 +119,7 @@ board  ░░░░░░░░░░░░░░░░░░░░░░░░�
 
   store  ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  0/2
 
-  █ accepted   ▒ merged and unaccepted   ░ not merged
+  █ accepted   ▒ shipped, not accepted   ░ not accepted
 
 store
   ░ db-backfill  blocked      existing rows get a version             waits on db-schema
@@ -129,9 +129,18 @@ store
 
 `store` is the heading because the rows are grouped by the `unit` tag, which is
 `--group-by`'s default; any tag key will do, and a task carrying none lands under
-`(untagged)`. "Merged and unaccepted" is the `shipped` state: work whose pull
-request merged with nobody having accepted it, which only `sync` records, from
-the forge. Nothing in this walkthrough reaches it.
+`(untagged)`. `--tag unit=store` narrows the board to the tasks carrying that
+tag, counts and all, and `--group` names which groups are rendered and in what
+order, so a group nothing carries the tag for yet still gets a row.
+
+Every bar measures one thing, acceptance, which is why a task nobody has
+accepted leaves it empty whatever else is true of that task. The counts beside a
+group's bar are what its unaccepted band does not distinguish: `+2 in progress`
+is two of that group's tasks claimed and not yet accepted, and `+2 unaccepted`
+would be two that merged. "Merged and unaccepted" in the headline and `shipped`
+in the legend are one state: work whose pull request merged with nobody having
+accepted it, which only `sync` records, from the forge. Nothing in this
+walkthrough reaches it.
 
 Starting the blocked one is refused, by name:
 
@@ -291,7 +300,7 @@ board  ████████████████████████�
 
   store  ██████████████████████████████  2/2
 
-  █ accepted   ▒ merged and unaccepted   ░ not merged
+  █ accepted   ▒ shipped, not accepted   ░ not accepted
 
 store
   █ db-backfill  done         existing rows get a version
@@ -721,7 +730,7 @@ board  ███████░░░░░░░░░░░░░░░░░�
   api         ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  0/2
   store       ███████████████░░░░░░░░░░░░░░░  1/2  +1 in progress
 
-  █ accepted   ▒ merged and unaccepted   ░ not merged
+  █ accepted   ▒ shipped, not accepted   ░ not accepted
 
 (untagged)
   ░ rotate-key   in_progress  rotate the signing key                  dana  !forced
