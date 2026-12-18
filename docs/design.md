@@ -274,8 +274,9 @@ duplicate-id error rather than an update; an update is `depend`, `criteria` or
 one: a misspelled key that is silently ignored leaves a field empty and nobody
 notices.
 
-`show` emits YAML, including derived fields — `state`, and each dependency's
-state — which `add` will not accept, so the output does not round-trip.
+`show` emits YAML, including derived fields — `state`, each dependency's state,
+and each criterion's `obligation` — which `add` will not accept, so the output
+does not round-trip.
 `show --spec` emits the settable subset. `status` renders the board for a
 person, with `--output yaml` for a caller.
 
@@ -287,12 +288,13 @@ the whole reason state lives in an append-only log rather than in a file, since
 an event carries an actor and a reason per change and a file's diff carries
 neither. It takes a task id or none, which is every task's events in one list.
 
-It is also where a result's `data` is read. `show` carries whether a criterion
-is answered and the tree the answer named, not the answer itself: `data` is
-unbounded and never interpreted, so the verb a person reads constantly does not
-print it, and the verb asked for it does. There are no times in it — the log is
-ordered by position and carries no clock — and each entry names the event whose
-id the commit that appended it carries, which is what dates one.
+It is also where a result's `data` is read. `show` carries what kind of
+obligation a criterion is, whether it is answered and the tree the answer named,
+not the answer itself: `data` is unbounded and never interpreted, so the verb a
+person reads constantly does not print it, and the verb asked for it does. There
+are no times in it — the log is ordered by position and carries no clock — and
+each entry names the event whose id the commit that appended it carries, which
+is what dates one.
 
 `--output` is the one flag that chooses a rendering, with `yaml` and `text` as
 its values. There is no JSON form: YAML is what a caller gets, and a consumer
@@ -534,14 +536,17 @@ criteria:
   - name: gc-column
     text: the GC column sums the 32 shards and the verdict function reads it
     command: go test ./hack/olhsched/testdata -run TestV33Adv
+    obligation: command
     answered: true
     tree: 9a1f7b546f80fb79e59b7e1f5cbba1bc11bb36dc
   - name: scripts
     text: verdicts.sh, summ.sh and verdict-diff.py read the new line format
     command: bash hack/olhsched/verdicts.sh --check
+    obligation: command
     answered: false
   - name: withdrawn
     text: if the check is withdrawn instead, README.md says so
+    obligation: judgment
     answered: false
 claimant: the implementer
 defined: true
@@ -569,6 +574,45 @@ branch exists to prevent.
 Why record at all rather than wait: a result assembled at close time is a
 claim about runs whose output nobody still has, against trees that have since
 moved. Recorded when it happens, it names the tree it actually ran against.
+
+### Demonstrated, or asserted
+
+Two answered criteria can be identical in every word a reading of them prints
+and still be two different things: one settled by a command somebody ran, one
+settled by somebody's own eye. The whole acceptance model rests on a person
+reading `show` before accepting, so a reader who cannot tell those apart is
+reading the one document the model depends on with the distinction already lost.
+
+**What the definition says is structural, and that is what `show` carries.** A
+criterion either names a command or does not, and one that names none can only
+ever be settled by somebody's judgment. So every criterion `show` emits carries
+`obligation`, a frozen word: `command` or `judgment`. It is derived from the
+definition and from nothing else, so an answer arriving does not move it, and it
+is written for every criterion — a reader left to work the kind out from a
+`command` key is reading an absence, which is the thing nobody notices.
+
+**Whether a command-settled criterion's answer carries that command's outcome is
+not knowable, and is not reported.** What a run would say sits in `data`, which
+is free-form by explicit decision and which `show` does not emit; `exit`, `tail`
+and `attest` are no more privileged than any other key, and reading one would
+invent a distinction the tool cannot make — a file written by hand carries
+`attest` as readily as a runner does, and a wrapper that ran nothing can write
+`exit: 0`. A tree does not separate them either: a hand check against code
+legitimately names one, which is the reason the file form exists at all.
+
+So the tool surfaces less, honestly. `show --output text` says outright that
+pitmaster ran no command, wherever the task declares one a command could settle,
+and names the verb that prints the evidence; `history` is where that evidence is
+read, as it is for everything else inside `data`. The YAML carries the word and
+no prose: a caller branches on a value and reads `history --output yaml` for the
+rest.
+
+**The board carries none of it.** A row is one line, and the only thing one
+could hold is an aggregate over a task's definitions — and the absence of such a
+mark would read as "every answer here was demonstrated", the one claim the tool
+cannot make, with a command-settled criterion answered by somebody's eye showing
+the cleanest row of all. What kind of obligation a criterion is, is a question
+about one task's obligations, and `show` is the reading of one task.
 
 ## What pitmaster does not do
 
@@ -633,6 +677,21 @@ log is deleted.
 **Keeping `exit` interpreted** — refusing a close whose `exit` is non-zero.
 It privileges one shape of evidence in a design that has stopped privileging
 any, and a command that exits zero having done nothing passes it anyway.
+
+**Reporting that a criterion's command ran.** Not knowable, for the same reason:
+what a run would say is inside `data`, so the report would have to key on
+`exit`, `tail` or `attest` — privileging the keys this design un-privileged on
+purpose — and would still answer wrongly, a file written by hand carrying
+`attest` as readily as a runner does and a wrapper that ran nothing writing
+`exit: 0`. What is reported instead is the obligation's own kind, which the
+definition settles and nothing else can move.
+
+**A mark on the board's rows saying how a task's criteria are settled.** A row
+is one line, which leaves room for an aggregate over the definitions and nothing
+else, and the absence of the mark would be read as a claim about the answers.
+That is the error the freshness report exists to prevent, in the direction that
+reads best exactly where it is worst: a command-settled criterion answered by
+somebody's eye would carry the cleanest row on the board.
 
 **A reviewed file of exceptions** for merges that are not task work. It was
 paperwork for a design error: the tool was demanding a trailer of every merge,
