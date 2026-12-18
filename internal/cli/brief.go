@@ -81,7 +81,16 @@ func tagline(tags map[string]string) string {
 }
 
 // writeCriteria writes the obligations an acceptance has to answer, each under
-// the name a result names it by, and whether anything has answered it.
+// the name a result names it by, what kind of obligation it is, and whether
+// anything has answered it.
+//
+// The kind is first in the bracket because it is what the criterion ASKS, where
+// the rest is what the log says it got: a `command` criterion names a check
+// somebody could run, and a `judgment` one can only ever be settled by
+// somebody's word (task/def.go, ObligationKind). Before this the two were
+// indistinguishable here -- both read `[answered against <tree>]` -- and the
+// only difference was the `$` line under one of them, which is an absence a
+// reader has to notice.
 func writeCriteria(w io.Writer, b task.Board, id string, def task.Def, declared bool) {
 	fmt.Fprintf(w, "\ncriteria\n")
 	if len(def.Criteria) == 0 {
@@ -94,7 +103,9 @@ func writeCriteria(w io.Writer, b task.Board, id string, def task.Def, declared 
 	for _, c := range def.Criteria {
 		width = max(width, len(task.Safe(c.Name)))
 	}
+	commanded := false
 	for _, c := range def.Criteria {
+		kind := c.Obligation()
 		answer, answered := b.Answer(id, c.Name)
 		mark := "unanswered"
 		if answered {
@@ -103,10 +114,27 @@ func writeCriteria(w io.Writer, b task.Board, id string, def task.Def, declared 
 				mark += " against " + task.Safe(answer.Tree)
 			}
 		}
-		fmt.Fprintf(w, "  %-*s  %s  [%s]\n", width, task.Safe(c.Name), task.Whole(c.Text), mark)
-		if c.Command != "" {
+		fmt.Fprintf(w, "  %-*s  %s  [%s, %s]\n", width, task.Safe(c.Name), task.Whole(c.Text), kind, mark)
+		if kind == task.CommandObligation {
+			commanded = true
 			fmt.Fprintf(w, "  %-*s  $ %s\n", width, "", task.Whole(c.Command))
 		}
+	}
+	if commanded {
+		// The one thing this rendering must not let a reader infer. A `command`
+		// criterion reading `answered` says that something was recorded against
+		// it, and NOT that anybody ran the command: pitmaster runs none, and what
+		// a result carries is data it never reads (design, "It does not run a
+		// criterion's command", "It does not verify a result"). So the line says
+		// so, and names the verb that prints the evidence.
+		//
+		// It prints only where the task declares a criterion a command could
+		// settle, which is where the inference is available to make. Its absence
+		// therefore restates the rows above it -- every criterion here is
+		// `judgment` -- and never makes a claim about an answer, which is the
+		// trap a marker on the board would have fallen into.
+		fmt.Fprintf(w, "  pitmaster ran no command: an answer is whatever was recorded, and history %s prints it\n",
+			task.Safe(id))
 	}
 }
 
