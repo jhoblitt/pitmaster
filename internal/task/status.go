@@ -544,10 +544,12 @@ func note(row *Row) string {
 // and an ANSI escape rewrites the lines above it -- and a board a reader
 // cannot trust the lines of is the hand-kept board this tool replaces.
 //
-// Two renderings, one rule. Shown quotes, for a value printed on its own,
+// Three renderings, one rule. Shown quotes, for a value printed on its own,
 // where quoting is what makes the end of it unambiguous. Safe does not, for a
 // value padded into a fixed-width column, where the column is what bounds it
-// and quotes would be noise on every row. Both neutralize and both bound.
+// and quotes would be noise on every row. Whole quotes and does not bound, for
+// the brief, where a value is the reader's next act rather than one line of a
+// list. All three neutralize.
 //
 // The YAML form needs neither, and must not be given them. Its encoder does the
 // whole job better: a value carrying a colon, a newline, a leading dash or a
@@ -590,6 +592,25 @@ func Shown(value string) string {
 // built from the log goes through, so that no caller has to remember the rule
 // per interpolation.
 func Safe(value string) string { return bounded(escaped(value)) }
+
+// Whole renders one value from outside this process that its reader has to
+// have in full: quoted and neutralized as Shown is, and not bounded.
+//
+// The bound reads a value as one line of a list, where a cut costs legibility
+// and nothing else, because what it elides is readable in a rendering that
+// states the thing itself. The brief is that rendering (cli/brief.go): the
+// command under a criterion is a line to copy and run, and no other rendering
+// for a person carries one at all, so a cut there leaves the reader with a
+// command that cannot be run and nowhere else to read it. A criterion's text
+// is what the gate lines below it elide, on the promise that the block above
+// carries it whole.
+//
+// Unbounded is not unneutralized: strconv.Quote renders an escape as `\x1b`
+// however long the value, so nothing here moves a cursor or rewrites a line
+// above. What it can cost is a long line, which is the trade writeYAML
+// (yaml.go) and a result's evidence (history.go, RenderHistory) already make:
+// the rendering that exists to state a thing does not cut it.
+func Whole(value string) string { return strconv.Quote(value) }
 
 // bounded cuts a rendering to shownMax, on a rune boundary, and marks the cut.
 // The value it is given is already neutralized, so the cut cannot leave half
