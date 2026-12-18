@@ -481,7 +481,7 @@ becoming the route.`,
 func newStatusCmd(v *viper.Viper) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "status",
-		Short: "render the board: the flood bar, every group, every task",
+		Short: "render the board: how fresh it is, the flood bar, every group, every task",
 		Long: `status renders what the log says, and exits non-zero where it cannot read it.
 
 A missing log is not an empty board. An absent log and an empty log are
@@ -509,7 +509,30 @@ task to derive it from, and deriving the list would quietly lose it. A group a
 task names and --group does not is rendered after the named ones.
 
 Both of those shape the picture, so neither goes with --output yaml: the YAML
-carries every task's tags and a caller groups them whichever way it needs.`,
+carries every task's tags and a caller groups them whichever way it needs.
+
+It says how fresh the board is, in two lines under the headline and in both
+renderings, because a board whose freshness is invisible is trusted exactly
+when it is wrong. The first is where this copy stands against origin and the
+second is where sync's last shipment sits in the log.
+
+Neither costs a network call, and the first says so: it is read from the
+remote-tracking ref, so it reports what this copy LAST HEARD origin held rather
+than what origin holds now, and every line of it that makes a claim about
+origin's content says "as this copy last heard". Reading the live tip would
+take a fetch, and no verb that reads state reaches the network: this one is run
+constantly, often with no remote in reach and no credentials to hand. pull is
+what makes the answer current; push is what makes this copy's events origin's.
+
+The second is a position and never an age. An event carries no clock, and a
+sync that found nothing new wrote nothing at all, so neither when sync last ran
+nor how long ago is anywhere in the log. What is in it is how many shipments
+the log holds and where the last of them sits, "3 shipments, the last at event
+19 of 23". To date one, read the commit that appended it: git log on the log
+branch.
+
+Narrowing the board with --tag does not narrow this. It is about the log and
+the branch rather than about any task on it.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			opts, err := boardOpts(cmd, v)
@@ -523,6 +546,18 @@ carries every task's tags and a caller groups them whichever way it needs.`,
 			events, readErr := l.Read()
 			if readErr != nil && len(events) == 0 {
 				return readErr
+			}
+			// Read for a log that is not whole as well, which is the board this
+			// line matters most on: a copy somebody is repairing by hand is the
+			// one most likely to be the copy nothing has published.
+			//
+			// A failure here is joined to readErr rather than returned over it.
+			// readErr is the message that names the commit to undo, and losing
+			// it would answer a hand-made commit with a git error about a ref --
+			// which is the shape the log layer joins for too (log.go, Push).
+			opts.Freshness, err = task.ReadFreshness(l, events)
+			if err != nil {
+				return errors.Join(readErr, err)
 			}
 			// A log holding something this binary will not read, whose rest is
 			// whole, is rendered anyway: one hand-edited object must not cost

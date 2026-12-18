@@ -397,17 +397,33 @@ type Listing struct {
 	// that reads them cannot miscount a status it has not heard of, and one that
 	// counted the rows by hand would.
 	Totals Counts `yaml:"totals"`
+
+	// Freshness is how current the board is, and a caller needs it more than a
+	// person does: a person who doubts a board runs `pull` and looks again,
+	// where a program deciding whether to act on one has only the document in
+	// front of it. Its `state` is a frozen word rather than the sentence the
+	// text rendering writes, so a caller branches on a value instead of matching
+	// prose, and `last_heard` is the commit this copy last heard origin was at,
+	// which is the one part of the caveat a caller can act on.
+	//
+	// It is the log's and not the selection's. `--tag` narrows which tasks this
+	// document reports; it does not change how fresh the log behind them is, so
+	// `freshness.events` counts the whole log where `totals.tasks` counts what
+	// was asked about (status.go, RenderOpts.Freshness).
+	Freshness Freshness `yaml:"freshness"`
 }
 
 // NewListing builds the board a caller parses.
 //
-// It takes the options for one of them: the tags the board was narrowed to. A
-// selection is which tasks are being asked about rather than how they are laid
-// out, so a caller reading this document is answered about the same tasks a
-// person reading the picture is (status.go, RenderOpts.Tags).
+// It takes the options for two of them: the tags the board was narrowed to, and
+// the freshness report. A selection is which tasks are being asked about rather
+// than how they are laid out, so a caller reading this document is answered
+// about the same tasks a person reading the picture is (status.go,
+// RenderOpts.Tags); the freshness is the same in both for the opposite reason,
+// being about the log rather than about any task in it.
 func NewListing(b Board, opts RenderOpts) Listing {
 	ids := Selected(b, opts.Tags)
-	out := Listing{Tasks: make([]Row, 0, len(ids))}
+	out := Listing{Tasks: make([]Row, 0, len(ids)), Freshness: opts.Freshness}
 	for _, id := range ids {
 		row := newRow(b, id)
 		out.Tasks = append(out.Tasks, row)

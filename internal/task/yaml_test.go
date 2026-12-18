@@ -30,10 +30,17 @@ func spec(b task.Board, id string) string {
 }
 
 // listed is the document `status --output yaml` writes.
+//
+// The freshness report is filled in, as the text rendering's helper fills one
+// in: Render refuses a board whose freshness nothing read (freshness.go), and
+// these specs are about the tasks and the counts.
 func listed(b task.Board) string {
 	GinkgoHelper()
 	var out bytes.Buffer
-	Expect(task.Render(&out, b, task.RenderOpts{Output: task.OutputYAML})).To(Succeed())
+	Expect(task.Render(&out, b, task.RenderOpts{
+		Output:    task.OutputYAML,
+		Freshness: task.Freshness{Origin: task.Origin{State: task.OriginInStep}},
+	})).To(Succeed())
 	return out.String()
 }
 
