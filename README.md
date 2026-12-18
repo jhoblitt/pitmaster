@@ -874,7 +874,8 @@ is what that output does not carry.
 
 `sync`, `reconcile` and `check` tie merges to tasks, and ask GitHub through
 `gh`. A pull request body may carry a `Task: <id>` trailer: `sync` turns the
-merge of one into a shipment, which is the only way a task becomes `shipped`;
+merge of one into a shipment, which is the only way a task becomes `shipped` --
+a state a task reaches only if its work merged, and skips entirely otherwise;
 `reconcile` reports where the board and the forge disagree about the same work;
 `check` judges one pull request. The trailer is an enrichment and never an
 obligation — a body naming no task passes with nothing reported, and a task may
@@ -927,7 +928,9 @@ pitmaster check     --body body.md --pr owner/repo#7 [--author <who>]
 
 ### States
 
-A task's state is folded from the log; nothing stores it.
+A task's state is folded from the log; nothing stores it. These are not a
+sequence a task walks: `shipped` is for work that arrived through a merge, and
+a task that merges nothing never enters it.
 
 | State | |
 |---|---|
@@ -935,7 +938,7 @@ A task's state is folded from the log; nothing stores it.
 | `blocked` | a dependency is not done |
 | `ready` | its dependencies are done and nobody has claimed it |
 | `in_progress` | somebody holds the claim |
-| `shipped` | the work merged and nobody has accepted it; `sync` alone records this |
+| `shipped` | the work merged and nobody has accepted it; `sync` alone records this, and only a task whose work merged is ever in it |
 | `done` | accepted against its criteria, until a `retract` takes it back out |
 | `unadded` | the board holds no such task |
 
