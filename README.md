@@ -145,6 +145,15 @@ in the legend are one state: work whose pull request merged with nobody having
 accepted it, which only `sync` records, from the forge. Nothing in this
 walkthrough reaches it.
 
+The last column of a row is what that row's state turns on, and it is there only
+where it explains something: the claimant of a task in progress, what a blocked
+task waits on, that a shipped one is merged and unaccepted, `!forced` where the
+state rests on an override. A `done` row carries none, and that is deliberate —
+the claim is no longer what holds the task, and who accepted it, with the
+evidence and the reason, is in `history`. There are no flags that filter the
+board by state or by claimant: `--output yaml` carries both fields on every
+task, and a caller selects on them.
+
 Starting the blocked one is refused, by name:
 
 ```console
@@ -182,13 +191,17 @@ the acceptance gate refuses
 ```
 
 The gate lines are each gate's answer *now*, not a failure: a task you just
-claimed is one the start gate would refuse a second claim on.
+claimed is one the start gate would refuse a second claim on. A `…` at the end
+of one is a criterion's text cut where a message stops being readable on a
+screen; the text whole is under `criteria` above it, and in `show`.
 
 You run the command; pitmaster records what it said. A result names a
 `criterion` the task declares and carries a `data` map that must say something;
 everything else is optional, and pitmaster reads nothing inside `data`. `tree`
-names the tree the run happened against: spelled in full, and checked to resolve
-in this repository, which is what makes the answer checkable later. A result is
+names the tree the run happened against: optional, because a task with no code
+has no tree and demanding one would mean an empty field or a lie, and where it
+is given, spelled in full and checked to resolve in this repository, which is
+what makes the answer checkable later. A result is
 recorded against work somebody is doing, so `record` refuses a task nobody has
 started. A criterion that already has an answer may be answered again, and the
 new result supersedes the old: nothing is overwritten, and both stay in the log.
@@ -369,8 +382,26 @@ board  ████████████████████████�
 it: a copy that has appended events of its own is not behind the remote but
 divergent, and taking either tip would drop the other's events, so it says so
 and moves nothing. Nothing merges two logs and no verb does, so a divergence is
-put right by hand: read what the remote now holds, and make this copy's acts
-again against that. Run again with nothing new to take, `pull` writes nothing:
+put right by hand. Read what the remote holds and what this copy holds that it
+does not:
+
+```
+git fetch origin pitmaster-state
+git log --oneline FETCH_HEAD..pitmaster-state   # the events only this copy holds
+git branch remote-board FETCH_HEAD              # a branch, because --branch takes one
+pitmaster history --branch remote-board         # the remote's board, read-only
+```
+
+Then take the remote's tip — `git update-ref refs/heads/pitmaster-state
+FETCH_HEAD`, or delete the branch and `pitmaster pull` — and run the verbs that
+record those acts again, against the board as it now reads. They are verbs and
+not commits for the reason everything here is: a start recorded a second time is
+a decision somebody is making again, and it may no longer be the right one.
+
+`push` and `pull` both speak to `origin`, and there is no flag that names
+another: a repository pitmaster tracks has one remote.
+
+Run again with nothing new to take, `pull` writes nothing:
 
 ```console
 $ pitmaster pull
@@ -392,7 +423,9 @@ dependencies and criteria. An entry needs an `id`; `title`, `tags`,
 `text` and may carry a `command`, and a key none of those names is refused
 rather than ignored. A list is validated whole and written whole: a defect on
 the three-hundredth entry leaves nothing written, and the refusal names the
-entry.
+entry. A single task is the same keys at the top of the file with no `tasks:`
+over them — `id: V33`, `title: the verdict function`, and so on — which is the
+shape `show --spec` writes.
 
 ```console
 $ cat > tasks.yaml <<'YAML'
@@ -539,12 +572,37 @@ gate line is not a fault to fix.
 A refusal's name is `<verb>:<kind>`, and `<verb>:<kind>:<subject>` where the
 kind alone would not say which one it is about. The verb is `start`, `record` or
 `close` — the act that was refused, so one gate's names can never be mistaken
-for another's in an override. The kind is what it refused on: `incomplete`,
-`blocked`, `claimed`, `unclaimed`, `uncovered`, `undeclared` or `unadded`. The
-subject, where there is one, is the dependency, the claimant or the criterion.
-So `start:incomplete` is about the whole task and `close:uncovered:fixed` is
-about one criterion of it, and an override of the second says nothing about any
-other criterion.
+for another's in an override. The subject, where there is one, is the
+dependency, the claimant or the criterion. So `start:incomplete` is about the
+whole task and `close:uncovered:fixed` is about one criterion of it, and an
+override of the second says nothing about any other criterion.
+
+The kind is what it refused on, and there are seven:
+
+| Kind | |
+|---|---|
+| `incomplete` | the task carries no acceptance criteria. Both gates raise it, and each takes its own `force`. |
+| `blocked` | one dependency is not done, named as the subject. One refusal per dependency, so a force past one does not cover the next. |
+| `undeclared` | one dependency names a task the board does not hold, named as the subject. It is a kind of its own because the two call for different work: a `blocked` edge is waited for, and this one is a line to correct — it can never open, so reporting it as `blocked:BC-99` sent its reader to look up a task that does not exist. |
+| `claimed` | somebody holds the claim, named as the subject. |
+| `unclaimed` | nobody is working on the task, so there is nothing to record a result against or to accept. |
+| `uncovered` | one acceptance criterion has no answer, named as the subject. |
+| `unadded` | the board holds no such task. |
+
+`undeclared` and `unadded` are both reachable only through a log written by
+something other than these verbs, or by asking about an id that was never added:
+`depend` refuses an edge to a task the board does not hold, and so does every
+verb that acts on one. So `start <id>` on an id nobody added is the gate's
+`start:unadded`, while `close <id>` and `record <id>` on one are a malformed call
+and exit `2` before a gate is asked — `close:unadded` is a refusal `show` reports
+and nothing reaches. Both are forceable and both lapse, like every other
+refusal.
+
+**An override lapses on its own**, once the gate stops raising the refusal it
+names. There is no verb that revokes one and none is needed: write the criteria
+a forced `start:incomplete` stood in for, and the refusal and the override go
+together. Until then the task carries `!forced` on the board. Nothing is ever
+removed from the log, so `history` still shows the force and its reason.
 
 **Handing a task over** is two acts and no override. `stop` gives the claim up —
 a dead agent is not a reason to force — and anybody can start it after that:
@@ -571,7 +629,11 @@ these had already started on it, and nothing was done to them:
 ```
 
 `db-schema` is back where it was before the acceptance — in progress, claimed by
-the same actor — so the work can be put right and closed again.
+the same actor — so the work can be put right and closed again. The name beside
+each dependent is its **claimant**, not whoever closed it: the fold keeps the
+claim of a task that has since been accepted, and the claimant is who to ask
+about work that may now have to be redone. Who accepted it, and why, is in that
+task's `history`.
 
 **What happened, and who did it,** is `history`. The board and `show` report
 where a task stands, which is what a gate decides against; this reports the
@@ -621,10 +683,13 @@ $ pitmaster untag db-schema area --reason "it is not"
 removed 1 tag from db-schema: area
 ```
 
-`criteria` states the whole list, which is how one is rewritten: naming a
-criterion that already exists is refused, because a result is filed under a
-criterion's name and two commands that each set one would make the list depend
-on the order they ran in.
+`criteria -f` states the whole list, which is how one is rewritten, and how one
+is removed: state the list without it. `criteria --name` adds one to the list as
+it stands, and that is the form that refuses a name the task already carries —
+a result is filed under a criterion's name, and two `--name` calls that each
+reset one would make the list depend on the order they ran in. A list may not be
+emptied: a task with no criteria cannot be started, so say what finishing it
+means instead.
 
 ```console
 $ cat > criteria.yaml <<'YAML'
@@ -654,7 +719,59 @@ added 1 dependency to db-backfill: db-schema
 
 Nothing is erased by any of this. The event that set the tag, and the criteria
 that were replaced, stay in the log and stay readable with `history`: what
-changed is what folding them now yields.
+changed is what folding them now yields. There is no verb that deletes a task,
+renames one, or takes one off the board: an id, once added, is an id this board
+holds for ever, and a task that is not going to be done is one somebody closes
+with an attestation saying so, or leaves where it is.
+
+### The graph
+
+`graph` writes what waits on what, in a language something else draws. The board
+reports what holds each task a row at a time and `show` goes one edge deep from
+one task; a chain is what neither of them shows.
+
+```console
+$ pitmaster graph
+flowchart TD
+  %% pitmaster: 6 tasks, 2 dependencies
+  %% an arrow points from a task to what it waits on
+  n0["api-docs: blocked"]
+  n1["api-errors: ready"]
+  n2["db-backfill: done"]
+  n3["db-schema: in_progress"]
+  n4["rotate-key: in_progress"]
+  n5["typo: in_progress"]
+  n0 --> n1
+  n2 --> n3
+```
+
+Paste it into any Markdown viewer that draws Mermaid — a pull request, an issue,
+a plan file — and it is a picture. Each node is a task's id and the state the
+board reports for it, so an edge can be read: an edge out of a task that is
+`done` is holding nothing, which is why `db-backfill` is startable and
+`api-docs` is not. The nodes are numbered rather than named because a task id
+may hold a character either language reserves, and the comment about the arrows
+is in the document because both conventions are in use and the wrong one reads
+the whole picture backwards.
+
+`--language dot` writes the same graph as Graphviz DOT, for a board big enough
+to want Graphviz's layout:
+
+```console
+$ pitmaster graph --language dot
+digraph pitmaster {
+  // pitmaster: 6 tasks, 2 dependencies
+...
+```
+
+Like every other reading, it comes from the log: nothing parses anything, and
+nothing in the repository's files is consulted. Unlike `status`, it refuses a
+log it cannot read whole rather than drawing what it could — a graph's whole
+content is its edges, and an event that would not decode can leave a node drawn
+and false, waiting on nothing, with nothing in the picture to say so. A
+dependency cycle is drawn as it stands and named in a comment; writing an edge
+that closes one is refused, so a cycle on a board came from a log something
+other than pitmaster wrote.
 
 ## Reference
 
@@ -673,12 +790,50 @@ merge of one into a shipment, which is the only way a task becomes `shipped`;
 obligation — a body naming no task passes with nothing reported, and a task may
 be completed with no pull request at all.
 
+**A shipment is an event like any other.** It says that a pull request naming
+the task merged and that nobody has accepted the work yet, and it names the
+pull request, its merge commit and what attributed it. Its actor is
+`pitmaster sync`, because a merge is derived from the forge rather than typed by
+anyone. So it reads in `history` as a line of its own —
+`shipped  pitmaster sync  "owner/repo#7 merged at <sha>, attributed by …"` —
+and in `show` and on the board as the state `shipped`. Nothing un-ships: a
+shipment whose pull request was later reverted stays, and the revert's own pull
+request is the next event.
+
+**A shipped task is accepted by starting it and closing it**, like any other.
+`close` refuses anything that is not in progress, as `close:unclaimed`, so
+somebody takes the claim first — which is the point, since accepting merged work
+is a judgment somebody makes rather than a consequence of the merge.
+
+**The trailer.** A line whose first word is `Task:`, matched case-insensitively,
+anywhere in the body rather than only in a trailing block. A body may carry
+several such lines, and one line may name several tasks separated by commas; the
+same id twice is one answer. `Task: none` alone is refused, and that is a demand
+of a trailer somebody chose to write rather than a demand for one: it says the
+work was not task work and nothing about what it was instead, so it carries a
+category — `Task: none plan`, or `Task: none (plan, registry)` for more than
+one. Which categories a repository uses is that repository's business and
+pitmaster checks none of them.
+
 There is nothing to configure. `sync` and `reconcile` are told what to ask about
-each time: `--forge owner/repo`, repeatable because work lands in more than one
-repository and numbers collide across them, and `--since` an RFC 3339 time
-bounding the window of merges to read. `check` is given one body instead, with
-`--body <file>` or `--body -`, and `--pr owner/repo#number` so every finding can
-name it. Authentication is `gh`'s, not pitmaster's.
+each time, and both flags are required: `--forge owner/repo`, repeatable because
+work lands in more than one repository and numbers collide across them, and
+`--since` an RFC 3339 time bounding the window of merges to read — with no
+window, every pull request the repository has ever merged is in scope, and the
+ones from before this board existed can name no task it holds. `check` is given
+one body instead, with `--body <file>` or `--body -`, and `--pr owner/repo#number`
+so every finding can name it; `--author` names who opened it, for a repository
+that answers for a bot's pull requests itself. Authentication is `gh`'s, not
+pitmaster's.
+
+These three reach a forge, so the walkthrough cannot run them and no transcript
+of them is shown. The shapes are:
+
+```
+pitmaster sync      --forge owner/repo --since 2026-12-01T00:00:00Z
+pitmaster reconcile --forge owner/repo --since 2026-12-01T00:00:00Z
+pitmaster check     --body body.md --pr owner/repo#7 [--author <who>]
+```
 
 ### States
 
@@ -710,9 +865,13 @@ They are contract.
 | `3` | pitmaster could not carry it out: no log on the branch, a commit on it pitmaster did not write, a ref that does not exist, git or gh failed |
 
 A gate's refusal is `1` and an override may stand in for it. A call stating
-something that is not so — a duplicate id, a cycle, a criterion the task does
-not declare, a tree the repository does not hold — is `2`, which no override
-covers. A caller that treats `1` and `3` alike will retry a refusal and give up
+something that is not so is `2`, which no override covers: a duplicate id, a
+dependency closing a cycle, a result naming a criterion its task does not
+declare, a result naming a tree the repository does not hold, an act on a task
+nothing added. That last pair is worth keeping apart from the gate's own kinds —
+a *result* naming a criterion that does not exist is this `2`, while
+`undeclared` is a *dependency* naming a task that does not exist, which is the
+gate's. A caller that treats `1` and `3` alike will retry a refusal and give up
 on an outage.
 
 ### Flags
@@ -723,34 +882,171 @@ the branch the log lives on (default `pitmaster-state`, and `pull` follows it
 too), and `--actor` who the events record — required by every verb that writes,
 usually as `PITMASTER_ACTOR` in the environment. There is no fallback to git's
 `user.name`: an actor is the provenance of a judgment, and inferring it from a
-git identity would record a judgment as somebody who typed nothing.
+git identity would record a judgment as somebody who typed nothing. The forge
+verbs need none: `reconcile` and `check` write nothing, and the shipments `sync`
+writes are its own, recorded under the actor `pitmaster sync`, because a merge
+is derived rather than typed.
 
-A flag is read from the command line, then from `PITMASTER_<FLAG>`, then from a
-`--config` file holding flag values. `--on`, `--tag` and `--attest` are command
-line only: the config reader cannot represent a repeated flag whose values may
-contain a comma.
+`--output` chooses a rendering, and `yaml` and `text` are its only two values.
+`show` emits `yaml` by default, because a task read back is read by something;
+`status` and `history` render `text` by default, because the flood bar and the
+account of what happened are written for a person. Any other value is a usage
+error naming the two. `graph` has none: Mermaid and DOT are languages rather
+than renderings, and `--language` is what chooses between them.
+
+**Where a flag's value comes from.** The command line first, then
+`PITMASTER_<FLAG>` in the environment, then a `--config` file. The environment
+name is the flag's own in upper case with `-` and `.` turned into `_`, so
+`--group-by` reads `PITMASTER_GROUP_BY` and `--log-level` reads
+`PITMASTER_LOG_LEVEL`.
+
+**`--config` names a file of flag values and nothing else.** Its keys are the
+flags' long names, without the dashes, and a verb's own flags are read from it
+as well as the ones above. Its format is YAML, JSON or TOML, and the file's
+extension is what says which — a file with no extension, or one pitmaster's
+config reader does not know, is an error rather than a guess. There is no
+default path: no file is read unless `--config` names one.
+
+```yaml
+# pitmaster.yaml, for `pitmaster --config pitmaster.yaml status`
+actor: dana
+branch: pitmaster-state
+group-by: unit
+group:
+  - store
+  - api
+```
+
+`--on`, `--tag` and `--attest` are command line only: the config reader cannot
+represent a repeated flag whose values may contain a comma. `--group` and
+`--forge` are repeated on the command line — `--group store --group api` — and
+a comma does **not** split one: `--group store,api` asks for a single group of
+that name, which nothing carries the tag for. In a config file they are a list,
+as above.
+
+### What a caller parses
+
+Three documents, and this is their shape. `show <id>` is the one above, under
+"Reading a task"; the other two are here, because a caller is told to read them
+and nothing else showed them.
+
+`status --output yaml` is every task the board was asked about, flat and in id
+order, then the counts. It is flat on purpose: each task carries its own tags,
+so a caller groups by whichever of them it cares about, which is why
+`--group-by` and `--group` are refused alongside it.
+
+```console
+$ pitmaster status --output yaml --tag unit=api
+tasks:
+  - id: api-docs
+    title: the error body is documented
+    state: blocked
+    tags:
+      unit: api
+    blocked_on:
+      - api-errors
+    defined: true
+  - id: api-errors
+    title: the API returns a typed error body
+    state: ready
+    tags:
+      area: server
+      unit: api
+    defined: true
+totals:
+  tasks: 2
+  unadded: 0
+  draft: 0
+  blocked: 1
+  ready: 1
+  in_progress: 0
+  shipped: 0
+  done: 0
+  forced: 0
+```
+
+A task also carries `claimant` where somebody holds it, and `forced` with
+`forced_over` naming every refusal an override quoted. Every count is written
+even when it is zero, so a reader never has to tell an absent count from a count
+of none.
+
+`history --output yaml` is the events. Each carries the task, its `kind`, its
+`actor`, the `event` id that is the trailer of the commit that appended it, and
+whatever that kind of event says: a `reason`, the `overrides` a force quoted,
+the `results` a record or a close carried with their `data` whole.
+
+```console
+$ pitmaster history rotate-key --output yaml
+task: rotate-key
+events:
+  - task: rotate-key
+    kind: added
+    actor: dana
+    title: rotate the signing key
+    event: 23ecd1337a85f79556519a301054c91991f1bdfb935b8d521021ab2d77d0322e
+  - task: rotate-key
+    kind: forced
+    actor: dana
+    reason: a one-liner with no test to write
+    overrides: start:incomplete
+    event: c380fd16239d1f4618de857df31d752ad256d54694bcb4cb71fdd6e72540aa1b
+  - task: rotate-key
+    kind: started
+    actor: dana
+    event: 992f4b9820ca69febd8d9d563d2bce15e0ac02f5cfb3b2ab5801df8ab3f0ad40
+```
+
+With no id it is `events:` alone, every task's in one list, and each entry names
+its task as these do. The event ids will differ in yours: an event's id hashes
+its own fields, the log tip it was appended at among them.
 
 ## The log
 
 `pitmaster-state` is an orphan branch sharing no history with your own, so it
 never appears in a diff or a merge. Nothing above ever switched branches or
 touched a working tree: pitmaster writes its commits to that ref directly, which
-is why the board can be read and written in the middle of your own work. Its
-events are content-addressed and ordered by their position in the log, never by
-a clock.
+is why the board can be read and written in the middle of your own work.
+
+Its events are ordered by their position in the log and never by a clock, and
+each one is content-addressed: an event's id is a hash of its own fields, so two
+events saying the same thing about the same task at the same point in the log
+are one event, and a change to any field is a different event. That id is the
+`Pitmaster-Event` trailer of the commit that appended it, and it is what
+`history --output yaml` carries as `event`, so `git log pitmaster-state` is what
+dates one.
+
+It is a public branch once you `push` it. A title, a reason and an attestation
+go on it as written, so write one as you would write a commit message that
+anybody can read.
 
 **Every commit pitmaster writes carries a `Pitmaster-Event` trailer, and it
 refuses to operate on a log whose commits do not.** A write appends nothing and
 `push` publishes nothing. `status` prints the board it could read, then the
 refusal, and exits `3`, because somebody repairing a log by hand needs to see
-what it holds:
+what it holds. (`git worktree add` prints two lines of its own here; the board
+below is cut for length.)
 
 ```console
 $ git worktree add ../log-branch pitmaster-state
+Preparing worktree (checking out 'pitmaster-state')
+HEAD is now at df54d30 pitmaster: depended db-backfill
 $ git -C ../log-branch commit -q --allow-empty -m "tidy the log"
 $ pitmaster status
-the log on refs/heads/pitmaster-state in . is not whole: the log holds a commit pitmaster did not write: commit 488d86e91d66c877400a262c5f5e2bc3ebc4fbd9 on refs/heads/pitmaster-state: it carries no Pitmaster-Event trailer, and every commit pitmaster writes carries one
+board  ███████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  1 of 6 accepted (17%), 0 merged and unaccepted, 3 in progress
 ...
+$ echo $?
+3
+```
+
+`graph` and every verb that writes stop there instead, printing the refusal and
+nothing else. This is the whole of it, and the second line is the one that says
+which event the hand-made commit failed to record:
+
+```console
+$ pitmaster add banner "the banner needs a second look"
+pitmaster: the log on refs/heads/pitmaster-state in . is not whole: the log holds a commit pitmaster did not write: commit 488d86e91d66c877400a262c5f5e2bc3ebc4fbd9 on refs/heads/pitmaster-state: it carries no Pitmaster-Event trailer, and every commit pitmaster writes carries one
+commit 488d86e91d66c877400a262c5f5e2bc3ebc4fbd9 appended no event the log holds
+force does not cover this and no flag waives it: reset the branch, and the remote's copy of it, to the last commit whose trailer is whole -- git log --format='%H %(trailers:key=Pitmaster-Event,valueonly=true)' <branch> is where to look -- and then run the verb that records what the hand-made commit was reaching for, so that pitmaster writes it
 $ echo $?
 3
 ```
@@ -812,12 +1108,16 @@ means it: the trailer is one line anybody can copy.
   assembling them at close time against trees that have since moved.
 - Parse `status --output yaml`, `show <id>` and `history <id> --output yaml`,
   not the text renderings. The first two say where a task stands; the third says
-  what happened to it, with every result's `data`.
+  what happened to it, with every result's `data`. Their shapes are under
+  "What a caller parses". Do not set `PITMASTER_OUTPUT` and expect `graph` to
+  follow it: a graph language is `--language`, which is the whole reason it is
+  not `--output`.
 - `pitmaster <verb> --help` states what that verb refuses and why. Read it
   before deciding a refusal is a bug.
 - A result is recorded against work somebody is doing: `record` and `close` both
   refuse a task nobody has started, as `record:unclaimed` and `close:unclaimed`.
-  Start it first.
+  Start it first — a task that is `shipped` included, which is how merged work
+  comes to be accepted.
 - In a fresh clone, `pull` before reading the board. Running `init` there forks
   the log, and `push` will refuse to publish the fork.
 - On exit `1` the tool refused you and retrying changes nothing; on `2` your call

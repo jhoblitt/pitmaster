@@ -421,6 +421,49 @@ var _ = Describe("the command tree", func() {
 		})
 	})
 
+	Describe("graph", func() {
+		It("writes Mermaid by default, which draws where this output is pasted", func() {
+			got := invoke(args("graph")...)
+			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
+			Expect(got.code).To(Equal(0))
+			Expect(got.stdout).To(HavePrefix("flowchart TD\n"))
+			Expect(got.stdout).To(ContainSubstring(`["S1: ready"]`))
+			Expect(got.stdout).To(ContainSubstring(`["S2: blocked"]`))
+			Expect(got.stdout).To(ContainSubstring("%% pitmaster: 2 tasks, 1 dependency"))
+		})
+
+		It("writes DOT when asked for the other language", func() {
+			got := invoke(args("graph", "--language", "dot")...)
+			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
+			Expect(got.stdout).To(HavePrefix("digraph pitmaster {\n"))
+			Expect(got.stdout).To(ContainSubstring(`[label="S1: ready"];`))
+		})
+
+		// --language and not --output, so that PITMASTER_OUTPUT -- the one key
+		// every rendering verb reads, and the one the guide tells an agent to
+		// set -- cannot choose this verb's language by accident.
+		It("has no --output, and reads a language from the environment", func() {
+			GinkgoT().Setenv("PITMASTER_OUTPUT", "yaml")
+			Expect(invoke(args("graph")...).stdout).To(HavePrefix("flowchart TD\n"))
+
+			GinkgoT().Setenv("PITMASTER_LANGUAGE", "dot")
+			Expect(invoke(args("graph")...).stdout).To(HavePrefix("digraph pitmaster {\n"))
+		})
+
+		It("refuses a language it does not write, as a usage error", func() {
+			got := invoke(args("graph", "--language", "svg")...)
+			Expect(got.code).To(Equal(2), "error: %v", got.err)
+			Expect(got.err.Error()).To(ContainSubstring("no graph language is called"))
+			Expect(got.stdout).To(BeEmpty())
+		})
+
+		It("refuses a log the repository does not hold, as every reading does", func() {
+			got := invoke("--repo", unopenedRepo(), "--log-level", "error", "graph")
+			Expect(got.err).To(MatchError(task.ErrRefMissing))
+			Expect(got.code).To(Equal(3), "error: %v", got.err)
+		})
+	})
+
 	Describe("init", func() {
 		It("creates the log branch, so a fresh repository has a board to act on", func() {
 			unopened := unopenedRepo()
@@ -936,8 +979,24 @@ results:
 			Expect(got.code).To(Equal(3), "error: %v", got.err)
 			Expect(got.stdout).To(ContainSubstring("S1"),
 				"a board nobody can read is the worse answer for the one person who has to repair this")
-			Expect(got.stderr).To(ContainSubstring(hand), "the commit to undo is named")
-			Expect(got.stderr).To(ContainSubstring("force does not cover this"))
+			// Returned, not printed by the verb: main prints what Run returns,
+			// so a verb that printed it as well put the whole refusal on the
+			// screen twice.
+			Expect(got.stderr).To(BeEmpty())
+			Expect(got.err.Error()).To(ContainSubstring(hand), "the commit to undo is named")
+			Expect(got.err.Error()).To(ContainSubstring("force does not cover this"))
+		})
+
+		// A graph's whole content is its edges, and an event that would not
+		// decode can leave a node drawn and false -- waiting on nothing, or
+		// startable -- with nothing in a picture to say so.
+		It("refuses a graph outright, where status renders what it could read", func() {
+			handCommitOnLog()
+
+			got := invoke(args("graph")...)
+			Expect(got.err).To(MatchError(task.ErrForeignCommit))
+			Expect(got.code).To(Equal(3), "error: %v", got.err)
+			Expect(got.stdout).To(BeEmpty(), "half a graph is a picture that says nothing is missing")
 		})
 
 		It("refuses a write, and the refusal is not a gate's", func() {

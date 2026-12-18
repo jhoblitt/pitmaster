@@ -170,7 +170,7 @@ names. That is what keeps the hatch from becoming the route.
 Working on a task: `add`, `start`, `stop`, `record`, `close`, `retract`,
 `force`, `show`, `history`, `depend`, `undepend`, `criteria`, `tag`, `untag`.
 
-The board and the record: `init`, `status`, `push`, `pull`, `sync`,
+The board and the record: `init`, `status`, `graph`, `push`, `pull`, `sync`,
 `reconcile`, `check`.
 
 `init` creates the log branch, once and deliberately. No writing verb creates
@@ -293,6 +293,78 @@ id the commit that appended it carries, which is what dates one.
 `--output` is the one flag that chooses a rendering, with `yaml` and `text` as
 its values. There is no JSON form: YAML is what a caller gets, and a consumer
 that wants JSON has a one-line conversion.
+
+### The graph
+
+`graph` writes the dependency graph for something else to draw. It is the one
+reading that answers what waits on what: the board reports what holds each task
+a row at a time, `show` goes one edge deep from one task, and a reader
+assembling a chain out of either is doing by hand what a renderer does in a
+second.
+
+**It is folded from the log, like every other reading.** Nothing parses
+anything, and nothing in the repository's files is read: the edges are the
+dependencies `depend` and `undepend` wrote. An earlier design read them out of
+plan files and this rendering replaced a generator that drew them from there;
+both are gone with the premise. The document it writes still holds no authority
+over anything — a generated graph is a picture, and editing one changes nothing
+pitmaster consults.
+
+**One edge type, because there is one dependency.** An earlier design carried
+two further dimensions on a dependency and asked for their edges to be visually
+distinct; the dimensions were measured out of existence and the distinction went
+with them.
+
+**`--language`, not `--output`, with `mermaid` and `dot` as its values.**
+`yaml` and `text` are two renderings of one document; Mermaid and DOT are two
+languages, each with its own grammar and its own renderer, and neither is a
+reading of the board a caller parses. A flag whose values are not alternatives
+of one kind is a flag that will be given the wrong value. It is also one
+environment key: every rendering verb reads `PITMASTER_OUTPUT`, and a caller
+that set it once — which the advice to parse YAML encourages — would be
+choosing this verb's language by accident. `mermaid` is the default because it
+draws in any Markdown viewer with nothing installed, and DOT needs Graphviz.
+
+**A node carries the task's state as a word.** An edge is not readable without
+one: an edge out of a task that is `done` holds nothing, and a reader who opens
+a dependency graph is asking what can be started next. The word is the board's
+own — the same string `status` prints — so this is not a second place state is
+spelled but a second place the one spelling is printed.
+
+**A node carries nothing a person wrote.** The id and the state are
+constrained: the decoder refuses an id that is not printable, and a status is
+one of a frozen set. A title, a criterion's text and a reason are free-form,
+and a graph language whose labels render as HTML is not where a value somebody
+else wrote belongs. The task id does not reach the node-id position either,
+since an id may hold a quote or a bracket and neither language's node-id
+position escapes reliably; the nodes are numbered and the id is in the label.
+
+**One escaper per language, applied where the value is emitted.** pitmaster
+writes four languages — a terminal, YAML, Mermaid and DOT — and a value that is
+safe in one is a payload in the next. Neutralising what a *terminal* acts on
+says nothing about what a diagram language acts on: Mermaid reads `%%` as a
+comment and `%%{…}%%` as a directive to whatever renders the diagram, and
+`#NN;` as an entity code, where DOT reads none of those and reads backslash
+sequences instead. So each language has its own escaper, no escaper serves two,
+and an id reaching a label passes the terminal's bound first — a cut made after
+escaping could halve an escape — and then its own language's. A comment is not a
+fifth case but an exception: what a comment may hold is a question about comment
+syntax rather than about labels, and an escaped value inside one that nothing
+renders is unreadable prose, so a comment carries only this program's own bytes.
+That is why a cycle is named by its nodes' refs and not by their ids.
+
+**A cycle is drawn as it stands, and named in a comment.** Writing an edge that
+closes a loop is refused, so a loop reaches a board only through a log written
+by something else, and the fold then holds every task in it rather than
+failing: a board pitmaster will not render is a board nobody can repair. The
+rendering where a loop is visible is this one, and the comment reaches a reader
+who has the document and not the picture.
+
+**A log that is not whole is refused outright**, where `status` prints the
+board it could read. A graph's whole content is its edges, and an event that
+would not decode can leave a node drawn and false — waiting on nothing, or
+startable — with nothing in the picture to say so. A board missing a row still
+shows rows that are each true.
 
 ## What a close records
 
@@ -470,6 +542,16 @@ and the fix was to stop demanding one.
 
 **An enforcement date separate from the adoption boundary.** Same error, one
 layer up: it dated a demand that should not have existed.
+
+**`--output mermaid|dot` for the graph.** It would make a shared flag's legal
+values depend on which verb read it, and a shared environment key choose a
+graph language.
+
+**A node coloured by its task's state.** A colour is a second vocabulary for
+state, kept in step with the statuses by hand, in two grammars, with nothing a
+compiler checks — and it is the one part of the document that would have to be
+written differently per language, which is how two renderings come to disagree.
+A word reads the same in every viewer and every theme.
 
 ## Exit codes
 

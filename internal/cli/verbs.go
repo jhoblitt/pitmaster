@@ -524,14 +524,17 @@ carries every task's tags and a caller groups them whichever way it needs.`,
 			if readErr != nil && len(events) == 0 {
 				return readErr
 			}
-			if readErr != nil {
-				// The log holds something this binary will not read, and the
-				// rest of it is whole. One hand-edited object must not cost the
-				// whole board, so the board is rendered -- and the call still
-				// fails, so that nothing automated takes a board read around a
-				// refusal for a board read whole.
-				fmt.Fprintln(cmd.ErrOrStderr(), readErr)
-			}
+			// A log holding something this binary will not read, whose rest is
+			// whole, is rendered anyway: one hand-edited object must not cost
+			// the whole board, and the person repairing a log by hand is the one
+			// who needs to see what it holds. The call still fails, so that
+			// nothing automated takes a board read around a refusal for a board
+			// read whole.
+			//
+			// readErr is returned and not printed here. main prints what Run
+			// returns, so printing it as well put the whole refusal on the
+			// screen twice; returning it alone also puts it AFTER the board,
+			// which is what the guide says this verb does.
 			if err := task.Render(cmd.OutOrStdout(), task.Fold(events), opts); err != nil {
 				return err
 			}
@@ -589,6 +592,82 @@ func boardOpts(cmd *cobra.Command, v *viper.Viper) (task.RenderOpts, error) {
 			task.OutputYAML)
 	}
 	return opts, nil
+}
+
+// newGraphCmd writes the board's dependency graph, and writes nothing to the
+// log.
+func newGraphCmd(v *viper.Viper) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "graph",
+		Short: "write the dependency graph, as Mermaid or Graphviz DOT",
+		Long: `graph writes what waits on what, in a language something else draws.
+
+It is the one rendering that answers that. The board reports what holds each
+task a row at a time -- "waits on db-schema" -- and show goes one edge deep
+from one task; a reader assembling a chain out of either is doing by hand what
+a renderer does in a second.
+
+The graph comes from the log, like every other reading. Nothing parses
+anything, and nothing in the repository's files is consulted: the edges are the
+dependencies depend and undepend wrote.
+
+--language is mermaid, the default, or dot. It is a language and not a
+rendering, which is why this verb has no --output: yaml and text are two
+readings of one document, while Mermaid and DOT have their own grammars and
+their own renderers, and the one environment variable every rendering verb
+shares must not quietly choose this one's language too. Mermaid is the default
+because it draws in any Markdown viewer with nothing installed.
+
+Each node reads as the task's id and the state the board reports for it -- the
+board's own word for it, never a color: a color is a second vocabulary for
+state, and the two grammars spell one differently. An arrow points
+from a task to what it waits on, and the document says so in a comment, because
+both conventions are in use and the wrong one reads the whole picture
+backwards.
+
+A dependency cycle is drawn as it stands, and named in a comment. Writing an
+edge that closes a loop is refused, so one reaches a board only through a log
+written by something else, and the fold then holds every task in the loop
+rather than failing: a board pitmaster will not render is a board nobody can
+repair.
+
+A log that is not whole is refused outright, where status prints the board it
+could read. A graph's whole content is its edges, and an event that would not
+decode can leave a node drawn and false -- waiting on nothing, or startable --
+with nothing in the picture to say so.`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			lang, err := language(v)
+			if err != nil {
+				return err
+			}
+			_, d, err := opened(v)
+			if err != nil {
+				return err
+			}
+			return task.WriteGraph(cmd.OutOrStdout(), d.Board(), lang)
+		},
+	}
+	cmd.Flags().String("language", string(task.GraphMermaid),
+		fmt.Sprintf("the graph language to write: %s or %s (PITMASTER_LANGUAGE)",
+			task.GraphMermaid, task.GraphDOT))
+	return cmd
+}
+
+// language reads the graph language the caller asked for.
+//
+// It is read and refused here for the reason output is: WriteGraph refuses one
+// it does not have as well, and reaching that refusal would spend a log read on
+// a typo. An empty value is refused along with the rest rather than falling
+// back to the default, which is what the flag is declared with.
+func language(v *viper.Viper) (task.GraphLanguage, error) {
+	switch lang := task.GraphLanguage(strings.TrimSpace(v.GetString("language"))); lang {
+	case task.GraphMermaid, task.GraphDOT:
+		return lang, nil
+	default:
+		return "", usagef("no graph language is called %q; --language is %q or %q",
+			lang, task.GraphMermaid, task.GraphDOT)
+	}
 }
 
 // newShowCmd prints one task, and writes nothing.
@@ -701,12 +780,10 @@ whole.`,
 			if readErr != nil && len(events) == 0 {
 				return readErr
 			}
-			if readErr != nil {
-				// As status does, and for its reason: one object this binary
-				// will not read must not cost the account of everything that
-				// is whole, and the call still fails.
-				fmt.Fprintln(cmd.ErrOrStderr(), readErr)
-			}
+			// As status does, and for its reasons: one object this binary will
+			// not read must not cost the account of everything that is whole,
+			// the call still fails, and readErr is returned rather than printed
+			// here so that main prints it once.
 			var id string
 			if len(args) == 1 {
 				id = args[0]

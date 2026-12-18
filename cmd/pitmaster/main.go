@@ -19,6 +19,7 @@
 //	pitmaster retract <id> --reason R   withdraw an acceptance
 //	pitmaster force <id> --overrides N --reason R
 //	pitmaster status [--output yaml] [--tag k=v] [--group-by TAG]
+//	pitmaster graph [--language dot]    write the dependency graph, read-only
 //	pitmaster show <id> [--spec]        print one task as YAML, read-only
 //	pitmaster push                      publish the log to the remote
 //	pitmaster sync --forge owner/repo   record what has merged

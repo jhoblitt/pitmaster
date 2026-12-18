@@ -8,7 +8,12 @@ log = pathlib.Path(sys.argv[2]).read_text().splitlines()
 def norm(lines):
     out = []
     for l in lines:
-        l = re.sub(r'\b[0-9a-f]{40}\b', 'HASH', l.rstrip())
+        # An event id is a hex sha-256 and it is an object id like the rest: it
+        # hashes the event's fields including the log tip it was appended at,
+        # so it differs between two runs of the guide for the same reason a
+        # commit id does. Widest first, or the shorter rules eat a prefix of it.
+        l = re.sub(r'\b[0-9a-f]{64}\b', 'EVENTID', l.rstrip())
+        l = re.sub(r'\b[0-9a-f]{40}\b', 'HASH', l)
         l = re.sub(r'\b[0-9a-f]{7,39}\b', 'SHORTHASH', l)
         out.append(l)
     while out and not out[-1]:

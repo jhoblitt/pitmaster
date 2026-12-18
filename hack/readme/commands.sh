@@ -241,11 +241,23 @@ ok 0 criteria db-schema -f criteria.yaml
 ok 0 undepend db-backfill --on db-schema
 ok 0 depend db-backfill --on db-schema
 
+# "The graph"
+ok 0 graph
+ok 0 graph --language dot
+
+# "What a caller parses", in the Reference half, which the guide states before
+# "The log" and so runs here: the two documents a caller is told to read.
+ok 0 status --output yaml --tag unit=api
+ok 0 history rotate-key --output yaml
+
 # "The log": broken on purpose, then repaired by the commands the guide gives,
 # so that a reader who follows it verbatim ends with a board that reads.
 oksh 0 git worktree add ../log-branch pitmaster-state
 oksh 0 git -C ../log-branch commit -q --allow-empty -m "tidy the log"
 ok 3 status
+# The guide shows the whole refusal against a write, which prints it and
+# nothing else, because status prints the board in front of it.
+ok 3 add banner "the banner needs a second look"
 oksh 0 git -C ../log-branch reset -q --hard HEAD~1
 oksh 0 git worktree remove ../log-branch
 ok 0 status
@@ -370,6 +382,10 @@ ok 0 status --output yaml
 ok 0 status --output yaml --tag unit=T
 ok 2 status --output yaml --group-by area
 ok 2 status --output yaml --group V
+ok 0 graph
+ok 0 graph --language dot
+ok 2 graph --language svg
+ok 2 graph --output yaml
 ok 0 push
 ok 0 push
 printf 'Adds the typed error body.\n\nTask: S1\n' > body.md
