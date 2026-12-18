@@ -505,6 +505,9 @@ consults.
 - One binary, no daemon, no server, no database. The state is a git branch.
 - A repository's own tooling may read pitmaster's output; nothing may read its
   state directly.
+- No network is required to read state or to decide a gate. The log is a branch
+  in the repository, so a board renders and a gate answers offline; only the
+  forge verbs reach anything, and only when asked.
 
 ## Considered and rejected
 
@@ -539,6 +542,15 @@ any, and a command that exits zero having done nothing passes it anyway.
 **A reviewed file of exceptions** for merges that are not task work. It was
 paperwork for a design error: the tool was demanding a trailer of every merge,
 and the fix was to stop demanding one.
+
+**An importer.** A `migrate` verb read one repository's prior filing system —
+a hand-kept `done|busy` file, markdown ledgers in one harness's prose style,
+and a shipments table that existed only because that repository's pull request
+bodies carried no trailers. It refused a log already holding events, so it had
+one run, and no second repository has had those inputs. The reusable part is
+`add -f`: a prior record becomes a file, and the file is read by the verb that
+reads every other file. This is recorded because the verb existed and was
+removed; a reader of the only authority should not have to wonder.
 
 **An enforcement date separate from the adoption boundary.** Same error, one
 layer up: it dated a demand that should not have existed.
