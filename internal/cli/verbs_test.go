@@ -1072,6 +1072,112 @@ results:
 			Expect(got.stdout).To(ContainSubstring("S1"))
 			Expect(got.stdout).To(ContainSubstring("S2"), "the dependent that had started is reported")
 		})
+
+		// The one thing a reading of the log cannot recover, said at the one
+		// moment it is available. `show` cannot report how a criterion was
+		// settled and does not try: the evidence is in `data`, which is
+		// free-form and uninterpreted, so reading `attest` out of one would
+		// invent a distinction the tool cannot make. What these two verbs know
+		// is that the answer arrived through THE FLAG, which is a fact about
+		// the invocation and privileges no key.
+		Describe("attesting a criterion a command could have settled", func() {
+			// S1's `suite` names a command and its `diff` names none, so one
+			// fixture carries both halves of this.
+			const attestation = "suite=read the last run by hand; the runner is down"
+
+			// logged is how many events the log holds, which is what says the
+			// warning wrote nothing to it.
+			logged := func() int {
+				GinkgoHelper()
+				l, err := task.OpenLog(repo, task.BranchRef(task.DefaultBranch))
+				Expect(err).NotTo(HaveOccurred())
+				all, err := l.Read()
+				Expect(err).NotTo(HaveOccurred())
+				return len(all)
+			}
+
+			BeforeEach(func() {
+				Expect(invoke(args("start", "S1")...).code).To(Equal(0))
+			})
+
+			It("warns, naming the criterion and what the record will and will not show", func() {
+				got := invoke(args("record", "S1", "--attest", attestation)...)
+				Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
+				Expect(got.stderr).To(ContainSubstring(
+					"--attest answered 1 criterion a command could have settled"))
+				Expect(got.stderr).To(ContainSubstring(`suite  $ "make check"`),
+					"it names the criterion, and the command that could have settled it")
+				Expect(got.stderr).To(ContainSubstring("the record will show each answered"))
+				Expect(got.stderr).To(ContainSubstring("it will not show that nothing ran"))
+				Expect(got.stderr).To(ContainSubstring("history S1"),
+					"and it names the verb that prints the evidence")
+			})
+
+			It("says nothing for a criterion nothing but somebody's judgment could settle", func() {
+				got := invoke(args("record", "S1", "--attest", "diff=the owner read the diff")...)
+				Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
+				Expect(got.stderr).To(BeEmpty(),
+					"an attestation IS the answer to a judgment criterion, and warning about it would be noise on every honest act")
+			})
+
+			It("leaves the exit code and the log exactly as they were", func() {
+				before := logged()
+
+				got := invoke(args("record", "S1", "--attest", attestation)...)
+				Expect(got.code).To(Equal(0), "a warning is not a refusal: the write proceeds")
+				Expect(logged()).To(Equal(before+1), "one event, as a record with no warning writes")
+
+				wrote := lastEvent(repo, "S1")
+				Expect(wrote.Results).To(HaveLen(1))
+				Expect(wrote.Results[0].Criterion).To(Equal("suite"))
+				Expect(wrote.Results[0].Data).To(Equal(map[string]any{
+					"attest": "read the last run by hand; the runner is down",
+				}), "nothing the warning says is written down: it would become a key in data, which is the thing the design un-privileged")
+
+				read := invoke(args("history", "S1", "--output", "yaml")...)
+				Expect(read.err).NotTo(HaveOccurred(), "stderr: %s", read.stderr)
+				Expect(read.stdout).NotTo(ContainSubstring("warning"))
+			})
+
+			It("writes it to stderr, where a reader looking for output will not read it as any", func() {
+				got := invoke(args("record", "S1", "--attest", attestation)...)
+				Expect(got.stdout).To(Equal("recorded 1 result for S1: suite\n"),
+					"stdout carries the verb's answer and nothing else")
+				Expect(got.stderr).NotTo(BeEmpty())
+
+				accepted := invoke(args("close", "S1", "--attest", "diff=the owner read the diff")...)
+				Expect(accepted.stdout).To(Equal("accepted S1, recording 1 result: diff\n"))
+				Expect(boardOf().Totals.Done).To(Equal(1), "and the board a caller parses still parses")
+			})
+
+			It("says the same thing on record as on close", func() {
+				recorded := invoke(args("record", "S1", "--attest", attestation)...)
+				Expect(recorded.stderr).NotTo(BeEmpty())
+
+				accepted := invoke(args("close", "S1",
+					"--attest", attestation,
+					"--attest", "diff=the owner read the diff")...)
+				Expect(accepted.code).To(Equal(0), "error: %v", accepted.err)
+				Expect(accepted.stderr).To(Equal(recorded.stderr),
+					"one fact about one flag, and what the verb then does with the answer is not what the warning is about")
+			})
+
+			It("says nothing for a result stated in a file, which the flag is not", func() {
+				fromRun := invoke(args("record", "S1", "-f", suiteResult())...)
+				Expect(fromRun.err).NotTo(HaveOccurred(), "stderr: %s", fromRun.stderr)
+				Expect(fromRun.stderr).To(BeEmpty(),
+					"a file naming the tree a run happened against is the act the design asks for, and a warning on it would fire on every honest answer")
+
+				// The same file with an attestation in it, which is what the
+				// tool must NOT read: `attest` is a key in a map the design
+				// declares free-form and uninterpreted, and keying on it here
+				// would privilege exactly what `show` was forbidden to read.
+				byHand := invoke(args("record", "S1", "-f", resultsFile(
+					"results:\n  - criterion: suite\n    data:\n      attest: read it by hand\n"))...)
+				Expect(byHand.err).NotTo(HaveOccurred(), "stderr: %s", byHand.stderr)
+				Expect(byHand.stderr).To(BeEmpty())
+			})
+		})
 	})
 
 	Describe("force", func() {

@@ -303,7 +303,9 @@ $ echo $?
 `--attest` answers a criterion no command settles: it records a result whose
 `data` is the sentence itself, under the key `attest`, which is what `history`
 prints below. It is repeatable, one `<criterion>=<text>` per criterion, and
-`record` takes it too. Here it covers the last one, and `close` accepts:
+`record` takes it too. Here it covers the last one, and `close` accepts.
+Pointed at a criterion a command could settle, it answers that too and warns —
+"Attesting what a command could have settled", below.
 
 ```console
 $ pitmaster close db-schema --attest "rollback=reverted on a copy of staging, the column came back"
@@ -838,6 +840,41 @@ renames one, or takes one off the board: an id, once added, is an id this board
 holds for ever, and a task that is not going to be done is one somebody closes
 with an attestation saying so, or leaves where it is.
 
+### Attesting what a command could have settled
+
+`--attest` is for the criteria no command settles. `db-schema` is in progress
+again, and its `migration` criterion names one — so answering that by hand is
+the other case, and sometimes the only honest one, because the command is broken
+or the environment it ran in is gone. The write says so, at the one moment
+anything can:
+
+```console
+$ pitmaster record db-schema --attest "migration=ran it by hand; the suite needs a database this machine has none of"
+recorded 1 result for db-schema: migration
+pitmaster: warning: --attest answered 1 criterion a command could have settled, and pitmaster runs no command:
+  migration  $ "go test ./internal/store -run TestMigrate"
+  the record will show each answered, exactly as a run would have left it, with the attestation in its data, where history db-schema prints it
+  it will not show that nothing ran: a result's data is free-form, pitmaster reads nothing inside it, and no reading tells such an answer from one a run produced
+  attest where that is the honest answer, as a broken command or a vanished environment makes it, and otherwise run it and record what it said against the tree it ran on
+```
+
+**It is a warning and nothing more.** The result is recorded, the exit code is
+`0`, and nothing about the warning goes in the log: `history` shows the
+attestation you wrote and no mark of this. A refusal would be answered by
+deleting the `command` from the criterion, which hides the obligation itself
+where this hides nothing. `close --attest` says it in the same words.
+
+**It is written to standard error**, where the verbs' own output is not, so
+whatever reads what a verb printed does not read this as part of it.
+
+**Only the flag warns.** `record -f` and `close -f` never do, whatever the file
+holds. pitmaster reads nothing inside a result, so all it could tell about an
+answer stated in a file is that the criterion names a command — which is the act
+to encourage, a run recorded when it happened against the tree it ran on. This
+is the one thing a write knows that no reading of the record can: that the
+answer came through a flag, which is a fact about the command you typed and not
+a key in the record.
+
 ### The graph
 
 `graph` writes what waits on what, in a language something else draws. The board
@@ -1081,12 +1118,12 @@ totals:
   done: 0
   forced: 0
 freshness:
-  events: 27
+  events: 28
   origin:
     state: ahead
     local: bc0dbf7963f572a9c49ff5e65456b5049831e6ab
     last_heard: b5faeec866fa995077a79f954fd803508e2af952
-    unpublished: 16
+    unpublished: 17
     untaken: 0
   sync:
     shipments: 0
@@ -1108,7 +1145,7 @@ which is the tip at the moment of the read and not whatever the branch holds by
 the time you parse this — several agents append to one board, so the two are
 different questions and this is the one you can act on. `last_heard` is the
 commit this copy last heard origin's branch was at: `b5faeec…`, the tip `push`
-published sixteen events ago.
+published seventeen events ago.
 
 `sync.last_at` is the position of the last shipment in the log, counting from
 one, and zero where there is no shipment — so a `last_at` of zero means "none"
@@ -1211,7 +1248,7 @@ $ git worktree remove ../log-branch
 
 $ pitmaster status
 board  ███████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  1 of 6 accepted (17%), 0 merged and unaccepted, 3 in progress
-origin  as this copy last heard, 16 events unpublished: push publishes them
+origin  as this copy last heard, 17 events unpublished: push publishes them
 sync    no shipment recorded
 
   (untagged)  ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  0/2  +2 in progress
@@ -1240,7 +1277,7 @@ one handed to a second actor, and one whose claim rests on an override, marked
 `!forced`.
 
 Its `origin` line is the point of that line, demonstrated on the guide's own
-board: sixteen events have been recorded since `push` ran, and nothing has
+board: seventeen events have been recorded since `push` ran, and nothing has
 published one of them. Anybody reading the clone from the section above sees a
 two-task board that looks complete. `pitmaster push` is the only thing that
 changes that, and the line is the only thing that says it is owed.
@@ -1261,7 +1298,10 @@ means it: the trailer is one line anybody can copy.
   answer; pitmaster runs no command and reads nothing inside a result, so
   attesting a `command` criterion by hand leaves a board that reads exactly as
   it would have had you run it. Run it, record what it said against the tree it
-  ran on, and leave `attest` for the criteria no command settles.
+  ran on, and leave `attest` for the criteria no command settles. An `--attest`
+  that answers one anyway is warned about on standard error and recorded all the
+  same: read the warning rather than filtering it, because it is the only thing
+  that will ever say this, and nothing in the record you leave behind will.
 - **Editing a file to change a task is a defect, not a shortcut.** Nothing in the
   repository's files — plans, indexes, generated graphs — changes what pitmaster
   consults, and no commit you make on the log branch will be read as state. If a
