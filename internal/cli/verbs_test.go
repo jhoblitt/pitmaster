@@ -604,6 +604,68 @@ var _ = Describe("the command tree", func() {
 			Expect(brief.stdout).To(ContainSubstring("unanswered"))
 		})
 
+		// The brief is the document somebody decides what to do next from, and
+		// the command under a criterion is a line to copy and run. It is also
+		// the only rendering for a person that carries one at all: `history`
+		// prints a criterion's name and never its command.
+		It("carries a criterion's text and its command whole, however long they are", func() {
+			const command = "/home/dana/github/app/.claude/worktrees/long-enough/hack/ctrl/gobuild.sh go test -race -count=1 ./internal/store/..."
+			const text = "the migration adds the column, the store reads it, and it reverses on a table with a hundred million rows in it"
+			Expect(len(command)).To(BeNumerically(">", 96), "the fixture does not outrun the bound it is about")
+			Expect(len(text)).To(BeNumerically(">", 96), "the fixture does not outrun the bound it is about")
+
+			Expect(invoke(args("criteria", "S1", "--name", "ported",
+				"--text", text, "--command", command)...).code).To(Equal(0))
+
+			got := invoke(args("show", "S1", "--output", "text")...)
+			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
+			Expect(got.stdout).To(ContainSubstring("$ \"" + command + "\"\n"))
+			Expect(got.stdout).To(ContainSubstring("\"" + text + "\"  [unanswered]"))
+			Expect(got.stdout).NotTo(ContainSubstring("(truncated)"))
+		})
+
+		// Every line of the brief's own states the task, and a reader deciding
+		// what to do next needs the statement rather than its first 96 bytes.
+		// The board's columns and the gate lines keep the bound: those are
+		// lists, and what a row of one elides is readable here.
+		It("carries the title and the claimant whole on the brief's own lines", func() {
+			const title = "the events table gets a version column, the store reads it, and the backfill walks every shard in order"
+			const actor = "the-implementer-the-orchestrator-dispatched-onto-this-task-on-the-fifteenth-of-december-2026-at-noon"
+			Expect(len(title)).To(BeNumerically(">", 96), "the fixture does not outrun the bound it is about")
+			Expect(len(actor)).To(BeNumerically(">", 96), "the fixture does not outrun the bound it is about")
+
+			Expect(invoke(args("add", "T-9", title)...).code).To(Equal(0))
+			Expect(invoke(args("criteria", "T-9", "--name", "done", "--text", "it is done")...).code).To(Equal(0))
+			Expect(invoke(args("start", "T-9", "--actor", actor)...).code).To(Equal(0))
+
+			got := invoke(args("show", "T-9", "--output", "text")...)
+			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
+			Expect(got.stdout).To(ContainSubstring("  title     \"" + title + "\"\n"))
+			Expect(got.stdout).To(ContainSubstring("  claimant  \"" + actor + "\"\n"))
+		})
+
+		// A gate line is one sentence of a list and stays bounded, so a long
+		// text is elided there -- and the name a force quotes sits after the
+		// value, where the cut cannot reach it. That is also what makes the
+		// criteria block above it load-bearing: the elided text is readable
+		// there and nowhere else in this rendering.
+		It("elides a long refusal without taking the name a force quotes with it", func() {
+			const text = "the migration adds the column, the store reads it, and it reverses on a table with a hundred million rows in it"
+
+			Expect(invoke(args("criteria", "S1", "--name", "ported", "--text", text)...).code).To(Equal(0))
+
+			got := invoke(args("show", "S1", "--output", "text")...)
+			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
+			refusal := ""
+			for line := range strings.SplitSeq(got.stdout, "\n") {
+				if strings.Contains(line, "close:uncovered:ported") {
+					refusal = line
+				}
+			}
+			Expect(refusal).To(HaveSuffix(" (close:uncovered:ported)"))
+			Expect(refusal).To(ContainSubstring("…"), "the fixture does not reach the bound")
+		})
+
 		// A tag is not a field. A line per tag put `unit` in the very column
 		// `title` and `claimant` occupy, so a reader of `  unit      "S"` had
 		// nothing to tell a label somebody invented from one the tool defines

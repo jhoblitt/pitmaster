@@ -230,5 +230,16 @@ var _ = Describe("the board's rendering", func() {
 			Expect(task.Safe("T-9\n")).To(Equal(`T-9\n`))
 			Expect(task.Safe(strings.Repeat("é", 4096))).To(HaveSuffix("…"))
 		})
+
+		It("quotes a value the reader acts on without bounding it", func() {
+			Expect(task.Whole("a title")).To(Equal(`"a title"`))
+			Expect(task.Whole("\x1b[2K")).To(Equal(`"\x1b[2K"`),
+				"an unbounded rendering is not an unneutralized one")
+
+			long := strings.Repeat("x", 4096)
+			Expect(task.Whole(long)).To(Equal(`"` + long + `"`))
+			Expect(task.Whole(long)).NotTo(ContainSubstring("(truncated)"))
+			Expect(task.Whole(long)).NotTo(ContainSubstring("…"))
+		})
 	})
 })

@@ -20,12 +20,17 @@ import (
 // verb prints the same thing the start does.
 //
 // Every value here comes out of the log, which is a branch people push to. The
-// free-form ones -- a title, a criterion's text and its command, a tag's value
-// -- go through task.Shown before they reach the terminal, never a bare %s
-// (task/status.go, THE RULE). The constrained ones -- an id, an actor, a
-// criterion's name, a tag's key, a refusal's name -- print as they stand,
-// because the decoder refuses an event carrying one that is not printable
-// (task/event.go, Event.validate).
+// free-form ones -- a title, a claimant, a criterion's text and its command, a
+// tag's value -- go through task.Whole before they reach the terminal, never a
+// bare %s (task/status.go, THE RULE). Whole rather than Shown because this is
+// the rendering somebody decides what to do next from: a title cut at the bound
+// is half a statement and a command cut at it cannot be run. The gate lines
+// below keep the bound, each being one sentence of a list, and the name a force
+// quotes sits after the value there, where a cut cannot reach it.
+//
+// The constrained ones -- an id, a criterion's name, a tag's key, a refusal's
+// name -- print as they stand, because the decoder refuses an event carrying
+// one that is not printable (task/event.go, Event.validate).
 func writeBrief(w io.Writer, b task.Board, id string) {
 	def, declared := b.Def(id)
 	st := b.State(id)
@@ -41,13 +46,13 @@ func writeBrief(w io.Writer, b task.Board, id string) {
 			" and nothing says what finishing it would mean\n", task.Safe(named))
 	}
 	if def.Title != "" {
-		fmt.Fprintf(w, "  title     %s\n", task.Shown(def.Title))
+		fmt.Fprintf(w, "  title     %s\n", task.Whole(def.Title))
 	}
 	if labels := tagline(def.Tags); labels != "" {
 		fmt.Fprintf(w, "  tags      %s\n", labels)
 	}
 	if st.Claimant != "" {
-		fmt.Fprintf(w, "  claimant  %s\n", task.Shown(st.Claimant))
+		fmt.Fprintf(w, "  claimant  %s\n", task.Whole(st.Claimant))
 	}
 
 	writeCriteria(w, b, named, def, declared)
@@ -64,13 +69,13 @@ func writeBrief(w io.Writer, b task.Board, id string) {
 // the tool defines. The YAML says it correctly -- the pairs are under `tags:`
 // -- and this is the same statement laid out for a person.
 //
-// The key is Safe and the value is Shown, as they were a line each: a tag's
+// The key is Safe and the value is Whole, as they were a line each: a tag's
 // value is free text out of the log, and the quotes are also what keeps a value
 // holding a comma from reading as two pairs.
 func tagline(tags map[string]string) string {
 	pairs := make([]string, 0, len(tags))
 	for _, key := range slices.Sorted(maps.Keys(tags)) {
-		pairs = append(pairs, task.Safe(key)+"="+task.Shown(tags[key]))
+		pairs = append(pairs, task.Safe(key)+"="+task.Whole(tags[key]))
 	}
 	return strings.Join(pairs, ", ")
 }
@@ -98,9 +103,9 @@ func writeCriteria(w io.Writer, b task.Board, id string, def task.Def, declared 
 				mark += " against " + task.Safe(answer.Tree)
 			}
 		}
-		fmt.Fprintf(w, "  %-*s  %s  [%s]\n", width, task.Safe(c.Name), task.Shown(c.Text), mark)
+		fmt.Fprintf(w, "  %-*s  %s  [%s]\n", width, task.Safe(c.Name), task.Whole(c.Text), mark)
 		if c.Command != "" {
-			fmt.Fprintf(w, "  %-*s  $ %s\n", width, "", task.Shown(c.Command))
+			fmt.Fprintf(w, "  %-*s  $ %s\n", width, "", task.Whole(c.Command))
 		}
 	}
 }

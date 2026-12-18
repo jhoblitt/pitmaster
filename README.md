@@ -193,7 +193,10 @@ the acceptance gate refuses
 The gate lines are each gate's answer *now*, not a failure: a task you just
 claimed is one the start gate would refuse a second claim on. A `…` at the end
 of one is a criterion's text cut where a message stops being readable on a
-screen; the text whole is under `criteria` above it, and in `show`.
+screen; the text whole is under `criteria` above it, and in `show`. Nothing in
+the block above the gate lines is cut: a criterion's text and the command under
+it print in full however long they are, so the `$` line is a line to copy and
+run.
 
 You run the command; pitmaster records what it said. A result names a
 `criterion` the task declares and carries a `data` map that must say something;
