@@ -3,6 +3,7 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -170,7 +171,10 @@ the command line is what says which:
           ok  ./internal/store  0.42s
 
 -f - reads standard input, and --attest <criterion>=<text> is the short form
-for one a command does not settle.
+for one a command does not settle. Pointed at one a command could settle, it
+answers the criterion and warns on standard error: the record will read exactly
+as a run would have left it, and this is the one moment anything knows
+otherwise.
 
 It refuses a task nobody is working on, as record:unclaimed. A result is
 recorded against work somebody is doing, which is the question close asks
@@ -193,7 +197,7 @@ and passed on Wednesday being a true account of what happened.`,
 			}
 			// Read before the log, as criteria does: a malformed call must not
 			// spend a read on a typo.
-			results, err := answers(cmd, v)
+			results, attested, err := answers(cmd, v)
 			if err != nil {
 				return err
 			}
@@ -209,6 +213,7 @@ and passed on Wednesday being a true account of what happened.`,
 				return err
 			}
 			fmt.Fprintln(cmd.OutOrStdout(), recording(d.Board(), id, results))
+			warnAttested(cmd.ErrOrStderr(), d.Board(), id, attested)
 			return nil
 		},
 	}
@@ -242,7 +247,10 @@ happened on.
           ok  ./internal/store  0.42s
 
 -f - reads standard input, and --attest <criterion>=<text> is the short form
-for one a command does not settle.
+for one a command does not settle. Pointed at one a command could settle, it
+answers the criterion and warns on standard error: the record will read exactly
+as a run would have left it, and this is the one moment anything knows
+otherwise.
 
 There is no --reason here, as there is none on start or record. What an
 acceptance says is the results beside it, and prose about one belongs against
@@ -259,7 +267,7 @@ Nothing here judges an answer. exit: 0 is as acceptable to the gate as exit:
 			if err != nil {
 				return err
 			}
-			results, err := answers(cmd, v)
+			results, attested, err := answers(cmd, v)
 			if err != nil {
 				return err
 			}
@@ -271,6 +279,7 @@ Nothing here judges an answer. exit: 0 is as acceptable to the gate as exit:
 				return err
 			}
 			fmt.Fprintln(cmd.OutOrStdout(), acceptance(d.Board(), id, results))
+			warnAttested(cmd.ErrOrStderr(), d.Board(), id, attested)
 			return nil
 		},
 	}
@@ -293,7 +302,10 @@ func addResultFlags(cmd *cobra.Command) {
 const attestKey = "attest"
 
 // answers is the results an act records: the file -f names, then every
-// --attest in the order it was given.
+// --attest in the order it was given. The criteria that second half answers
+// come back beside them, named, because which flag an answer arrived through
+// is a fact about the invocation that nothing written down can carry
+// (warnAttested).
 //
 // There is one way to state a result and it is the file; --attest is not a
 // second one, but the one-criterion short form of it, and the design's own
@@ -307,36 +319,122 @@ const attestKey = "attest"
 // reads it back as comma-separated values, and an attestation is prose, where
 // a comma is ordinary. Through viper, `--attest "diff=read it, and signed
 // off"` came back as two flags, the second of which names no criterion.
-func answers(cmd *cobra.Command, v *viper.Viper) ([]task.Result, error) {
-	var results []task.Result
+func answers(cmd *cobra.Command, v *viper.Viper) ([]task.Result, []string, error) {
+	var (
+		// results is every answer the act records, and attested names the
+		// criteria the flag answered: a subset, by name.
+		results  []task.Result
+		attested []string
+	)
 	if src := strings.TrimSpace(v.GetString("file")); src != "" {
 		read, err := readResults(src, cmd.InOrStdin())
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		results = read
 	}
-	attested, err := repeated(cmd, "attest")
+	specs, err := repeated(cmd, "attest")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	for _, spec := range attested {
+	for _, spec := range specs {
 		name, text, found := strings.Cut(spec, "=")
 		name = strings.TrimSpace(name)
 		switch {
 		case !found:
-			return nil, usagef("--attest reads <criterion>=<what was attested>, and %s names no criterion", task.Shown(spec))
+			return nil, nil, usagef("--attest reads <criterion>=<what was attested>, and %s names no criterion", task.Shown(spec))
 		case name == "":
-			return nil, usagef("--attest %s names no criterion", task.Shown(spec))
+			return nil, nil, usagef("--attest %s names no criterion", task.Shown(spec))
 		case strings.TrimSpace(text) == "":
-			return nil, usagef("--attest %s attests nothing, and a result may not say nothing", task.Shown(spec))
+			return nil, nil, usagef("--attest %s attests nothing, and a result may not say nothing", task.Shown(spec))
 		}
 		results = append(results, task.Result{
 			Criterion: name,
 			Data:      map[string]any{attestKey: strings.TrimSpace(text)},
 		})
+		attested = append(attested, name)
 	}
-	return results, nil
+	return results, attested, nil
+}
+
+// warnAttested says that --attest answered a criterion a command could have
+// settled. It names each such criterion, the command that could have settled
+// it, and what the record will and will not show.
+//
+// This is the one place the distinction is available. A reading of the log
+// cannot report how a criterion was settled and must not try: the only
+// evidence of it sits in a result's data, which the design declares free-form
+// and uninterpreted, so keying on `attest`, `exit` or `tail` there would
+// privilege the keys that design un-privileged on purpose and would still
+// answer wrongly, a file written by hand carrying `attest` as readily as a
+// runner does (design, "Demonstrated, or asserted"). What record and close
+// know is not a key but the FLAG the answer arrived through: a fact about the
+// invocation, which privileges nothing and which nothing written down can
+// carry. Said here or nowhere.
+//
+// It is a warning and never a refusal, and nothing about the write changes.
+// Attesting a command-settled criterion is sometimes the only honest answer --
+// the command is broken, the environment it ran in is gone -- and a refusal
+// would push whoever met it to drop the `command` from the definition instead,
+// which hides the obligation rather than the shortcut and costs every later
+// reader the word `obligation` carries (owner, 2026-12-18).
+//
+// -f does not warn, and the flag is why. A file carries data this tool never
+// reads, so the only thing detectable about an answer stated in one is that it
+// answers a command criterion -- which is the act the design asks for, a run
+// recorded when it happened against the tree it ran on. A warning that fires
+// on the honest act is one nobody reads, and reading an `attest` key out of
+// the file to tell the two apart is the thing forbidden above. That leaves a
+// mild incentive to state an attestation in a file to go unremarked, which is
+// accepted: this is a nudge at an honest moment and not enforcement, and the
+// dodge costs more than running the command would.
+//
+// record and close word it identically, and share this. One fact about one
+// flag; what the verb then does with the answer is not what the warning is
+// about, and one fact spelled two ways is the drift this package refuses
+// everywhere else.
+func warnAttested(w io.Writer, b task.Board, id string, attested []string) {
+	def, declared := b.Def(id)
+	if !declared {
+		return
+	}
+	commanded := make([]task.Criterion, 0, len(attested))
+	seen := make(map[string]bool, len(attested))
+	for _, name := range attested {
+		if seen[name] {
+			// One call may answer a criterion twice, the later answer being
+			// the one the gate reads. The warning is about the criterion, so
+			// naming it twice would report one shortcut as two.
+			continue
+		}
+		seen[name] = true
+		c, found := def.Criterion(name)
+		if found && c.Obligation() == task.CommandObligation {
+			commanded = append(commanded, c)
+		}
+	}
+	if len(commanded) == 0 {
+		return
+	}
+	// The criterion's name is constrained and prints as it stands; the command
+	// is free-form and goes through Whole, unbounded, for brief.go's reason --
+	// a command cut at the bound cannot be run, and this message is read by
+	// somebody deciding whether to run it (task/status.go, THE RULE).
+	width := 0
+	for _, c := range commanded {
+		width = max(width, len(task.Safe(c.Name)))
+	}
+	fmt.Fprintf(w, "pitmaster: warning: --attest answered %s a command could have settled,"+
+		" and pitmaster runs no command:\n", count(len(commanded), "criterion", "criteria"))
+	for _, c := range commanded {
+		fmt.Fprintf(w, "  %-*s  $ %s\n", width, task.Safe(c.Name), task.Whole(c.Command))
+	}
+	fmt.Fprintf(w, "  the record will show each answered, exactly as a run would have left it,"+
+		" with the attestation in its data, where history %s prints it\n", defined(b, id))
+	fmt.Fprint(w, "  it will not show that nothing ran: a result's data is free-form,"+
+		" pitmaster reads nothing inside it, and no reading tells such an answer from one a run produced\n")
+	fmt.Fprint(w, "  attest where that is the honest answer, as a broken command or a vanished environment makes it,"+
+		" and otherwise run it and record what it said against the tree it ran on\n")
 }
 
 // recording is what a record that landed says: how many results, which task,
