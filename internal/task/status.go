@@ -57,6 +57,16 @@ type RenderOpts struct {
 	// after these, in order, so naming the wrong groups cannot drop a task
 	// either.
 	Groups []string
+
+	// Freshness is how current the board is: where this copy stands against the
+	// origin it last heard, and where sync's last shipment sits in the log
+	// (freshness.go).
+	//
+	// It is required, as Output is, and the zero value is refused rather than
+	// defaulted. It is neither a lens nor a selection: Tags says which tasks are
+	// being asked about and Group lays them out, while this says how much to
+	// trust the answer -- so BOTH renderings carry it and NEITHER narrows it.
+	Freshness Freshness
 }
 
 // View is the board as the text rendering needs it: the grouping a person
@@ -72,6 +82,11 @@ type View struct {
 	Groups []Group
 
 	Totals Counts
+
+	// Freshness is how current the board is, carried through unchanged: the
+	// grouping is a lens over the rows and says nothing about the log's own
+	// standing against origin.
+	Freshness Freshness
 }
 
 // Group is one group's tasks and its counts.
@@ -149,15 +164,24 @@ type Counts struct {
 }
 
 // Render writes the board, in the rendering the options chose.
+//
+// Both halves of the options are refused before anything is written: the
+// rendering, and the freshness report every rendering of a board carries. A
+// board whose freshness nothing read is a board that reads as current because
+// it says nothing, which is the failure the report exists for.
 func Render(w io.Writer, b Board, opts RenderOpts) error {
 	switch opts.Output {
-	case OutputYAML:
-		return writeYAML(w, NewListing(b, opts))
-	case OutputText:
-		return writeView(w, NewView(b, opts))
+	case OutputYAML, OutputText:
 	default:
 		return fmt.Errorf("no rendering is called %q; it is %q or %q", opts.Output, OutputText, OutputYAML)
 	}
+	if err := validFreshness(opts.Freshness); err != nil {
+		return err
+	}
+	if opts.Output == OutputYAML {
+		return writeYAML(w, NewListing(b, opts))
+	}
+	return writeView(w, NewView(b, opts))
 }
 
 // Selected is the tasks the options ask about: every task the board holds when
@@ -213,7 +237,7 @@ func NewView(b Board, opts RenderOpts) View {
 		grouped[def.Tags[key]] = append(grouped[def.Tags[key]], id)
 	}
 
-	view := View{Group: key, Groups: make([]Group, 0, len(grouped))}
+	view := View{Group: key, Groups: make([]Group, 0, len(grouped)), Freshness: opts.Freshness}
 	for _, name := range groupOrder(opts.Groups, grouped) {
 		members := grouped[name]
 		group := Group{Name: name, Tasks: make([]Row, 0, len(members))}
@@ -356,16 +380,18 @@ func glyphFor(s Status) string {
 // out what it means.
 const groupless = "(untagged)"
 
-// writeView renders the board for a person: the flood bar, a row per group, a
-// legend, the merged and unaccepted work gathered on its own, and the board
-// itself.
+// writeView renders the board for a person: the flood bar, how fresh the board
+// is, a row per group, a legend, the merged and unaccepted work gathered on its
+// own, and the board itself.
 //
 // Everything goes through one bufio.Writer, whose first write error is sticky
 // and is what Flush reports, so a short write is reported once rather than
 // after every line.
 func writeView(w io.Writer, v View) error {
 	out := bufio.NewWriter(w)
-	fmt.Fprintf(out, "board  %s  %s\n\n", bar(v.Totals, totalWidth), summary(v.Totals))
+	fmt.Fprintf(out, "board  %s  %s\n", bar(v.Totals, totalWidth), summary(v.Totals))
+	writeFreshness(out, v.Freshness)
+	fmt.Fprintln(out)
 	writeGroupRows(out, v)
 	// The legend names the bands on the axis the bar measures, which is
 	// acceptance and never merging. `not merged` was the hand-kept board's
@@ -377,6 +403,33 @@ func writeView(w io.Writer, v View) error {
 	writeUnaccepted(out, v)
 	writeRows(out, v)
 	return out.Flush()
+}
+
+// freshnessLabel is the width the two freshness lines' labels are padded to, so
+// that what they say lines up with each other.
+const freshnessLabel = len("origin")
+
+// writeFreshness renders how current the board is, directly under the
+// headline, and it renders ALWAYS.
+//
+// Printing it only on drift was considered and rejected. A line nobody has ever
+// seen is a line nobody can read when it finally appears, and worse, its
+// absence would have to be read as "in step" -- which is the silent assumption
+// the report exists to remove, since an absent line is indistinguishable from
+// an older binary, a suppressed flag or a defect. It is also the case that
+// matters most: "in step" here is a claim about a CACHE, and only a line that
+// prints can say so. The house rule is already this, in two places -- a group
+// with no tasks gets a row (writeGroupRows), and every count is written even
+// when it is zero (Counts) -- for the same reason both times.
+//
+// Nothing here goes through Safe. Neither line carries a value from outside
+// this process: the states are a frozen set this package spells, the counts are
+// integers, and the commit ids are not printed here at all -- `push` and `pull`
+// are where a person asks which commit, and this is where they ask whether to
+// trust the board (freshness.go, Origin.LastHeard, which the YAML carries).
+func writeFreshness(out io.Writer, f Freshness) {
+	fmt.Fprintf(out, "%-*s  %s\n", freshnessLabel, "origin", originLine(f.Origin))
+	fmt.Fprintf(out, "%-*s  %s\n", freshnessLabel, "sync", syncLine(f.Sync, f.Events))
 }
 
 // groupName is a group as the human rendering names it.

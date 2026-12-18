@@ -170,6 +170,9 @@ rm -rf ../board-remote.git ../board-clone
 oksh 0 git init -q --bare ../board-remote.git
 oksh 0 git remote add origin ../board-remote.git
 ok 0 push
+# The board's origin line, now that this copy has published. The guide shows it
+# here because this is the command that changes it.
+ok 0 status
 
 # "Reading the board from a clone": the clone the guide tells a reader to make
 oksh 0 git clone -q ../board-remote.git ../board-clone

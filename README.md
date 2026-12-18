@@ -119,6 +119,8 @@ added 1 criterion to db-backfill: backfilled
 ```console
 $ pitmaster status
 board  ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  0 of 2 accepted (0%), 0 merged and unaccepted, 0 in progress
+origin  no origin is configured, so this board has never left this copy
+sync    no shipment recorded
 
   store  ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  0/2
 
@@ -129,6 +131,15 @@ store
   ░ db-schema    ready        the events table gets a version column
 
 ```
+
+The two lines under the headline say **how fresh this board is**, and they are
+on every board. A board is a branch, so the copy you are reading can be behind
+another copy, ahead of it, or divergent from it, and nothing in the rows would
+tell you which — which is how a board comes to be trusted exactly when it is
+wrong. `origin` is where this copy stands against the remote; here there is no
+remote yet, so the board has never left this directory. `sync` is the verb that
+turns a merged pull request into a shipment, and nothing has shipped anything
+here. Both lines are explained in full under "How fresh the board is", below.
 
 `store` is the heading because the rows are grouped by the `unit` tag, which is
 `--group-by`'s default; any tag key will do, and a task carrying none lands under
@@ -317,6 +328,8 @@ accepted db-backfill, recording 1 result: backfilled
 
 $ pitmaster status
 board  ████████████████████████████████████████  2 of 2 accepted (100%), 0 merged and unaccepted, 0 in progress
+origin  no origin is configured, so this board has never left this copy
+sync    no shipment recorded
 
   store  ██████████████████████████████  2/2
 
@@ -344,6 +357,17 @@ $ pitmaster push
 refs/heads/pitmaster-state
   local   b5faeec866fa995077a79f954fd803508e2af952
   remote  b5faeec866fa995077a79f954fd803508e2af952
+```
+
+The board's `origin` line now reads differently: this copy has published, so
+what it holds and what it last heard origin holds are the same commit.
+
+```console
+$ pitmaster status
+board  ████████████████████████████████████████  2 of 2 accepted (100%), 0 merged and unaccepted, 0 in progress
+origin  in step, as this copy last heard
+sync    no shipment recorded
+...
 ```
 
 ### Reading the board from a clone
@@ -414,6 +438,69 @@ before running anything else — every block below is read as running there:
 ```console
 $ cd ../board-demo
 ```
+
+### How fresh the board is
+
+Those two lines under the headline are the whole of what a board cannot say by
+being read. Only `push` publishes and only `pull` takes, so the copy in front of
+you can be behind another copy, ahead of it, or divergent from it, and the rows
+look identical in all four cases. The lines say which.
+
+**`origin` costs no network, and says what it is.** It is read from the
+remote-tracking ref — the copy of `origin/pitmaster-state` that `git` moves on
+every fetch and on every successful push — so it reports what this copy **last
+heard** origin held, not what origin holds now. Every line of it that makes a
+claim about origin's content says so in those words, because a freshness report
+that is itself silently stale is worse than none. Reading the live tip would
+take a fetch on the verb you run most, which would make the board need a network
+and a credential to print, and no verb that reads state does. `pitmaster pull`
+is what makes the answer current; `push` is what makes this copy's events
+origin's. These lines, and nothing else:
+
+| `origin` says | what it means |
+|---|---|
+| `no origin is configured, so this board has never left this copy` | the repository has no `origin`, so there is nothing to publish to |
+| `nothing heard from origin: push publishes this copy's board, pull takes origin's` | there is an `origin`, and this copy has never fetched from it or pushed to it on this branch |
+| `in step, as this copy last heard` | this copy holds exactly what it last heard origin held |
+| `as this copy last heard, 2 events unpublished: push publishes them` | this copy holds events origin did not — only `push` sends them |
+| `as this copy last heard, 1 event untaken: pull takes them` | origin held events this copy does not |
+| `as this copy last heard, diverged: 2 unpublished and 3 untaken, and nothing merges two logs` | both at once, which is two writers; the section above is how it is put right |
+| `as this copy last heard, diverged: this copy and origin share no commit, so this is a second board and nothing merges two logs` | the fork an `init` in a clone makes, before either copy has been written to |
+
+The counts are of events, not of commits: the branch's first commit appends no
+event. **A commit nobody's `pitmaster` wrote is counted as an event, and the two
+sides of the count are not alike about it.** On this copy's side the board is
+printed with the refusal that names the commit, and the call exits `3`, because
+reading the board reads this copy's branch. On origin's side nothing has read it
+— a read never walks the remote-tracking ref — so such a commit is counted as an
+untaken event, the board exits `0`, and the line says `pull takes them`. It
+does: `pull` is fast-forward only and takes what it is given, and the *next*
+`status` is what refuses it and names the commit to undo. So a `pull` that
+leaves the board refusing is not a surprise about `pull`, and the section above
+is the remedy.
+
+The answer itself — in step, ahead, behind or diverged — never comes from those
+counts, which is why the fork above reads as a fork: two logs that share no
+commit hold none of each other's, and the counts alone would read as a copy that
+is merely behind.
+
+Both the counts and the position below are what the *read* produced: on a board
+whose log is not whole the refused object is gone from the events while its
+commit stays on the branch, so the count is of what could be read. The refusal
+beside the board is what says that is what you are looking at.
+
+**`sync` is a position in the log, and never an age.** The verb runs on a timer
+or on a merge notification, and how long ago it last ran is not something the
+log can be asked: an event carries no clock, and a `sync` that found nothing new
+wrote nothing at all, so even the position of sync's last write is not the
+position of its last run. What the log does hold is the shipments themselves —
+`shipped` is the one kind `sync` writes, and the only kind anything writes — so
+the line says how many there are and where the last of them sits:
+`3 shipments, the last at event 19 of 23`, or `no shipment recorded`. To date
+one, read the commit that appended it: `git log pitmaster-state`.
+
+Narrowing the board with `--tag` does not narrow either line. They are about the
+log and the branch, not about any task on them.
 
 ### Forty tasks at once
 
@@ -963,12 +1050,42 @@ totals:
   shipped: 0
   done: 0
   forced: 0
+freshness:
+  events: 27
+  origin:
+    state: ahead
+    local: bc0dbf7963f572a9c49ff5e65456b5049831e6ab
+    last_heard: b5faeec866fa995077a79f954fd803508e2af952
+    unpublished: 16
+    untaken: 0
+  sync:
+    shipments: 0
+    last_at: 0
+    last: ""
 ```
 
 A task also carries `claimant` where somebody holds it, and `forced` with
 `forced_over` naming every refusal an override quoted. Every count is written
 even when it is zero, so a reader never has to tell an absent count from a count
 of none.
+
+`freshness` is the two lines a person reads, as values a caller branches on
+rather than prose it would have to match — and a caller needs it more than a
+person does, who can always run `pull` and look again. `origin.state` is one of
+`no_remote`, `unheard`, `in_step`, `ahead`, `behind` and `diverged`, and nothing
+else. `local` is the commit **this document's own `tasks` were folded from**,
+which is the tip at the moment of the read and not whatever the branch holds by
+the time you parse this — several agents append to one board, so the two are
+different questions and this is the one you can act on. `last_heard` is the
+commit this copy last heard origin's branch was at: `b5faeec…`, the tip `push`
+published sixteen events ago.
+
+`sync.last_at` is the position of the last shipment in the log, counting from
+one, and zero where there is no shipment — so a `last_at` of zero means "none"
+and never "the first event". `sync.last` names the task that shipment was
+against. `freshness.events` is how many events the read decoded, which for a
+whole log is its length; `totals.tasks` counts what `--tag` asked about, because
+how fresh the log is, is not a property of any task on it.
 
 `history --output yaml` is the events. Each carries the task, its `kind`, its
 `actor`, the `event` id that is the trailer of the commit that appended it, and
@@ -1064,6 +1181,8 @@ $ git worktree remove ../log-branch
 
 $ pitmaster status
 board  ███████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  1 of 6 accepted (17%), 0 merged and unaccepted, 3 in progress
+origin  as this copy last heard, 16 events unpublished: push publishes them
+sync    no shipment recorded
 
   (untagged)  ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  0/2  +2 in progress
   api         ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  0/2
@@ -1090,6 +1209,12 @@ back in progress after its judgment was withdrawn, one held by a dependency,
 one handed to a second actor, and one whose claim rests on an override, marked
 `!forced`.
 
+Its `origin` line is the point of that line, demonstrated on the guide's own
+board: sixteen events have been recorded since `push` ran, and nothing has
+published one of them. Anybody reading the clone from the section above sees a
+two-task board that looks complete. `pitmaster push` is the only thing that
+changes that, and the line is the only thing that says it is owed.
+
 It catches the hand that did not mean it — a `git commit` on the branch, an
 event file edited in a worktree, a revert, a cherry-pick. It catches nobody who
 means it: the trailer is one line anybody can copy.
@@ -1112,6 +1237,12 @@ means it: the trailer is one line anybody can copy.
   "What a caller parses". Do not set `PITMASTER_OUTPUT` and expect `graph` to
   follow it: a graph language is `--language`, which is the whole reason it is
   not `--output`.
+- **Read `freshness` before acting on a board.** `origin.state` says whether
+  this copy is the current one, as of what it last heard; `unheard` and
+  `no_remote` mean nobody else can see what you record here, and `behind` means
+  `pull` has something to take. You cannot re-run `pull` and eyeball the board
+  the way a person can, so this is the only thing standing between you and a
+  decision made against a stale copy.
 - `pitmaster <verb> --help` states what that verb refuses and why. Read it
   before deciding a refusal is a bug.
 - A result is recorded against work somebody is doing: `record` and `close` both

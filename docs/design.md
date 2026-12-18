@@ -109,6 +109,10 @@ race gets — read the log and act again, against what it now says. There is no
 verb that merges two logs, because there is no reading of two divergent lines
 that is not somebody's judgment about which events to keep.
 
+Because only `push` publishes, a copy can sit unpublished, unpulled or divergent
+with nothing in the board saying so. `status` reports which of those this copy
+is, every time it renders a board — "The freshness report", below.
+
 `pull` exists rather than a line of `git fetch` in the guide for one reason
 beyond the symmetry with `push`: the refspec follows `--branch`, so a board
 kept on another branch is taken by the same command, and a reader never writes
@@ -293,6 +297,96 @@ id the commit that appended it carries, which is what dates one.
 `--output` is the one flag that chooses a rendering, with `yaml` and `text` as
 its values. There is no JSON form: YAML is what a caller gets, and a consumer
 that wants JSON has a one-line conversion.
+
+### The freshness report
+
+**`status` says how fresh the board is, in both renderings and on every board.**
+A board is a branch, and a copy of a branch can be behind another copy, ahead of
+it, or divergent from it, with nothing in the rows saying which — so a reader
+who opens one assumes it is current. That is the failure this tool was built
+over, in the shape it keeps coming back in: the hand-kept file was three days
+stale on the day it was read. It is compounded by only `push` publishing, which
+is deliberate — a write that published itself would reach the network inside
+every gate — so a board written in a clone stays in that clone until somebody
+remembers, and a reader of another copy sees a stale board with no sign of it.
+The report is the only thing that surfaces this.
+
+**It reports against the remote-tracking ref, and says so in those words.** The
+report is read from `refs/remotes/origin/<branch>`, which git moves on every
+fetch and on every successful push. That is not what origin holds; it is what
+this copy last **heard** origin held, and every line that makes a claim about
+origin's content says "as this copy last heard" before it makes the claim. A lag
+against the tip origin holds right now would take a fetch, and no network is
+required to read state: the verb a person runs most would then need credentials
+and would fail where there is no remote in reach. A report that is itself
+silently stale is worse than none, so the qualifier is on the line rather than
+in a footnote.
+
+**It reports against one read, not two.** The tip it answers about is the tip
+the read it accompanies was made against, never a second resolution of the ref.
+Many agents append to one branch — that is what the compare-and-swap at the tip
+is for — so re-reading here would describe a world the rows beside it were not
+folded from, and the commit the guide tells a caller to act on would name one
+the board does not hold.
+
+Six answers, a frozen set: no origin is configured, nothing has been heard from
+one, in step, events this copy has not published, events the heard origin held
+that this copy has not taken, and diverged. The last three carry counts, and the
+count is of **events**: the branch's first commit appends none, so counting
+commits would report a genesis as an event. **The answer comes from the
+history and never from the counts.** Two logs that share no commit — the fork
+a second `init` in a clone makes — hold none of each other's history, so the
+counts read exactly like a copy that is merely behind, and calling two
+unrelated boards one board is the one answer this must never give. Where every
+exclusive commit on both sides appends none, the line says the two share no
+commit rather than printing a drift of nothing.
+
+**A commit pitmaster did not write is counted as an event, and the two sides
+are not alike.** On this copy's side the board carries the refusal naming it,
+because a read walks this copy's branch. On origin's side nothing here has read
+it: a read walks the log branch and never the tracking ref, so such a commit is
+counted as an untaken event, the board exits zero, and the line says `pull`
+takes them — which it does. That is `pull`'s own shape rather than a hole in it:
+it takes what it is given, and the read that follows refuses what it took,
+naming the commit to undo. The board advising the pull cannot name it. Reading
+the trailers of what origin holds would be a second walk of a second chain on
+every board, to pre-empt a refusal the next read makes anyway.
+
+The count of events is also the count of events that **decoded**. A log that is
+not whole loses a refused object from its events while the commit stays on the
+branch, so on such a board the count understates the log — which the refusal
+beside it is what says, and a position in it is a position in what decoded
+rather than an offset into `git log`.
+
+**What `sync` cannot be asked, and is not.** `sync` runs on a timer and on a
+merge notification, and the age of its last run is not in the log and cannot be.
+An event carries no timestamp, and a `sync` that found nothing new wrote nothing
+at all — so even the position of sync's last *write* is not the position of its
+last *run*. What the log has is a position, and a shipment is sync's own act,
+`shipped` being the one kind it writes and the only writer of that kind. So the
+report says how many shipments the log holds and where the last of them sits —
+"3 shipments, the last at event 19 of 23" — and it never says an age. Dating one
+is `git log` on the log branch, as it is for every other event.
+
+**It always prints.** A line that appears only on drift is a line nobody has
+ever seen when it finally matters, and its absence would have to be read as "in
+step" — which is the silent assumption the report exists to remove, an absent
+line being indistinguishable from an older binary or a defect. It is also the
+case that matters most: "in step" is a claim about a cache, and only a line that
+prints can say so. This is the rule the board already follows twice — a group
+with no tasks gets a row, and every count is written even when it is zero.
+
+**`--output yaml` carries it, and a caller needs it more than a person does.** A
+person who doubts a board runs `pull` and looks again; a program deciding
+whether to act on one has only the document in front of it. The YAML carries the
+answer as a frozen word rather than the sentence the terminal reads, so a caller
+branches on a value, and it carries the commit this copy last heard origin was
+at, which is the one part of the caveat a caller can act on.
+
+**Narrowing the board does not narrow this.** `--tag` says which tasks are being
+asked about; how fresh the log behind them is, is not a property of any task on
+it. So the report counts the whole log where the totals count what was asked
+about.
 
 ### The graph
 
@@ -507,7 +601,8 @@ consults.
   state directly.
 - No network is required to read state or to decide a gate. The log is a branch
   in the repository, so a board renders and a gate answers offline; only the
-  forge verbs reach anything, and only when asked.
+  forge verbs reach anything, and only when asked. What `status` says about
+  origin is read from the remote-tracking ref for that reason, and says so.
 
 ## Considered and rejected
 
@@ -558,6 +653,23 @@ layer up: it dated a demand that should not have existed.
 **`--output mermaid|dot` for the graph.** It would make a shared flag's legal
 values depend on which verb read it, and a shared environment key choose a
 graph language.
+
+**A fetch in `status`, so the freshness report could name the lag against the
+tip origin holds now.** It would put the network inside the verb a person runs
+most, which is run constantly, often with no remote in reach and no credentials
+to hand, and it would break the constraint that no network is required to read
+state. The tracking ref costs nothing and is true about a different thing, which
+the report says on the line.
+
+**Printing the freshness only when the copy has drifted.** The absence of a line
+would have to be read as "in step", which is the assumption the report exists to
+remove, and a line nobody has seen is a line nobody can read the day it appears.
+
+**A last-run age for `sync`.** There is nothing to read it from. An event
+carries no timestamp, and a `sync` that found nothing new wrote nothing at all,
+so the log holds neither when sync ran nor how long ago. Adding a timestamp to
+an event to get it would undo "ordered by position, never by time". The position
+of the last shipment is what is true, and it is what the report says.
 
 **A node coloured by its task's state.** A colour is a second vocabulary for
 state, kept in step with the statuses by hand, in two grammars, with nothing a

@@ -20,7 +20,15 @@ func tagged(id, title string, tags map[string]string) task.Event {
 }
 
 // rendered is the board written for a person.
+//
+// It fills in a freshness report where the spec has not named one, because
+// Render refuses a board whose freshness nothing read and most of these specs
+// are about the rows rather than about the headline.
 func rendered(b task.Board, opts task.RenderOpts) string {
+	GinkgoHelper()
+	if opts.Freshness.Origin.State == "" {
+		opts.Freshness = task.Freshness{Origin: task.Origin{State: task.OriginInStep}}
+	}
 	var out bytes.Buffer
 	Expect(task.Render(&out, b, opts)).To(Succeed())
 	return out.String()
@@ -188,6 +196,115 @@ var _ = Describe("the board's rendering", func() {
 			var out bytes.Buffer
 			Expect(task.Render(&out, board, task.RenderOpts{})).To(MatchError(ContainSubstring("no rendering is called")))
 			Expect(out.String()).To(BeEmpty())
+		})
+	})
+
+	// A board is a branch, and a copy of a branch can be behind another copy,
+	// ahead of it or divergent from it, with nothing in the rows saying which.
+	// The report is what makes that visible rather than assumed.
+	Describe("how fresh the board is", func() {
+		// freshBoard renders the board with one freshness report.
+		freshBoard := func(f task.Freshness) string {
+			GinkgoHelper()
+			return rendered(board, task.RenderOpts{Output: task.OutputText, Freshness: f})
+		}
+
+		It("refuses a board whose freshness nothing read, rather than printing a line it made up", func() {
+			var out bytes.Buffer
+			err := task.Render(&out, board, task.RenderOpts{Output: task.OutputText})
+			Expect(err).To(MatchError(ContainSubstring("reports how fresh it is")))
+			Expect(out.String()).To(BeEmpty(), "a board that says nothing about its freshness reads as current")
+		})
+
+		// The set is frozen, and this branch is the whole of what stands
+		// between a state nothing in this package minted and the panic the
+		// rendering makes of one.
+		It("refuses a state this copy cannot stand in, naming it", func() {
+			for _, out := range []task.Output{task.OutputText, task.OutputYAML} {
+				var w bytes.Buffer
+				err := task.Render(&w, board, task.RenderOpts{
+					Output:    out,
+					Freshness: task.Freshness{Origin: task.Origin{State: task.OriginState("sideways")}},
+				})
+				Expect(err).To(MatchError(ContainSubstring(`"sideways" is not a state`)))
+				Expect(w.String()).To(BeEmpty())
+			}
+		})
+
+		It("prints the report on every board, drift or none", func() {
+			out := freshBoard(task.Freshness{Origin: task.Origin{State: task.OriginInStep}})
+			Expect(freshLine(out, "origin")).To(ContainSubstring("in step"))
+			Expect(freshLine(out, "origin")).To(ContainSubstring("as this copy last heard"),
+				"in step is a claim about the tracking ref, not about what origin holds now")
+			Expect(freshLine(out, "sync")).To(Equal("sync    no shipment recorded"))
+		})
+
+		DescribeTable("says which way this copy stands against the origin it last heard",
+			func(o task.Origin, want ...string) {
+				line := freshLine(freshBoard(task.Freshness{Origin: o}), "origin")
+				for _, text := range want {
+					Expect(line).To(ContainSubstring(text))
+				}
+			},
+			Entry("no remote at all",
+				task.Origin{State: task.OriginAbsent}, "no origin is configured", "never left this copy"),
+			Entry("a remote nothing has been heard from",
+				task.Origin{State: task.OriginUnheard}, "nothing heard from origin", "push publishes"),
+			Entry("events this copy has not published",
+				task.Origin{State: task.OriginAhead, Unpublished: 2},
+				"as this copy last heard", "2 events unpublished", "push publishes them"),
+			Entry("events origin held that this copy has not taken",
+				task.Origin{State: task.OriginBehind, Untaken: 1},
+				"as this copy last heard", "1 event untaken", "pull takes them"),
+			Entry("two writers",
+				task.Origin{State: task.OriginDiverged, Unpublished: 2, Untaken: 3},
+				"diverged", "2 unpublished and 3 untaken", "nothing merges two logs"),
+		)
+
+		// Events carry no clock and a sync that shipped nothing wrote nothing,
+		// so the log holds a position and no age whatever. The rendering says
+		// the position and never pretends to the age.
+		It("reports where sync's last shipment sits, as a position in the log", func() {
+			out := freshBoard(task.Freshness{
+				Events: 23,
+				Origin: task.Origin{State: task.OriginInStep},
+				Sync:   task.Shipments{Count: 3, LastAt: 19, Last: "api-errors"},
+			})
+			// The sync line only: a title is free text, and a board carrying
+			// one that says "page" is not this rendering claiming an age.
+			Expect(freshLine(out, "sync")).To(Equal("sync    3 shipments, the last at event 19 of 23"))
+			Expect(freshLine(out, "sync")).NotTo(ContainSubstring("age"),
+				"nothing in the log dates a sync run")
+		})
+
+		It("lines the two labels up with each other", func() {
+			out := freshBoard(task.Freshness{Origin: task.Origin{State: task.OriginInStep}})
+			origin, sync := freshLine(out, "origin"), freshLine(out, "sync")
+			Expect(strings.Index(origin, "in step")).To(Equal(strings.Index(sync, "no shipment")))
+		})
+
+		It("carries it to a caller as values rather than as prose", func() {
+			f := task.Freshness{
+				Events: 23,
+				Origin: task.Origin{
+					State: task.OriginAhead, Local: "aa", LastHeard: "bb", Unpublished: 2,
+				},
+				Sync: task.Shipments{Count: 3, LastAt: 19, Last: "api-errors"},
+			}
+			listing := task.NewListing(board, task.RenderOpts{Output: task.OutputYAML, Freshness: f})
+			Expect(listing.Freshness).To(Equal(f))
+		})
+
+		It("reports the log's freshness whatever the board was narrowed to", func() {
+			f := task.Freshness{Events: 23, Origin: task.Origin{State: task.OriginAhead, Unpublished: 2}}
+			opts := task.RenderOpts{
+				Output:    task.OutputYAML,
+				Tags:      []task.Tag{{Key: "unit", Value: "S"}},
+				Freshness: f,
+			}
+			listing := task.NewListing(board, opts)
+			Expect(listing.Tasks).To(HaveLen(2), "the rows are narrowed")
+			Expect(listing.Freshness).To(Equal(f), "narrowing a question does not change how fresh the answer is")
 		})
 	})
 

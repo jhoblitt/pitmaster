@@ -380,6 +380,84 @@ var _ = Describe("the command tree", func() {
 			Expect(tags).To(HaveKeyWithValue("S2", map[string]string{"unit": "S"}))
 		})
 
+		// A board is a branch, and nothing in the rows says whether this copy
+		// of it is the current one. Only `push` publishes, so a board written
+		// here stays here until somebody remembers -- which is the state the
+		// fixture, with no origin at all, is in.
+		Describe("how fresh it is", func() {
+			// published gives the fixture an origin and publishes the log to
+			// it, which is the only way a copy comes to have heard anything.
+			published := func() {
+				GinkgoHelper()
+				parent := GinkgoT().TempDir()
+				git(parent, "init", "-q", "--bare", "remote.git")
+				git(repo, "remote", "add", "origin", filepath.Join(parent, "remote.git"))
+				Expect(invoke(args("push")...).code).To(Equal(0))
+			}
+
+			It("says so on the board a person reads, on every board", func() {
+				got := invoke(args("status")...)
+				Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
+				Expect(got.stdout).To(ContainSubstring("no origin is configured"))
+				Expect(got.stdout).To(ContainSubstring("sync    no shipment recorded"))
+			})
+
+			It("reports what this copy last heard, and says that is what it is", func() {
+				published()
+
+				got := invoke(args("status")...)
+				Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
+				Expect(got.stdout).To(ContainSubstring("in step, as this copy last heard"))
+			})
+
+			It("reports the events this copy has not published", func() {
+				published()
+				Expect(invoke(args("add", "S9", "written after publishing")...).code).To(Equal(0))
+
+				got := invoke(args("status")...)
+				Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
+				Expect(got.stdout).To(ContainSubstring("1 event unpublished"))
+				Expect(got.stdout).To(ContainSubstring("push publishes them"))
+			})
+
+			It("carries it to a caller as values rather than as prose", func() {
+				published()
+				Expect(invoke(args("add", "S9", "written after publishing")...).code).To(Equal(0))
+
+				f := boardOf().Freshness
+				Expect(f.Origin.State).To(Equal(task.OriginAhead))
+				Expect(f.Origin.Unpublished).To(Equal(1))
+				Expect(f.Origin.Local).NotTo(BeEmpty())
+				Expect(f.Origin.LastHeard).NotTo(Equal(f.Origin.Local),
+					"last_heard is what this copy last heard, which is not what it holds")
+				Expect(f.Sync.Count).To(BeZero())
+			})
+
+			It("reports the log's freshness whatever the board was narrowed to", func() {
+				Expect(invoke(args("add", "T-9", "another unit", "--tag", "unit=T")...).code).To(Equal(0))
+				published()
+
+				whole, narrowed := boardOf(), boardOf("--tag", "unit=S")
+				Expect(narrowed.Totals.Tasks).NotTo(Equal(whole.Totals.Tasks))
+				Expect(narrowed.Freshness).To(Equal(whole.Freshness),
+					"narrowing a question does not change how fresh the answer is")
+			})
+
+			// The copy somebody is repairing by hand is the one most likely to
+			// be the copy nothing has published, so the report prints with the
+			// board rather than being lost with the refusal.
+			It("prints it beside a board whose log is not whole", func() {
+				logRef := task.BranchRef(task.DefaultBranch)
+				tip := git(repo, "rev-parse", logRef)
+				hand := git(repo, "commit-tree", tip+"^{tree}", "-p", tip, "-m", "a hand edit")
+				git(repo, "update-ref", logRef, hand, tip)
+
+				got := invoke(args("status")...)
+				Expect(got.code).To(Equal(3), "error: %v", got.err)
+				Expect(got.stdout).To(ContainSubstring("no origin is configured"))
+			})
+		})
+
 		It("renders a board whose log declares a dependency cycle", func() {
 			// Every write refuses a cycle, so this one is appended the way a
 			// hand-made commit on the branch would put it there -- which the
