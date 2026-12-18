@@ -682,6 +682,52 @@ var _ = Describe("the command tree", func() {
 			Expect(brief.stdout).To(ContainSubstring("unanswered"))
 		})
 
+		// S1 carries one criterion a command could settle and one nothing but
+		// somebody's judgment could, and before this the brief rendered the two
+		// identically: `[answered against <tree>]` on each, with a `$` line under
+		// one of them that a reader has to notice the absence of.
+		It("marks each criterion with what kind of obligation it is", func() {
+			got := invoke(args("show", "S1", "--output", "text")...)
+			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
+			Expect(got.stdout).To(ContainSubstring(`"the suite is green"  [command, unanswered]`))
+			Expect(got.stdout).To(ContainSubstring(`"the owner has read the diff"  [judgment, unanswered]`))
+		})
+
+		// The case the reporting agent described: a criterion that names a
+		// command, answered by somebody's own eye. The word does not move,
+		// because it is what the criterion ASKS; what it got is in the evidence,
+		// which this rendering does not carry and never claims to.
+		It("calls an attested answer to a command criterion answered, and the criterion a command one", func() {
+			Expect(invoke(args("start", "S1")...).code).To(Equal(0))
+			Expect(invoke(args("record", "S1", "--attest", "suite=I read the suite's last run")...).code).To(Equal(0))
+
+			got := invoke(args("show", "S1", "--output", "text")...)
+			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
+			Expect(got.stdout).To(ContainSubstring(`"the suite is green"  [command, answered]`))
+			Expect(got.stdout).NotTo(ContainSubstring("I read the suite's last run"),
+				"the evidence is history's, and the brief must not summarize it")
+		})
+
+		It("says that pitmaster ran no command, wherever a command could have settled one", func() {
+			got := invoke(args("show", "S1", "--output", "text")...)
+			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
+			Expect(got.stdout).To(ContainSubstring(
+				"pitmaster ran no command: an answer is whatever was recorded, and history S1 prints it"))
+
+			// A task whose every criterion is somebody's judgment has no such
+			// inference available to make, so the line is not printed: its
+			// absence restates the `judgment` rows above it rather than saying
+			// anything at all about an answer.
+			Expect(invoke(args("add", "J-1", "a task no command could settle")...).code).To(Equal(0))
+			Expect(invoke(args("criteria", "J-1", "--name", "read",
+				"--text", "the owner has read it")...).code).To(Equal(0))
+
+			judged := invoke(args("show", "J-1", "--output", "text")...)
+			Expect(judged.err).NotTo(HaveOccurred(), "stderr: %s", judged.stderr)
+			Expect(judged.stdout).To(ContainSubstring("[judgment, unanswered]"))
+			Expect(judged.stdout).NotTo(ContainSubstring("pitmaster ran no command"))
+		})
+
 		// The brief is the document somebody decides what to do next from, and
 		// the command under a criterion is a line to copy and run. It is also
 		// the only rendering for a person that carries one at all: `history`
@@ -698,7 +744,7 @@ var _ = Describe("the command tree", func() {
 			got := invoke(args("show", "S1", "--output", "text")...)
 			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
 			Expect(got.stdout).To(ContainSubstring("$ \"" + command + "\"\n"))
-			Expect(got.stdout).To(ContainSubstring("\"" + text + "\"  [unanswered]"))
+			Expect(got.stdout).To(ContainSubstring("\"" + text + "\"  [command, unanswered]"))
 			Expect(got.stdout).NotTo(ContainSubstring("(truncated)"))
 		})
 

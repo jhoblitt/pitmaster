@@ -280,10 +280,26 @@ type Dependency struct {
 // own keys, inline, and what the log says about answering it.
 //
 // Inline, so that `name`, `text` and `command` are declared once, on Criterion,
-// and are therefore the same keys `add -f` reads. `answered` and `tree` are
-// derived and are what `--spec` leaves out.
+// and are therefore the same keys `add -f` reads. `obligation`, `answered` and
+// `tree` are derived and are what `--spec` leaves out.
 type Obligation struct {
 	Criterion `yaml:",inline"`
+
+	// Kind is what can settle the criterion -- a command the definition names,
+	// or somebody's judgment -- and it is written for every criterion, never
+	// omitted.
+	//
+	// It is derived from the definition, which is why it is here rather than
+	// left to a reader noticing that `command` is absent: an absent key is read
+	// by nobody, and a caller branching on one branches on a key that may simply
+	// not have been written. The word is frozen and is the same in both
+	// renderings, as a status is (ObligationKind).
+	//
+	// What it does NOT say is whether the command ran. That is not knowable
+	// here, and the comment on ObligationKind is where the reason is written; a
+	// `command` criterion reading `answered: true` is exactly the case somebody
+	// has to look at the evidence for, which is `history`'s.
+	Kind ObligationKind `yaml:"obligation"`
 
 	// Answered reports that something has been recorded against the criterion,
 	// which is the question the acceptance gate asks and nothing more. It does
@@ -333,7 +349,12 @@ func NewTask(b Board, id string) Task {
 	}
 	for _, c := range def.Criteria {
 		answer, answered := b.Answer(id, c.Name)
-		t.Criteria = append(t.Criteria, Obligation{Criterion: c, Answered: answered, Tree: answer.Tree})
+		t.Criteria = append(t.Criteria, Obligation{
+			Criterion: c,
+			Kind:      c.Obligation(),
+			Answered:  answered,
+			Tree:      answer.Tree,
+		})
 	}
 	// Only where the dependencies are the reason, as the board's rows report it
 	// (status.go, newRow): past the start gate an unresolved dependency no

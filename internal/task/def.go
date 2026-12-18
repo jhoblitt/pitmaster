@@ -71,6 +71,54 @@ type Criterion struct {
 	Command string `json:"command,omitzero" yaml:"command,omitempty"`
 }
 
+// ObligationKind is what CAN settle one acceptance criterion. It is a property
+// of the criterion as the task DEFINES it, and says nothing about what actually
+// answered it.
+//
+// The distinction it carries is the one a reader of `show` could not make at
+// all: two answered criteria, one settled by a command somebody ran and one by
+// somebody's own eye, read identically -- both `answered: true`, both against a
+// tree -- and the only difference was a `command` key the definition put there,
+// which a reader has to notice the ABSENCE of. A word on every criterion is what
+// a reader and a caller read instead of an absence.
+//
+// What this is not is a report that the command ran. Nothing in a result says
+// that, and nothing can: what a run would say sits in Result.Data, which the
+// design declares free-form and uninterpreted, and which `show` does not emit.
+// A key there -- `exit`, `tail`, `attest` -- is no more privileged than any
+// other, and reading one would be inventing a distinction the tool cannot make:
+// a file written by hand carries `attest` as easily as a runner does, and a
+// wrapper that ran nothing can write `exit: 0`. A tree does not separate them
+// either, a hand check against code legitimately naming one.
+type ObligationKind string
+
+const (
+	// CommandObligation is a criterion whose definition names a command. A
+	// command CAN settle it; whether one did is what the evidence says and
+	// `history` prints, and this word is not a claim about that.
+	CommandObligation ObligationKind = "command"
+
+	// JudgmentObligation is a criterion whose definition names no command.
+	// Nothing can ever demonstrate one: somebody's judgment is the only answer
+	// it could have, which is why the acceptance model rests on a person reading
+	// these before accepting.
+	JudgmentObligation ObligationKind = "judgment"
+)
+
+// Obligation reports which kind of obligation the criterion is.
+//
+// It is derived from the definition and from nothing else, so the same
+// criterion answers the same way before and after it is answered. Both
+// renderings read it here rather than each asking whether Command is empty,
+// because one fact spelled in two places is the drift this package refuses
+// everywhere else.
+func (c Criterion) Obligation() ObligationKind {
+	if c.Command != "" {
+		return CommandObligation
+	}
+	return JudgmentObligation
+}
+
 // Criterion reports the obligation of that name, and whether the task declares
 // one. The comparison is exact: a criterion's name is written by the same hand
 // that writes the result answering it, and a case-insensitive match here would

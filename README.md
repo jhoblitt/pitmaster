@@ -20,7 +20,8 @@ and a plan file that anything with a file write can edit is not a gate.
   can be overridden, and the override is recorded as its own act.
 - **It does not run a criterion's command, and does not verify a result.**
   `exit: 0` is a value it stores, not a check it made. What judges evidence is
-  a person reading it before closing.
+  a person reading it before closing, and `show` says which criteria a command
+  could settle and which only somebody's judgment can — never that one ran.
 - **It is not a security boundary.** A closer supplies its own evidence and
   names its own actor. The guarantee is a record of who said what.
 
@@ -186,9 +187,10 @@ db-schema  in_progress
   claimant  "dana"
 
 criteria
-  migration  "the migration adds the column and the store reads it"  [unanswered]
+  migration  "the migration adds the column and the store reads it"  [command, unanswered]
              $ "go test ./internal/store -run TestMigrate"
-  rollback   "the migration is reversible"  [unanswered]
+  rollback   "the migration is reversible"  [judgment, unanswered]
+  pitmaster ran no command: an answer is whatever was recorded, and history db-schema prints it
 
 dependencies
   none
@@ -208,6 +210,16 @@ screen; the text whole is under `criteria` above it, and in `show`. Nothing in
 the block above the gate lines is cut: a criterion's text and the command under
 it print in full however long they are, so the `$` line is a line to copy and
 run.
+
+**A criterion's bracket says two things, and they are independent.** The first
+is what kind of obligation it is: `command` where the definition names one,
+printed under it on the `$` line, and `judgment` where it names none — which
+nothing but somebody's word can ever settle. The second is what the log says
+about it. The line under the block is why they are separate: pitmaster runs no
+command and reads nothing inside a result, so a `command` criterion reading
+`answered` says that something was recorded against it and **not** that anybody
+ran it. Reading what was recorded is `history <id>`, and that is the reading to
+judge an answer by.
 
 You run the command; pitmaster records what it said. A result names a
 `criterion` the task declares and carries a `data` map that must say something;
@@ -238,12 +250,20 @@ $ pitmaster record db-schema -f migration.yaml
 recorded 1 result for db-schema: migration
 ```
 
-`show` says which criteria have been answered and the tree each answer named, so
-you can check that tree out and run the command again. It does not print the
-`data` itself: that is unbounded, pitmaster never interprets it, and only the
-latest answer per criterion would be there to print — the series of answers is
-the log's account and not this verb's. What you read here is what is still
-unanswered before you accept anything.
+`show` says what kind of obligation each criterion is, which of them have been
+answered, and the tree each answer named, so you can check that tree out and run
+the command again. It does not print the `data` itself: that is unbounded,
+pitmaster never interprets it, and only the latest answer per criterion would be
+there to print — the series of answers is the log's account and not this verb's.
+What you read here is what is still unanswered before you accept anything, and
+which answers nothing but somebody's judgment could have produced.
+
+`obligation` is the brief's two words as a key a program reads: `command` where
+the criterion names one and `judgment` where it names none. It comes from the
+definition, so an answer never moves it — and it is **not** a report that the
+command ran, which is not something pitmaster can be asked. Whatever a run would
+have said is inside `data`, which nothing here interprets and this verb does not
+emit.
 
 ```console
 $ pitmaster show db-schema
@@ -256,10 +276,12 @@ criteria:
   - name: migration
     text: the migration adds the column and the store reads it
     command: go test ./internal/store -run TestMigrate
+    obligation: command
     answered: true
     tree: 9072be7e64cfc31a215fc61a21d0cb42715bc54c
   - name: rollback
     text: the migration is reversible
+    obligation: judgment
     answered: false
 claimant: dana
 defined: true
@@ -300,8 +322,9 @@ db-backfill  in_progress
   claimant  "dana"
 
 criteria
-  backfilled  "every row has a version"  [unanswered]
+  backfilled  "every row has a version"  [command, unanswered]
               $ "go test ./internal/store -run TestBackfill"
+  pitmaster ran no command: an answer is whatever was recorded, and history db-backfill prints it
 
 dependencies
   db-schema  done
@@ -639,7 +662,7 @@ typo  in_progress
   claimant  "dana"
 
 criteria
-  fixed  "the banner spells it right"  [unanswered]
+  fixed  "the banner spells it right"  [judgment, unanswered]
 
 dependencies
   none
@@ -652,12 +675,13 @@ the acceptance gate refuses
 ```
 
 Read it as the answer to four questions. What finishing it means is under
-`criteria`, with `[unanswered]` on each one nothing has answered. What it waits
-for is under `dependencies`. Who holds it is `claimant`. And each gate's answer
-*right now* is at the bottom, every refusal with the name in parentheses that a
-`force` quotes — `pitmaster force typo --overrides close:uncovered:fixed
---reason <why>`. A task you just started always refuses a second start, so a
-gate line is not a fault to fix.
+`criteria`, each criterion carrying what could settle it and what has —
+`[judgment, unanswered]` here, this one naming no command and nothing having
+answered it. What it waits for is under `dependencies`. Who holds it is
+`claimant`. And each gate's answer *right now* is at the bottom, every refusal
+with the name in parentheses that a `force` quotes — `pitmaster force typo
+--overrides close:uncovered:fixed --reason <why>`. A task you just started
+always refuses a second start, so a gate line is not a fault to fix.
 
 A refusal's name is `<verb>:<kind>`, and `<verb>:<kind>:<subject>` where the
 kind alone would not say which one it is about. The verb is `start`, `record` or
@@ -1230,7 +1254,14 @@ means it: the trailer is one line anybody can copy.
 - Set `PITMASTER_ACTOR` to something that identifies you. Every write is refused
   without it, and every event carries it.
 - `start <id>` is how you get the task statement. Read the brief it prints: it
-  carries the criteria you must answer and the refusals standing against you.
+  carries the criteria you must answer, which of them a command could settle,
+  and the refusals standing against you.
+- **`obligation: command` is not a record that the command ran.** It says the
+  criterion names one, which is a fact about the task rather than about your
+  answer; pitmaster runs no command and reads nothing inside a result, so
+  attesting a `command` criterion by hand leaves a board that reads exactly as
+  it would have had you run it. Run it, record what it said against the tree it
+  ran on, and leave `attest` for the criteria no command settles.
 - **Editing a file to change a task is a defect, not a shortcut.** Nothing in the
   repository's files — plans, indexes, generated graphs — changes what pitmaster
   consults, and no commit you make on the log branch will be read as state. If a

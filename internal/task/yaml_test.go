@@ -111,10 +111,12 @@ criteria:
   - name: gc-column
     text: the GC column sums the 32 shards
     command: go test ./hack/olhsched/testdata -run TestV33Adv
+    obligation: command
     answered: true
     tree: ` + tree + `
   - name: withdrawn
     text: if the check is withdrawn instead, README.md says so
+    obligation: judgment
     answered: false
 claimant: specs
 defined: true
@@ -162,6 +164,55 @@ defined: true
 			Expect(t.Criteria[0].Tree).To(Equal(tree), "the one part of a result the gate understands")
 			Expect(t.Criteria[1].Answered).To(BeFalse())
 			Expect(t.Criteria[1].Tree).To(BeEmpty())
+		})
+
+		It("says what kind of obligation each criterion is, which the definition decides", func() {
+			var t task.Task
+			Expect(yaml.Unmarshal([]byte(shown(board, "T-9")), &t)).To(Succeed())
+			Expect(t.Criteria[0].Kind).To(Equal(task.CommandObligation),
+				"%q names a command, so a command could settle it", t.Criteria[0].Name)
+			Expect(t.Criteria[1].Kind).To(Equal(task.JudgmentObligation),
+				"%q names none, so nothing but somebody's judgment could ever settle it", t.Criteria[1].Name)
+		})
+
+		// The case the design cannot report and must not pretend to. A command
+		// criterion answered by somebody's eye and a judgment criterion answered
+		// against a tree are the two answers that would fool a reader keying on
+		// the evidence, and neither moves the word: the kind is what the task
+		// ASKS, and whether a command ran is in the evidence `history` prints.
+		It("takes the kind from the definition and never from the answer", func() {
+			const byHand = "7b1f7b546f80fb79e59b7e1f5cbba1bc11bb36dc"
+			answered := task.Fold([]task.Event{
+				task.AddEvent(task.Def{
+					ID: "T-9",
+					Criteria: []task.Criterion{
+						{Name: "gc-column", Text: "the GC column sums the 32 shards", Command: command},
+						{Name: "withdrawn", Text: "if the check is withdrawn instead, README.md says so"},
+					},
+				}, "the specs", ""),
+				act("T-9", task.Started),
+				{Task: "T-9", Kind: task.Recorded, Actor: "the specs", Results: []task.Result{
+					// The command criterion, attested rather than run, naming no
+					// tree at all.
+					{Criterion: "gc-column", Data: map[string]any{"attest": "I read the column"}},
+					// The judgment criterion, answered against a tree, which a
+					// hand check against code legitimately names.
+					{Criterion: "withdrawn", Tree: byHand, Data: map[string]any{"exit": 0}},
+				}},
+			})
+
+			var t task.Task
+			Expect(yaml.Unmarshal([]byte(shown(answered, "T-9")), &t)).To(Succeed())
+			Expect(t.Criteria[0].Kind).To(Equal(task.CommandObligation))
+			Expect(t.Criteria[0].Answered).To(BeTrue())
+			Expect(t.Criteria[0].Tree).To(BeEmpty())
+			Expect(t.Criteria[1].Kind).To(Equal(task.JudgmentObligation))
+			Expect(t.Criteria[1].Tree).To(Equal(byHand))
+
+			// And the document says nothing about what answered either, the data
+			// a run would be reported in being what `show` does not emit.
+			Expect(shown(answered, "T-9")).NotTo(ContainSubstring("attest"))
+			Expect(shown(answered, "T-9")).NotTo(ContainSubstring("exit"))
 		})
 
 		It("reports each dependency's own state, so what holds a task is on one line", func() {
@@ -224,6 +275,12 @@ defined: true
 			}
 			Expect(settable(spec(board, "T-9"))).To(Equal([]string{"command", "name", "text"}))
 			Expect(settable(shown(board, "T-9"))).To(ContainElements([]string{"command", "name", "text"}))
+
+			// The derived keys are `show`'s alone: what kind of obligation a
+			// criterion is, is read off the definition rather than written into
+			// one, so a document carrying it is not a document `add -f` reads.
+			Expect(settable(shown(board, "T-9"))).To(ContainElement("obligation"))
+			Expect(settable(spec(board, "T-9"))).NotTo(ContainElement("obligation"))
 		})
 
 		It("round-trips --spec through the decoder add is, into the task the board holds", func() {
@@ -239,6 +296,7 @@ defined: true
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("state"))
 			Expect(err.Error()).To(ContainSubstring("answered"))
+			Expect(err.Error()).To(ContainSubstring("obligation"))
 		})
 
 		It("emits a dependency as the plain id add reads, in --spec", func() {
@@ -285,6 +343,17 @@ defined: true
 			} {
 				Expect(out).NotTo(ContainSubstring(glyph))
 			}
+		})
+
+		// Carrying one is the decision this rendering did NOT make. The only
+		// thing a row could hold is an aggregate over the task's DEFINITIONS,
+		// and the absence of one would read as "every answer here was
+		// demonstrated" -- the one claim pitmaster cannot make, a command
+		// criterion answered by somebody's eye being indistinguishable from a
+		// run (def.go, ObligationKind).
+		It("says nothing about any criterion, which is show's question rather than a row's", func() {
+			Expect(listed(board)).NotTo(ContainSubstring("obligation"))
+			Expect(listed(board)).NotTo(ContainSubstring("criteria"))
 		})
 
 		It("spells a task's state the way show spells it", func() {
