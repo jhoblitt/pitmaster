@@ -607,6 +607,40 @@ read, as it is for everything else inside `data`. The YAML carries the word and
 no prose: a caller branches on a value and reads `history --output yaml` for the
 rest.
 
+**What the write knows, and only the write.** `record` and `close` know one
+thing no later reading can recover: an answer arrived through the `--attest`
+flag. That is a fact about the invocation rather than a key read out of `data`,
+so acting on it privileges nothing — and it cannot be written down without
+becoming one of those keys. So where `--attest` answers a criterion whose
+definition names a command, the verb warns, naming the criterion and the
+command: the record will show the criterion answered, exactly as a run would
+have left it, and will not show that nothing ran. The write proceeds, the exit
+code is unchanged, and nothing new goes in the log. The two verbs word it
+identically — it is one fact about one flag, and what the verb then does with
+the answer is not what the warning is about.
+
+It goes to standard error, with the usage text, and not to the stream the verbs
+answer on. Every verb's own output is read by something — a one-line
+confirmation as readily as a document — and a diagnostic about how a call was
+made is not part of what the call answered. It is not a log line either: the
+logger writes JSON by default and is silenced by `--log-level`, and a nudge an
+unrelated flag turns off is not one.
+
+**It is a warning and never a refusal.** Attesting a command-settled criterion
+is sometimes the only honest answer — the command is broken, the environment it
+ran in is gone — and a refusal would be answered by deleting the `command` from
+the definition, which hides the obligation itself where the warning hides
+nothing.
+
+**Only the flag warns.** A result stated in a file is not warned about, however
+it was produced. The one thing detectable about such a result is that it answers
+a criterion a command could settle, which is the act this design asks for — a
+run recorded when it happened, against the tree it ran on — and a warning that
+fires on the honest act is one nobody reads. Telling the two apart inside a file
+would mean reading `attest` out of `data`, which is the thing above. That leaves
+stating an attestation in a file as a way to go unremarked, and it is accepted:
+this is a nudge at an honest moment and not enforcement.
+
 **The board carries none of it.** A row is one line, and the only thing one
 could hold is an aggregate over a task's definitions — and the absence of such a
 mark would read as "every answer here was demonstrated", the one claim the tool
@@ -685,6 +719,16 @@ purpose — and would still answer wrongly, a file written by hand carrying
 `attest` as readily as a runner does and a wrapper that ran nothing writing
 `exit: 0`. What is reported instead is the obligation's own kind, which the
 definition settles and nothing else can move.
+
+**Refusing an `--attest` that answers a command-settled criterion.** The honest
+cases are real, and the refusal's answer is to delete the `command` from the
+criterion — which costs every later reader the word `obligation` carries, to
+hide one act the warning reports and the log keeps either way.
+
+**Warning on `-f` as well.** It would fire on the act this design asks for,
+because a file's provenance is not readable: telling an attestation in one from
+a run's output means reading a key out of `data`, and a result recorded from a
+file against the tree it ran on is the shape a runner writes.
 
 **A mark on the board's rows saying how a task's criteria are settled.** A row
 is one line, which leaves room for an aggregate over the definitions and nothing
