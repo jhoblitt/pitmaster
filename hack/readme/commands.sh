@@ -244,6 +244,11 @@ ok 0 criteria db-schema -f criteria.yaml
 ok 0 undepend db-backfill --on db-schema
 ok 0 depend db-backfill --on db-schema
 
+# "Attesting what a command could have settled". The warning this prints goes to
+# standard error, which this harness folds into the log with everything else, so
+# the transcript the guide shows is compared with it like any other.
+ok 0 record db-schema --attest "migration=ran it by hand; the suite needs a database this machine has none of"
+
 # "The graph"
 ok 0 graph
 ok 0 graph --language dot
@@ -373,6 +378,12 @@ okpipe 0 'results:
       attest: ran it by hand
 ' close S1 -f -
 ok 0 start T-9
+# T-9's gc-column names a command, so this is close --attest answering one a
+# command could have settled: it warns on standard error and accepts anyway,
+# which is the exit this asserts. Part B keeps it rather than running the
+# command: the form the Reference half states is `close <id> --attest`, and
+# this is the half of it a warning now attaches to. The unwarned half is
+# `record V33 --attest "withdrawn=..."` above, whose criterion names none.
 ok 0 close T-9 --attest "gc-column=read the column by hand"
 
 # The board and the record
