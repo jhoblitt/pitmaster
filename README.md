@@ -25,6 +25,12 @@ and a plan file that anything with a file write can edit is not a gate.
 - **It is not a security boundary.** A closer supplies its own evidence and
   names its own actor. The guarantee is a record of who said what.
 
+An agent driving pitmaster through Claude Code has a plugin of its own,
+[pitmaster-claude](https://github.com/jhoblitt/pitmaster-claude), whose skill
+carries the rules this guide states plus the ones only an agent needs. The
+binary and this guide stand on their own; the plugin is not required to use
+either.
+
 ## Install
 
 ```console
