@@ -24,6 +24,20 @@ PM=${2:-$ROOT/bin/pitmaster}
 WORK=$ROOT/.readme-check
 LOG=$WORK/readme.log
 
+# A binary older than the sources checks this guide against code nobody is
+# running. The halves fail differently and only one of them is loud: a stale
+# binary whose output still matches reports a pass for code it never ran, and a
+# documentation-only change cannot tell the two apart. Checked only when the
+# caller let PM default, since naming a binary is how you ask for that one.
+if [ $# -lt 2 ] && [ -x "$PM" ]; then
+	newer=$(find "$ROOT" -name '*.go' -newer "$PM" -not -path "$WORK/*" -print -quit)
+	[ -z "$newer" ] && [ "$ROOT/go.mod" -nt "$PM" ] && newer=$ROOT/go.mod
+	if [ -n "$newer" ]; then
+		echo "$0: $PM is older than $newer: run make build" >&2
+		exit 1
+	fi
+fi
+
 rm -rf "$WORK"
 mkdir -p "$WORK"
 "$HERE/commands.sh" "$PM" "$WORK" > "$LOG" 2>&1
