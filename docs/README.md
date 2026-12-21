@@ -24,3 +24,8 @@ The log branch's name is a flag, `--branch`, or `PITMASTER_BRANCH`.
 read from the command line first, then from `PITMASTER_<FLAG>` in the
 environment, then from that file. It says nothing pitmaster could not be told
 on the command line, which is why there is no document about it.
+
+`--force` is the one flag read from the command line and from nowhere else. An
+override is a decision made per act, and a variable or a file that waived every
+gate in front of every later command — with nothing on any command line saying
+so — is the escape hatch becoming the route.
