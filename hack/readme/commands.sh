@@ -230,6 +230,7 @@ ok 0 show typo --output text
 ok 1 start ghost --force "it exists somewhere else"
 ok 0 stop typo --reason "the banner is being rewritten instead"
 ok 0 start typo --actor sam
+ok 1 close db-schema --force "the rollback was checked again"
 ok 0 retract db-schema --reason "the migration was reversible only on an empty table"
 ok 0 history db-schema
 
@@ -370,6 +371,11 @@ ok 0 show V33 --spec
 ok 0 show V33 --output text
 ok 2 show V33 --spec --output text
 ok 0 close V33
+# A task already accepted: nothing to start and nothing to accept, and no
+# --force reaches either.
+ok 1 close V33
+ok 1 start V33
+ok 1 start V33 --force "one more look"
 ok 0 retract V33 --reason "the shard sum was wrong after all"
 ok 0 close V33
 # --force: it waives every refusal standing at that moment, takes the reason as

@@ -198,9 +198,9 @@ func writeExceptions(w io.Writer, b task.Board, id string) {
 	writeRefusals(w, "the start gate refuses", task.StartRefusals(b, id))
 	writeRefusals(w, "the acceptance gate refuses", task.CloseRefusals(b, id, nil))
 	// What record refuses gets no heading of its own. Its one refusal is the
-	// acceptance gate's first question under the same predicate and now under
-	// the same name (task/gate.go, RecordRefusals), so a heading for it would
-	// print the acceptance gate's own line a second time.
+	// acceptance gate's first question (task/gate.go, RecordRefusals), so a
+	// heading for it would print that gate's own line a second time -- or, on a
+	// task already accepted, say under a second name that the work is over.
 }
 
 // reach is how far one recorded override goes, as the one sentence that
@@ -219,10 +219,10 @@ func reach(name string) string {
 // writeRefusals writes one gate's answer as things stand, a refusal to a line
 // and each with the name an override records it under.
 //
-// THE ONE NAME THAT IS NOT TO BE COPIED SAYS SO HERE. A reader is told to put
-// the name in the parentheses on a --force, and `unadded` is the one refusal no
-// override reaches, so the line that offers the name carries the note and the
-// act that does get past it (task/gate.go, Refusal.Unwaivable). Leaving it to
+// A NAME THAT IS NOT TO BE COPIED SAYS SO HERE. A reader is told to put the
+// name in the parentheses on a --force, and no override reaches `unadded` or
+// `accepted`, so the line that offers the name carries the note and the act that
+// does get past it (task/gate.go, Refusal.Unwaivable). Leaving it to
 // the refusal a force then meets would be the reading the carry hole was read
 // with: a name among a gate's refusals, and nothing beside it saying what the
 // next act does about a force naming it.

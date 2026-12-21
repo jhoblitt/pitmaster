@@ -29,8 +29,9 @@ import (
 // it turns on what the fact is about rather than on the name (carries).
 //
 // Whether a refusal may be waived AT ALL is a third question about the same
-// kind, and one refusal answers no: a task the board does not hold is not a
-// judgment anybody can take an exception to (forceable).
+// kind, and two refusals answer no: a task the board does not hold, and one
+// already accepted. Neither leaves an act for an exception to let through
+// (forceable).
 
 // ErrRefused reports a gate that would not act. It is the exit-code contract's
 // refusal, as against a usage error, so a caller can tell the two apart
@@ -80,11 +81,21 @@ const (
 	// exists and is never reported -- the silent loss this design refuses
 	// everywhere else.
 	//
-	// It is the one refusal no --force waives, and the only one (forceable).
-	// Nothing coherent is being excepted: a task the board does not hold is not
+	// No --force waives it (forceable). Nothing coherent is being excepted: a task the board does not hold is not
 	// a judgment anybody can take an exception to, and waiving it wrote the
 	// board a row for a task nobody ever added.
 	RefusalUnadded RefusalKind = "unadded"
+
+	// RefusalAccepted reports a start or a close of a task that is already
+	// done. The acceptance stands, so a second close would record a second one
+	// over it, and a start would leave the task done and hand its claim to
+	// whoever typed it, which is the claim a retraction puts back to work.
+	//
+	// It is a kind of its own rather than RefusalUnclaimed because the two call
+	// for different work. A task nobody holds is started, and a close of one may
+	// be forced; this one has nothing to start or accept until its acceptance is
+	// withdrawn, so no --force waives it (forceable).
+	RefusalAccepted RefusalKind = "accepted"
 
 	// RefusalIncomplete reports a task whose definition says nothing about
 	// what finishing it means. A task with no acceptance criteria is refused a
@@ -173,7 +184,7 @@ const (
 // the source; a kind added there and left out here is caught when the package
 // loads, because the one table keyed by kind has to answer for every one.
 var refusalKinds = []RefusalKind{
-	RefusalUnadded, RefusalIncomplete, RefusalBlocked, RefusalViolated,
+	RefusalUnadded, RefusalAccepted, RefusalIncomplete, RefusalBlocked, RefusalViolated,
 	RefusalUndeclared, RefusalClaimed, RefusalUnclaimed, RefusalUncovered,
 }
 
@@ -242,6 +253,10 @@ var carries = map[RefusalKind]bool{
 	// binary recorded over it. The honest answer is that it carries nothing,
 	// there being no act on a task that does not exist for it to cover.
 	RefusalUnadded: false,
+
+	// The task is already accepted, and no --force waives that either, so there
+	// is no override of it to carry.
+	RefusalAccepted: false,
 }
 
 // forceability is what --force may do about a refusal of one kind.
@@ -265,13 +280,17 @@ type forceability struct {
 // ever anything to record. A kind nothing can waive has no reach to answer for,
 // and reading the two as one is what left `unadded` forceable.
 //
-// THE PRINCIPLE: an override is an exception somebody means, so there has to be
-// a judgment to take it to. Every fact a gate raises about a task the board
-// HOLDS is such a judgment, whatever the fact is about -- that is the whole of
-// the hatch's reach. `unadded` is not: it says the board holds no such task, so
-// there is no judgment about it and no state for an exception to stand on.
+// THE PRINCIPLE: an override is an exception somebody means, and it lets
+// through an act a gate is holding up. So there has to be a judgment to take it
+// to, and an act for it to let through. Two facts leave one of those missing.
+// `unadded` says the board holds no such task, so there is no judgment about it
+// and no state for an exception to stand on. `accepted` says the task is done,
+// so there is no act: accepting it again changes nothing, and work on it is
+// over until the acceptance is withdrawn, which is retract's act and carries its
+// own reason. It is the reason Retract gives for its own refusal, met from the
+// other side.
 //
-// Forcing it wrote the board a row for a task nobody added -- claimed, counted
+// Forcing `unadded` wrote the board a row for a task nobody added -- claimed, counted
 // in the totals, no title, `forced_over: [unadded, incomplete]` -- and a later
 // `add` of the same id folded it to a draft without clearing the mark, so a task
 // that was only ever a typo wore `!forced` for the life of the board (owner,
@@ -280,7 +299,7 @@ type forceability struct {
 // The way past a task the board does not hold is `add`, the one act that makes a
 // task exist.
 //
-// Only the start gate could reach it. `close`, `record` and `depend` on a task
+// Only the start gate reaches `unadded`. `close`, `record` and `depend` on a task
 // the board does not hold are refused by Board.Validate before a gate is asked,
 // which is a malformed call rather than a refusal anybody can force past
 // (board.go, (*working).defined), and Start is the one verb that does not ask it.
@@ -291,8 +310,8 @@ type forceability struct {
 // reason doubled again: a kind nobody answered for would be a gate quietly
 // waivable rather than a status reported wrongly.
 var forceable = map[RefusalKind]forceability{
-	// Each of these is a fact about a task the board holds, so each is a
-	// judgment an override can except. What a waiver of one REACHES afterwards
+	// Each of these holds up an act on a task the board holds and nobody has
+	// accepted, so each is a judgment an override can except. What a waiver of one REACHES afterwards
 	// is the separate question (carries).
 	RefusalIncomplete: {waivable: true},
 	RefusalBlocked:    {waivable: true},
@@ -305,6 +324,9 @@ var forceable = map[RefusalKind]forceability{
 	// The board holds no such task, so there is no judgment to take an
 	// exception to and nothing for the exception to be recorded against.
 	RefusalUnadded: {instead: "the way past is add, which is the one act that makes a task exist"},
+
+	// The acceptance stands, so there is no act for an exception to let through.
+	RefusalAccepted: {instead: "the way past is retract, which is what withdraws an acceptance"},
 }
 
 func init() {
@@ -386,12 +408,12 @@ func (r Refusal) Name() string {
 
 // Unwaivable is the one sentence that says no --force reaches this refusal, and
 // what gets past it instead. It is empty for every refusal a --force waives,
-// which is all but one of them (forceable).
+// which is all but two of them (forceable).
 //
 // It is said wherever such a refusal is printed, for the reason every reading of
 // an override says how far that override reaches: a reader is told to copy the
-// name in the parentheses into --force, so the one name that is not to be copied
-// has to say so where it is read rather than only when the force is refused
+// name in the parentheses into --force, so a name that is not to be copied has
+// to say so where it is read rather than only when the force is refused
 // (cli/brief.go, writeRefusals; design, "What a waiver reaches").
 func (r Refusal) Unwaivable() string {
 	if instead := forceable[r.Kind].instead; instead != "" {
@@ -465,17 +487,19 @@ func (f Folded) Board() Board { return f.board }
 // at once: an implementer meeting three of them needs all three in front of it
 // rather than one per round trip, and used to have to name one per invocation.
 // What it waives is what is standing in front of THIS act; what a waiver reaches
-// afterwards is carries. This is the one gate that raises `unadded`, which no
-// --force waives, so a start of a task the board does not hold is refused with
-// or without the flag (forceable).
+// afterwards is carries. A start of a task the board does not hold, and of one
+// already accepted, is refused with or without the flag (forceable).
 // The order runs from the reasons a reader can do nothing about to the ones
-// they can: that the task is not on the board, that nobody said what finishing
-// it means, what it waits for, and who holds it.
+// they can: that the task is not on the board or is already done, that nobody
+// said what finishing it means, what it waits for, and who holds it.
 func StartRefusals(b Board, id string) []Refusal {
 	var out []Refusal
 	if !b.Declares(id) {
 		out = append(out, Refusal{Kind: RefusalUnadded, Msg: fmt.Sprintf(
 			"the board holds no task %s, so there is nothing to start", id)})
+	}
+	if b.Status(id) == StatusDone {
+		out = append(out, alreadyAccepted(id, "start"))
 	}
 	if def, _ := b.Def(id); len(def.Criteria) == 0 {
 		out = append(out, Refusal{Kind: RefusalIncomplete, Msg: id +
@@ -505,10 +529,13 @@ func StartRefusals(b Board, id string) []Refusal {
 // log and nothing in the act answers. Pass none to ask what the board alone
 // says, which is what Unlapsed and a report do.
 //
-// It is one list and not two because every refusal here is one --force waives.
-// `uncovered` is among them -- the way past a criterion nobody answered is an
-// answer, which the log keeps and a reader can weigh, and the hatch is there for
-// the task whose criterion has stopped being answerable at all.
+// A task already accepted is refused as that and not as unclaimed, and the rest
+// of the list is still asked: Unlapsed reads it to say which of the overrides an
+// acceptance was made over still hold.
+//
+// `uncovered` is one --force waives: the way past a criterion nobody answered is
+// an answer, which the log keeps and a reader can weigh, and the hatch is there
+// for the task whose criterion has stopped being answerable at all.
 func CloseRefusals(b Board, id string, recording []Result) []Refusal {
 	var out []Refusal
 	if !b.Declares(id) {
@@ -520,7 +547,11 @@ func CloseRefusals(b Board, id string, recording []Result) []Refusal {
 	// accept. It is the status and not a claimant on the state, as in
 	// StartRefusals: the fold keeps the claimant of a task that has since
 	// merged or been accepted (fold.go, State.Claimant).
-	if status := b.Status(id); status != StatusInProgress {
+	switch status := b.Status(id); status {
+	case StatusInProgress:
+	case StatusDone:
+		out = append(out, alreadyAccepted(id, "accept"))
+	default:
 		out = append(out, Refusal{Kind: RefusalUnclaimed, Msg: fmt.Sprintf(
 			"%s is %s and nobody is working on it, so there is no work to accept", id, statusName(status))})
 	}
@@ -543,6 +574,13 @@ func CloseRefusals(b Board, id string, recording []Result) []Refusal {
 	return out
 }
 
+// alreadyAccepted is the refusal both gates raise about a task that is done,
+// naming what there is nothing left to do.
+func alreadyAccepted(id, act string) Refusal {
+	return Refusal{Kind: RefusalAccepted, Msg: fmt.Sprintf(
+		"%s is already accepted, so there is nothing to %s", id, act)}
+}
+
 // RecordRefusals is every reason a result may not be recorded against a task:
 // whether there is work in progress to record it against. It is the acceptance
 // gate's first question asked at the earlier moment, and it is the whole of the
@@ -555,8 +593,8 @@ func CloseRefusals(b Board, id string, recording []Result) []Refusal {
 // against trees that have since moved (Record). What the answers add up to is
 // the acceptance gate's question and is asked once, there.
 //
-// The refusal is the one the acceptance gate raises, under the one name both
-// verbs' question has: whether anybody is working on the task is one fact
+// The refusal is the one the acceptance gate raises about a task that is not
+// done, under the one name both verbs' question has: whether anybody is working on the task is one fact
 // (RefusalUnclaimed). One name is not one waiver -- it does not carry, because
 // accepting work nobody did is a judgment of its own (carries) -- and the name
 // is what keeps the two verbs agreeing about what a claim IS.
@@ -1198,8 +1236,8 @@ func raises(refusals []Refusal, name string) bool {
 }
 
 // refused is the error a gate answers with when it will not act: every reason,
-// each carrying the name an override records it under, and -- for the one kind
-// no override reaches -- what gets past it instead.
+// each carrying the name an override records it under, and -- for a kind no
+// override reaches -- what gets past it instead.
 //
 // It is the answer whether or not a --force was given. A force that named a
 // refusal nothing waives changed nothing about the board, so it gets the gate's

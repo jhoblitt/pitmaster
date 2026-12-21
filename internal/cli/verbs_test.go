@@ -1274,6 +1274,24 @@ results:
 			}
 		})
 
+		DescribeTable("refuses an act on a task already accepted, and leaves the log as it was",
+			func(rest ...string) {
+				Expect(invoke(args("close", "S1", "--force", "first")...).code).To(Equal(0))
+				before := git(repo, "rev-parse", task.BranchRef(task.DefaultBranch))
+
+				got := invoke(args(rest...)...)
+				Expect(got.code).To(Equal(1), "stdout: %s, error: %v", got.stdout, got.err)
+				Expect(got.stdout).To(BeEmpty())
+				Expect(got.err).To(MatchError(ContainSubstring("S1 is already accepted")))
+				Expect(got.err).To(MatchError(ContainSubstring("retract")))
+				Expect(git(repo, "rev-parse", task.BranchRef(task.DefaultBranch))).To(Equal(before))
+			},
+			Entry("close", "close", "S1"),
+			Entry("close --force", "close", "S1", "--force", "second"),
+			Entry("start", "start", "S1"),
+			Entry("start --force", "start", "S1", "--force", "second"),
+		)
+
 		// A reader is told to copy the name in the parentheses onto a --force,
 		// so the one name that is not to be copied says so on the line that
 		// offers it rather than only when the force is refused (cli/brief.go,

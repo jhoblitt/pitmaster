@@ -554,13 +554,16 @@ var transitions = map[pair]outcome{
 	{StatusDone, CriteriaSet}: keep,
 	{StatusDone, Tagged}:      keep,
 	{StatusDone, Untagged}:    keep,
-	{StatusDone, Started}:     keep, // the claimant changes; the judgment does not
-	{StatusDone, Stopped}:     keep,
-	{StatusDone, Recorded}:    keep,
-	{StatusDone, Closed}:      to(StatusDone), // a second judgment supersedes, and pins its own criteria
-	{StatusDone, Shipped}:     keep,           // a follow-up pull request merging after acceptance
-	{StatusDone, Retracted}:   backToPrior,
-	{StatusDone, Forced}:      keep,
+	// Both gates refuse a done task, so these two answer for a log an older
+	// binary wrote: a start changes the claimant and not the judgment, and a
+	// second judgment supersedes and pins its own criteria.
+	{StatusDone, Started}:   keep,
+	{StatusDone, Stopped}:   keep,
+	{StatusDone, Recorded}:  keep,
+	{StatusDone, Closed}:    to(StatusDone),
+	{StatusDone, Shipped}:   keep, // a follow-up pull request merging after acceptance
+	{StatusDone, Retracted}: backToPrior,
+	{StatusDone, Forced}:    keep,
 }
 
 // statuses is the whole domain of the status table's first key.
