@@ -44,6 +44,19 @@ func seeded(repo string, events ...task.Event) (*task.Log, task.Folded) {
 	return l, d
 }
 
+// acceptedWith is a task's life up to an acceptance, with its one criterion
+// answered.
+func acceptedWith(id, criterion string) []task.Event {
+	return []task.Event{
+		withCriteria(id, criterion),
+		act(id, task.Started),
+		{Task: id, Kind: task.Recorded, Actor: "specs", Results: []task.Result{
+			{Criterion: criterion, Data: map[string]any{"exit": 0}},
+		}},
+		act(id, task.Closed),
+	}
+}
+
 // gateStart, gateRecord and gateClose run a gate verb with no override and
 // answer with the error alone. Most specs here are about what a gate refuses
 // rather than about what a force waived, and the verbs answer with both because
@@ -565,6 +578,8 @@ var _ = Describe("the gates", func() {
 				task.Refusal{Kind: task.RefusalViolated, Subject: "V33"}, ""),
 			Entry("a task the board does not hold", task.Refusal{Kind: task.RefusalUnadded},
 				"no --force waives it: the way past is add, which is the one act that makes a task exist"),
+			Entry("a task already accepted", task.Refusal{Kind: "accepted"},
+				"no --force waives it: the way past is retract, which is what withdraws an acceptance"),
 		)
 
 		// THE DEFECT: `start <id> --force <why>` on an id the board did not hold
@@ -636,6 +651,54 @@ var _ = Describe("the gates", func() {
 			}),
 		)
 
+		// An accepted task has no act for an override to let through: the
+		// acceptance stands, and a second one -- or a start of work that is
+		// over -- would put in the log an act that did not happen.
+		DescribeTable("reaches no act on a task already accepted, and writes nothing at all",
+			func(act func(*task.Log, task.Folded, task.Force) error) {
+				l, d := seeded(repo, acceptedWith("T-9", "c")...)
+				before := l.Tip()
+				for _, force := range []task.Force{"", "a second judgment"} {
+					err := act(l, d, force)
+					Expect(err).To(MatchError(task.ErrRefused), "with --force %q", string(force))
+					Expect(err).To(MatchError(ContainSubstring("(accepted)")))
+					Expect(err).To(MatchError(ContainSubstring("T-9 is already accepted")))
+					Expect(err).To(MatchError(ContainSubstring("no --force waives it: the way past is retract")))
+				}
+				Expect(plumb(repo, "", "rev-parse", task.BranchRef(task.DefaultBranch))).To(Equal(before))
+			},
+			Entry("close", func(l *task.Log, d task.Folded, force task.Force) error {
+				_, err := task.Close(l, d, "T-9", "somebody else", nil, force)
+				return err
+			}),
+			Entry("start", func(l *task.Log, d task.Folded, force task.Force) error {
+				_, err := task.Start(l, d, "T-9", "somebody else", force)
+				return err
+			}),
+		)
+
+		It("lets a task be closed again once its acceptance is withdrawn", func() {
+			l, d := seeded(repo, acceptedWith("T-9", "c")...)
+			_, err := task.Retract(l, d, "T-9", "specs", "the evidence was wrong")
+			Expect(err).NotTo(HaveOccurred())
+			withdrawn, err := task.FoldLog(l)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(gateClose(l, withdrawn, "T-9", "specs", nil)).To(Succeed())
+		})
+
+		// The refusal of a second close is about the act and not about the
+		// overrides the first was made over, which go on being reported.
+		It("still reports the overrides an acceptance was made over", func() {
+			l, d := seeded(repo, withCriteria("T-9", "c"))
+			waived, err := task.Close(l, d, "T-9", "specs", nil, "nobody here can answer it")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(waived).To(Equal([]string{"unclaimed", "uncovered:c"}))
+
+			after, err := task.FoldLog(l)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(task.Unlapsed(after.Board(), "T-9")).To(Equal(waived))
+		})
+
 		// THE PRINCIPLE, pinned per kind: a waiver carries when the fact is
 		// about something outside the task, and is asked again when it is about
 		// the task's own completeness. A table keyed on "is it the same fact"
@@ -652,6 +715,7 @@ var _ = Describe("the gates", func() {
 			Entry("a criterion nothing answers", "uncovered:scripts", false),
 			Entry("an edge broken on arrival", "violated:V33", false),
 			Entry("a task the board does not hold", "unadded", false),
+			Entry("a task already accepted", "accepted", false),
 			Entry("a name an older binary wrote", "start:blocked:V33", false),
 		)
 

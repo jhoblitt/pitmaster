@@ -77,9 +77,9 @@ func newStartCmd(v *viper.Viper) *cobra.Command {
 		Short: "start a task, and print its brief",
 		Long: `start records that this actor has taken up a task.
 
-The gate refuses a task the board does not hold, one nobody has written
-criteria for, one whose dependencies are not done, and one somebody else is
-already working on. Every refusal it raised is printed with the name an
+The gate refuses a task the board does not hold, one already accepted, one
+nobody has written criteria for, one whose dependencies are not done, and one
+somebody else is already working on. Every refusal it raised is printed with the name an
 override records it under.
 
 A start that lands prints the task's brief, which is what show prints: a
@@ -92,10 +92,11 @@ reason is the flag's value, so a force always carries one. A --force on a start
 the gate refuses nothing about is an error: there would be nothing to override,
 and a flag that recorded nothing would read as an override the log holds.
 
-It does not waive unadded, which is this gate's own and the one refusal no
-override reaches. A task the board does not hold is not a judgment anybody can
-take an exception to, so a start of one is refused with the flag exactly as it
-is without it, and the way past is add -- the one act that makes a task exist.
+It does not waive unadded or accepted, and a start of either task is refused
+with the flag exactly as it is without it. A task the board does not hold is not
+a judgment anybody can take an exception to, and the way past is add -- the one
+act that makes a task exist. A task already accepted has no work to take up, and
+the way past is retract, which is what withdraws an acceptance.
 
 Only a dependency's override reaches the acceptance gate. blocked and undeclared
 are about another task, which nothing done here changes, so a dependency forced
@@ -301,6 +302,10 @@ records each by name as its own event beside the acceptance. A dependency this
 task's start was forced past is already covered, so a close does not meet the
 same dependency twice; everything else this gate asks is its own judgment and is
 asked here whatever an earlier act waived.
+
+It does not waive accepted. A task already done has nothing left to accept, so a
+second close is refused with or without the flag and writes nothing: retract is
+what withdraws an acceptance, and the task can be closed again after it.
 
 Nothing here judges an answer. exit: 0 is as acceptable to the gate as exit:
 1, and what checks the answers is a person reading them before closing.`,
@@ -1046,7 +1051,7 @@ the branch the verbs were already told about.`,
 // another flag.
 func addForceFlag(cmd *cobra.Command) {
 	cmd.Flags().String("force", "",
-		"waive what this verb refuses, recording each refusal by name and this as the reason; nothing waives unadded")
+		"waive what this verb refuses, recording each refusal by name and this as the reason; nothing waives unadded or accepted")
 }
 
 // forced reads the override the call carries.

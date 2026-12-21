@@ -733,7 +733,7 @@ expectation between one act and the next is that its own work moved, and each ac
 that meets one carries its own `--force`. Every reading that lists an override
 says which it is.
 
-The kind is what it refused on, and there are eight. The `--force` column is the
+The kind is what it refused on, and there are nine. The `--force` column is the
 kind's own answer to whether an override may waive it at all, which is a
 different question from whether a waiver of it carries:
 
@@ -747,6 +747,7 @@ different question from whether a waiver of it carries:
 | `unclaimed` | waives it | nobody is working on the task, so there is nothing to record a result against or to accept. `record` and `close` both ask it, and an override does not carry: accepting work nobody did is its own judgment. |
 | `uncovered` | waives it | one acceptance criterion has no answer, named as the subject. `close` alone, and an override does not carry to a close made after a `retract`. |
 | `unadded` | **never** | the board holds no such task, so there is no judgment to take an exception to. No override reaches it: a `--force` that would waive it is refused, and the way past is `add` — the one act that makes a task exist. |
+| `accepted` | **never** | the task is already done, so there is nothing to start and nothing to accept. Both gates ask it. The way past is `retract`, which withdraws the acceptance; a second `close` or a `start` before that writes nothing, whatever flag is on it. |
 
 `undeclared` and `unadded` are both reachable only through a log written by
 something other than these verbs, or by asking about an id that was never added:
@@ -755,7 +756,7 @@ verb that acts on one. So `start <id>` on an id nobody added is the gate's
 `unadded`, while `close <id>` and `record <id>` on one are a malformed call and
 exit `2` before a gate is asked — for those two it is a refusal `show` reports
 and nothing reaches. `undeclared` is forceable and lapses like every other
-refusal; `unadded` is the one that is not, so `start <id> --force <why>` on an id
+refusal; `unadded` is not, so `start <id> --force <why>` on an id
 nobody added is refused exactly as the start without the flag was, exit `1`, and
 the board stays as it was:
 
@@ -785,10 +786,10 @@ would be nothing to override, and a flag that recorded nothing while the act
 succeeded would read as an override the log holds. Run the verb, read what it
 refuses, and run it again with `--force <why>`.
 
-**A `--force` that would waive `unadded` is refused**, exit `1`, and it refuses
-the act whole: a force that may not record one of its exceptions records none of
-them, so a refusal the flag could have waived is left standing beside the one it
-could not. That is a refusal and not a usage error because the board's answer
+**A `--force` that would waive `unadded` or `accepted` is refused**, exit `1`,
+and it refuses the act whole: a force that may not record one of its exceptions
+records none of them, so a refusal the flag could have waived is left standing
+beside the one it could not. That is a refusal and not a usage error because the board's answer
 about the task is the one it gave before the flag was typed.
 
 **`--force` is read from the command line and nowhere else** — not from
@@ -812,9 +813,16 @@ started typo
 **Reopening an accepted task** is `retract`, which withdraws the judgment and
 nothing else. It does not cascade: whatever had already started on the strength
 of that judgment is reported and left exactly as it is, because unwinding other
-people's work is a decision for a person.
+people's work is a decision for a person. It is the only way back in: a `start`
+or a `close` of a task that is already done is refused, with or without
+`--force`.
 
 ```console
+$ pitmaster close db-schema --force "the rollback was checked again"
+pitmaster: the gate refused: the acceptance gate refuses db-schema: db-schema is already accepted, so there is nothing to accept (accepted), and no --force waives it: the way past is retract, which is what withdraws an acceptance
+$ echo $?
+1
+
 $ pitmaster retract db-schema --reason "the migration was reversible only on an empty table"
 withdrew the judgment on db-schema: the migration was reversible only on an empty table
 these had already started on it, and nothing was done to them:
@@ -1053,7 +1061,7 @@ shipment whose pull request was later reverted stays, and the revert's own pull
 request is the next event.
 
 **A shipped task is accepted by starting it and closing it**, like any other.
-`close` refuses anything that is not in progress, as `close:unclaimed`, so
+`close` refuses one nobody has started, as `unclaimed`, so
 somebody takes the claim first — which is the point, since accepting merged work
 is a judgment somebody makes rather than a consequence of the merge.
 
