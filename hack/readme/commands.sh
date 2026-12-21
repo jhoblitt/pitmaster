@@ -224,6 +224,10 @@ ok 1 close rotate-key
 
 # "Reading a task, and acting on what it says"
 ok 0 show typo --output text
+# The one refusal no override reaches, shown where the guide states the kinds.
+# The force is refused, exit 1 as the unforced start would have been, and no row
+# for a task nobody added is written -- which the forced start used to leave.
+ok 1 start ghost --force "it exists somewhere else"
 ok 0 stop typo --reason "the banner is being rewritten instead"
 ok 0 start typo --actor sam
 ok 0 retract db-schema --reason "the migration was reversible only on an empty table"

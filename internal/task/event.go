@@ -151,6 +151,72 @@ const (
 	Forced EventKind = "forced"
 )
 
+// verbs is the verb somebody types to produce an event of each kind.
+//
+// A KIND IS NOT A VERB. Every kind is past tense, because it records what
+// happened, so a sentence about what cannot happen needs the verb instead: the
+// kind rendered where the verb belonged printed "there is nothing to closed",
+// "there is nothing to recorded" and, worst of the seven, "there is nothing to
+// criteria_set" (owner, 2026-12-21; board.go, (*working).defined, which is the
+// one message that was built that way).
+//
+// Forced is the one kind no verb of its own writes, so its answer is empty:
+// --force is a flag on the act it permitted, and that act's own event is the
+// one behind it in the log (design, "There is no force verb"). Naming a `force`
+// verb here would send a reader to a command this binary removed. No message
+// about an act can reach it either, the board having nothing to say about a
+// forced event (board.go, admit), and verbOf panics rather than printing the
+// empty answer into a sentence.
+//
+// Shipped's verb is sync, which is the only writer of that kind
+// (freshness.go, shipmentsIn).
+//
+// It is total over the kinds and checked when the package loads, as the fold's
+// tables are: a kind with no verb is not a status reported wrongly but a
+// sentence that names nothing.
+var verbs = map[EventKind]string{
+	Added:       "add",
+	Depended:    "depend",
+	Undepended:  "undepend",
+	CriteriaSet: "criteria",
+	Tagged:      "tag",
+	Untagged:    "untag",
+	Started:     "start",
+	Stopped:     "stop",
+	Recorded:    "record",
+	Closed:      "close",
+	Shipped:     "sync",
+	Retracted:   "retract",
+	Forced:      "",
+}
+
+func init() {
+	for _, kind := range kinds {
+		if _, ok := verbs[kind]; !ok {
+			panic(fmt.Sprintf("task: nothing says which verb writes an event of kind %q", kind))
+		}
+	}
+	if len(verbs) != len(kinds) {
+		panic(fmt.Sprintf("task: the verb table holds %d answers for %d kinds, so one of them names a kind the log does not hold",
+			len(verbs), len(kinds)))
+	}
+	if verbs[Forced] != "" {
+		panic("task: --force is a flag on the act it permitted, so no verb of its own writes a forced event")
+	}
+}
+
+// verbOf is the verb a message names when it has an event and needs the act
+// somebody typed. A kind no verb writes is a defect in the caller rather than
+// something a log held -- the kinds are frozen and the table is checked when
+// the package loads -- so it panics rather than leaving a hole in a sentence.
+func verbOf(k EventKind) string {
+	verb, ok := verbs[k]
+	if !ok || verb == "" {
+		panic(fmt.Sprintf("task: nothing says which verb writes an event of kind %q", k))
+	}
+	return verb
+}
+
 // ErrSchemaTooNew reports an event written to a newer schema than this binary
 // knows.
 var ErrSchemaTooNew = errors.New("event schema is newer than this binary understands")

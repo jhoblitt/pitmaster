@@ -86,6 +86,11 @@ reason is the flag's value, so a force always carries one. A --force on a start
 the gate refuses nothing about is an error: there would be nothing to override,
 and a flag that recorded nothing would read as an override the log holds.
 
+It does not waive unadded, which is this gate's own and the one refusal no
+override reaches. A task the board does not hold is not a judgment anybody can
+take an exception to, so a start of one is refused with the flag exactly as it
+is without it, and the way past is add -- the one act that makes a task exist.
+
 Only a dependency's override reaches the acceptance gate. blocked and undeclared
 are about another task, which nothing done here changes, so a dependency forced
 past here is one the close finds covered. Every other fact is about this task's
@@ -1035,7 +1040,7 @@ the branch the verbs were already told about.`,
 // another flag.
 func addForceFlag(cmd *cobra.Command) {
 	cmd.Flags().String("force", "",
-		"waive whatever this verb refuses, recording each refusal by name and this as the reason")
+		"waive what this verb refuses, recording each refusal by name and this as the reason; nothing waives unadded")
 }
 
 // forced reads the override the call carries.

@@ -1244,6 +1244,48 @@ results:
 				"--force", "nothing is refused"),
 		)
 
+		// THE DEFECT: this succeeded, exit 0, having first printed the two
+		// refusals it waived. The board then carried a row for a task nobody
+		// added -- claimed, counted in the totals, no title -- and the `add`
+		// below folded it to a draft without clearing `!forced`, so a task that
+		// was only ever a typo wore the mark for the life of the board (owner,
+		// 2026-12-21).
+		It("refuses a start of a task the board does not hold, and leaves the board as it was", func() {
+			before := boardOf()
+			got := invoke(args("start", "E-9", "--force", "it exists somewhere else")...)
+			Expect(got.code).To(Equal(1), "error: %v", got.err)
+			Expect(got.err.Error()).To(ContainSubstring("(unadded)"))
+			Expect(got.err.Error()).To(ContainSubstring(
+				"no --force waives it: the way past is add, which is the one act that makes a task exist"))
+			Expect(boardOf()).To(Equal(before), "the board moved under a refusal")
+
+			// And the way past leaves a task with nothing on it, where the
+			// forced start left one wearing a mark nothing ever cleared.
+			Expect(invoke(args("add", "E-9", "a title typed later")...).code).To(Equal(0))
+			added := boardOf()
+			Expect(added.Totals.Forced).To(BeZero())
+			Expect(added.Tasks).To(ContainElement(HaveField("ID", "E-9")))
+			for _, row := range added.Tasks {
+				if row.ID == "E-9" {
+					Expect(row.Forced).To(BeFalse())
+					Expect(row.ForcedOver).To(BeEmpty())
+					Expect(row.State).To(Equal(task.StatusDraft))
+				}
+			}
+		})
+
+		// A reader is told to copy the name in the parentheses onto a --force,
+		// so the one name that is not to be copied says so on the line that
+		// offers it rather than only when the force is refused (cli/brief.go,
+		// writeRefusals).
+		It("says so on the gate's own line, where the name is read", func() {
+			got := invoke(args("show", "E-9", "--output", "text")...)
+			Expect(got.code).To(Equal(0), "error: %v", got.err)
+			Expect(got.stdout).To(ContainSubstring(
+				"so there is nothing to start (unadded)\n" +
+					"    no --force waives it: the way past is add"))
+		})
+
 		// The brief said one thing and the close did another: a task with no
 		// criteria reached `done` in two commands, its own brief having printed
 		// the acceptance gate refusing `incomplete`. A reader had nothing in

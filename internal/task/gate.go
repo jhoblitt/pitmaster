@@ -27,6 +27,10 @@ import (
 // saw it, so nobody types one exception per gate for one judgment -- but
 // whether a recorded override reaches a LATER act is a separate question, and
 // it turns on what the fact is about rather than on the name (carries).
+//
+// Whether a refusal may be waived AT ALL is a third question about the same
+// kind, and one refusal answers no: a task the board does not hold is not a
+// judgment anybody can take an exception to (forceable).
 
 // ErrRefused reports a gate that would not act. It is the exit-code contract's
 // refusal, as against a usage error, so a caller can tell the two apart
@@ -75,6 +79,11 @@ const (
 	// and invents none, so an event that landed on one would be state that
 	// exists and is never reported -- the silent loss this design refuses
 	// everywhere else.
+	//
+	// It is the one refusal no --force waives, and the only one (forceable).
+	// Nothing coherent is being excepted: a task the board does not hold is not
+	// a judgment anybody can take an exception to, and waiving it wrote the
+	// board a row for a task nobody ever added.
 	RefusalUnadded RefusalKind = "unadded"
 
 	// RefusalIncomplete reports a task whose definition says nothing about
@@ -228,10 +237,74 @@ var carries = map[RefusalKind]bool{
 	// re-declaration after an undepend is its own decision (RefusalViolated).
 	RefusalViolated: false,
 
-	// The board holds no such task. Nothing coherent is being waived at either
-	// gate -- an act on a task that does not exist is not an exception somebody
-	// can mean -- and it is forceable only because the start gate raises it.
+	// The board holds no such task, and no --force waives that at all
+	// (forceable), so this answers for one name only: an override an older
+	// binary recorded over it. The honest answer is that it carries nothing,
+	// there being no act on a task that does not exist for it to cover.
 	RefusalUnadded: false,
+}
+
+// forceability is what --force may do about a refusal of one kind.
+type forceability struct {
+	// waivable reports that --force may record an override of this kind.
+	waivable bool
+
+	// instead is the act that gets past the fact where no override can, and it
+	// is the sentence such a refusal answers a --force with. It is set exactly
+	// where waivable is false, which init checks: a refusal nothing waives has
+	// to be able to say what does, or the hatch closes on a reader with nowhere
+	// to go.
+	instead string
+}
+
+// forceable answers, per kind, whether --force may waive a refusal of that kind
+// at all.
+//
+// IT IS A DIFFERENT QUESTION FROM carries, asked about the same kind. That one
+// is how far a waiver reaches once it is recorded; this one is whether there was
+// ever anything to record. A kind nothing can waive has no reach to answer for,
+// and reading the two as one is what left `unadded` forceable.
+//
+// THE PRINCIPLE: an override is an exception somebody means, so there has to be
+// a judgment to take it to. Every fact a gate raises about a task the board
+// HOLDS is such a judgment, whatever the fact is about -- that is the whole of
+// the hatch's reach. `unadded` is not: it says the board holds no such task, so
+// there is no judgment about it and no state for an exception to stand on.
+//
+// Forcing it wrote the board a row for a task nobody added -- claimed, counted
+// in the totals, no title, `forced_over: [unadded, incomplete]` -- and a later
+// `add` of the same id folded it to a draft without clearing the mark, so a task
+// that was only ever a typo wore `!forced` for the life of the board (owner,
+// 2026-12-21). The design had already called the waiver incoherent and kept it
+// anyway, which is a description of a defect and not a justification for one.
+// The way past a task the board does not hold is `add`, the one act that makes a
+// task exist.
+//
+// Only the start gate could reach it. `close`, `record` and `depend` on a task
+// the board does not hold are refused by Board.Validate before a gate is asked,
+// which is a malformed call rather than a refusal anybody can force past
+// (board.go, (*working).defined), and Start is the one verb that does not ask it.
+// The answer is per KIND regardless, for carries' reason: a rule each verb
+// applied is how one gate comes to be waivable where another is not.
+//
+// It is total over the kinds and checked when the package loads, for the fold's
+// reason doubled again: a kind nobody answered for would be a gate quietly
+// waivable rather than a status reported wrongly.
+var forceable = map[RefusalKind]forceability{
+	// Each of these is a fact about a task the board holds, so each is a
+	// judgment an override can except. What a waiver of one REACHES afterwards
+	// is the separate question (carries).
+	RefusalIncomplete: {waivable: true},
+	RefusalBlocked:    {waivable: true},
+	RefusalUndeclared: {waivable: true},
+	RefusalClaimed:    {waivable: true},
+	RefusalUnclaimed:  {waivable: true},
+	RefusalUncovered:  {waivable: true},
+	RefusalViolated:   {waivable: true},
+
+	// The board holds no such task, so there is no judgment to take an
+	// exception to and nothing for the exception to be recorded against.
+	RefusalUnadded: {instead: "the way past is add, which is the one act that makes a task exist"},
 }
 
 func init() {
@@ -239,10 +312,24 @@ func init() {
 		if _, ok := carries[kind]; !ok {
 			panic(fmt.Sprintf("task: nothing says whether an override of %q carries to a later act", kind))
 		}
+		answer, ok := forceable[kind]
+		if !ok {
+			panic(fmt.Sprintf("task: nothing says whether a --force waives %q", kind))
+		}
+		if answer.waivable && answer.instead != "" {
+			panic(fmt.Sprintf("task: a --force waives %q, so nothing else is the way past it", kind))
+		}
+		if !answer.waivable && answer.instead == "" {
+			panic(fmt.Sprintf("task: no --force waives %q, and nothing says what gets past it instead", kind))
+		}
 	}
 	if len(carries) != len(refusalKinds) {
 		panic(fmt.Sprintf("task: the carry table holds %d answers for %d kinds, so one of them names a kind that does not exist",
 			len(carries), len(refusalKinds)))
+	}
+	if len(forceable) != len(refusalKinds) {
+		panic(fmt.Sprintf("task: the force table holds %d answers for %d kinds, so one of them names a kind that does not exist",
+			len(forceable), len(refusalKinds)))
 	}
 }
 
@@ -295,6 +382,22 @@ func (r Refusal) Name() string {
 		return string(r.Kind)
 	}
 	return string(r.Kind) + refusalSep + r.Subject
+}
+
+// Unwaivable is the one sentence that says no --force reaches this refusal, and
+// what gets past it instead. It is empty for every refusal a --force waives,
+// which is all but one of them (forceable).
+//
+// It is said wherever such a refusal is printed, for the reason every reading of
+// an override says how far that override reaches: a reader is told to copy the
+// name in the parentheses into --force, so the one name that is not to be copied
+// has to say so where it is read rather than only when the force is refused
+// (cli/brief.go, writeRefusals; design, "What a waiver reaches").
+func (r Refusal) Unwaivable() string {
+	if instead := forceable[r.Kind].instead; instead != "" {
+		return "no --force waives it: " + instead
+	}
+	return ""
 }
 
 // String is the refusal as a line of output: the sentence first, then the name
@@ -362,7 +465,9 @@ func (f Folded) Board() Board { return f.board }
 // at once: an implementer meeting three of them needs all three in front of it
 // rather than one per round trip, and used to have to name one per invocation.
 // What it waives is what is standing in front of THIS act; what a waiver reaches
-// afterwards is carries.
+// afterwards is carries. This is the one gate that raises `unadded`, which no
+// --force waives, so a start of a task the board does not hold is refused with
+// or without the flag (forceable).
 // The order runs from the reasons a reader can do nothing about to the ones
 // they can: that the task is not on the board, that nobody said what finishing
 // it means, what it waits for, and who holds it.
@@ -561,8 +666,20 @@ func (f Force) given() bool { return strings.TrimSpace(string(f)) != "" }
 // hands back the override events to append before the act's own, or the error
 // the act answers with.
 //
-// Three answers, and the fourth combination is the ordinary one: nothing
-// refused and no --force, which is no events and no error.
+// Four answers, and the fifth combination is the ordinary one: nothing refused
+// and no --force, which is no events and no error.
+//
+// A refusal no --force reaches is the fourth, and it refuses the act whole: the
+// override and the act land together or not at all, so a batch that may not
+// record one of its overrides records none of them and writes nothing
+// (forceable). It is the GATE's refusal and not a usage error, because the
+// board's answer about the task is the one it gave before the flag was typed --
+// a flag that turned exit 1 into exit 2 for one unchanged board fact would tell
+// a script the call was malformed when what happened is that the board said no.
+// It is the gate's own sentence for the same reason, every refusal standing and
+// not the one that stopped the force: the answer did not change, and what the
+// reader needs is the note on the line saying that one of them is past no
+// override (Refusal.Unwaivable).
 //
 // The override is one event per refusal waived, and every one of them carries
 // the same reason. That is what keeps one commit to one event over a batch
@@ -579,6 +696,9 @@ func cleared(o op, id, actor string, force Force, refusals []Refusal) ([]Event, 
 	case len(refusals) == 0:
 		return nil, fmt.Errorf("%w: %s refuses nothing about %s; run it again without --force",
 			ErrNothingToForce, refusing(o), Safe(id))
+	}
+	if slices.ContainsFunc(refusals, func(r Refusal) bool { return !waivable(r.Kind) }) {
+		return nil, refused(o, id, refusals)
 	}
 	reason := strings.TrimSpace(string(force))
 	out := make([]Event, 0, len(refusals))
@@ -1060,17 +1180,39 @@ func carriesKind(k RefusalKind) bool {
 	return answer
 }
 
+// waivable is forceable for a kind this package raised, and it panics on one
+// with no answer for carriesKind's reason: the kinds are frozen and the table
+// is checked when the package loads, so a hole here is a defect in this package
+// rather than something a log carried in.
+func waivable(k RefusalKind) bool {
+	answer, ok := forceable[k]
+	if !ok {
+		panic(fmt.Sprintf("task: nothing says whether a --force waives %q", k))
+	}
+	return answer.waivable
+}
+
 // raises reports whether one of the refusals goes by name.
 func raises(refusals []Refusal, name string) bool {
 	return slices.ContainsFunc(refusals, func(r Refusal) bool { return r.Name() == name })
 }
 
 // refused is the error a gate answers with when it will not act: every reason,
-// each carrying the name an override records it under.
+// each carrying the name an override records it under, and -- for the one kind
+// no override reaches -- what gets past it instead.
+//
+// It is the answer whether or not a --force was given. A force that named a
+// refusal nothing waives changed nothing about the board, so it gets the gate's
+// own sentence, and the note on the line is what says the flag reached none of
+// it (cleared, Refusal.Unwaivable).
 func refused(o op, id string, refusals []Refusal) error {
 	lines := make([]string, 0, len(refusals))
 	for _, r := range refusals {
-		lines = append(lines, r.String())
+		line := r.String()
+		if note := r.Unwaivable(); note != "" {
+			line += ", and " + note
+		}
+		lines = append(lines, line)
 	}
 	return fmt.Errorf("%w: %s refuses %s: %s", ErrRefused, refusing(o), Safe(id), strings.Join(lines, "; "))
 }

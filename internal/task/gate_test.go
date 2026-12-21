@@ -539,6 +539,103 @@ var _ = Describe("the gates", func() {
 			Expect(l.Tip()).To(Equal(before))
 		})
 
+		// THE OTHER QUESTION about a kind, and it is not the carry one: whether
+		// a --force may waive a refusal of that kind AT ALL. Every fact a gate
+		// raises about a task the board HOLDS is a judgment somebody can take an
+		// exception to; `unadded` says the board holds no such task, so there is
+		// no judgment to take one to. Pinned per kind, and the answer for one
+		// that may not be waived is the act that does get past it.
+		DescribeTable("says, per kind, whether a --force waives it at all",
+			func(r task.Refusal, want string) {
+				Expect(r.Unwaivable()).To(Equal(want), "a --force of %s", r.Name())
+			},
+			Entry("nobody wrote down what finishing this means",
+				task.Refusal{Kind: task.RefusalIncomplete}, ""),
+			Entry("a dependency that is not done",
+				task.Refusal{Kind: task.RefusalBlocked, Subject: "V33"}, ""),
+			Entry("a dependency naming no task",
+				task.Refusal{Kind: task.RefusalUndeclared, Subject: "BC-99"}, ""),
+			Entry("somebody else holds the claim",
+				task.Refusal{Kind: task.RefusalClaimed, Subject: "an implementer"}, ""),
+			Entry("nobody is working on it",
+				task.Refusal{Kind: task.RefusalUnclaimed}, ""),
+			Entry("a criterion nothing answers",
+				task.Refusal{Kind: task.RefusalUncovered, Subject: "scripts"}, ""),
+			Entry("an edge broken on arrival",
+				task.Refusal{Kind: task.RefusalViolated, Subject: "V33"}, ""),
+			Entry("a task the board does not hold", task.Refusal{Kind: task.RefusalUnadded},
+				"no --force waives it: the way past is add, which is the one act that makes a task exist"),
+		)
+
+		// THE DEFECT: `start <id> --force <why>` on an id the board did not hold
+		// SUCCEEDED, exit 0, after printing the two refusals it had just waived.
+		// It wrote the board a row for a task nobody added -- claimed, counted
+		// in the totals, no title, `forced_over: [unadded, incomplete]` -- and a
+		// later `add` of the same id folded it to a draft without ever clearing
+		// the mark, so a task that was only ever a typo wore `!forced` for the
+		// life of the board (owner, 2026-12-21).
+		It("reaches no task the board does not hold, and writes nothing at all", func() {
+			l, d := seeded(repo)
+			before := l.Tip()
+			_, err := task.Start(l, d, "E-9", "an implementer", "it exists somewhere else")
+			Expect(err).To(MatchError(task.ErrRefused))
+			Expect(err).To(MatchError(ContainSubstring("(unadded)")))
+			Expect(err).To(MatchError(ContainSubstring(
+				"no --force waives it: the way past is add, which is the one act that makes a task exist")))
+			Expect(err).NotTo(MatchError(task.ErrNothingToForce),
+				"the board's answer about the task is what it was before the flag was typed")
+
+			Expect(l.Tip()).To(Equal(before), "the board grew a row for a task nobody added")
+			after, foldErr := task.FoldLog(l)
+			Expect(foldErr).NotTo(HaveOccurred())
+			Expect(after.Board().IDs()).To(BeEmpty())
+			Expect(after.Board().Has("E-9")).To(BeFalse())
+		})
+
+		// The override and the act land together or not at all, so a force that
+		// may not record one of its overrides records none of them: the start
+		// above met `incomplete` beside `unadded`, and neither was waived. The
+		// gate's whole answer is still reported, because the answer did not
+		// change -- what the note on the line adds is that the flag reached none
+		// of it (gate.go, refused).
+		It("waives nothing beside a refusal it cannot waive", func() {
+			l, d := seeded(repo)
+			_, err := task.Start(l, d, "E-9", "an implementer", "it exists somewhere else")
+			Expect(err).To(MatchError(ContainSubstring("(incomplete)")))
+
+			events, readErr := l.Read()
+			Expect(readErr).NotTo(HaveOccurred())
+			Expect(events).To(BeEmpty(), "a refused force recorded an override")
+		})
+
+		// Only the start gate could ever reach it. `close`, `record` and
+		// `depend` on a task the board does not hold are refused by the board
+		// before a gate is asked, which is a malformed call and not a refusal
+		// anybody can force past (board.go, (*working).defined).
+		DescribeTable("is not the answer for a verb the board refuses outright",
+			func(act func(*task.Log, task.Folded) error) {
+				l, d := seeded(repo)
+				err := act(l, d)
+				Expect(err).To(MatchError(task.ErrRejected))
+				Expect(err).NotTo(MatchError(task.ErrRefused))
+				Expect(l.Read()).To(BeEmpty())
+			},
+			Entry("close", func(l *task.Log, d task.Folded) error {
+				_, err := task.Close(l, d, "E-9", "an implementer", nil, "it exists somewhere else")
+				return err
+			}),
+			Entry("record", func(l *task.Log, d task.Folded) error {
+				_, err := task.Record(l, d, "E-9", "an implementer", []task.Result{
+					{Criterion: "c", Data: map[string]any{"exit": 0}},
+				}, "it exists somewhere else")
+				return err
+			}),
+			Entry("depend", func(l *task.Log, d task.Folded) error {
+				_, err := task.Depend(l, d, "E-9", []string{"V33"}, "an implementer", "", "it exists somewhere else")
+				return err
+			}),
+		)
+
 		// THE PRINCIPLE, pinned per kind: a waiver carries when the fact is
 		// about something outside the task, and is asked again when it is about
 		// the task's own completeness. A table keyed on "is it the same fact"
