@@ -259,12 +259,6 @@ var _ = Describe("the gates", func() {
 				act("T-9", task.Started), task.Event{Task: "T-9", Kind: task.Stopped, Actor: "specs", Reason: "handing it back"}),
 			Entry("one that merged and is waiting to be accepted", withCriteria("T-9", "gc-column"),
 				act("T-9", task.Started), act("T-9", task.Shipped)),
-			Entry("one already accepted", withCriteria("T-9", "gc-column"),
-				act("T-9", task.Started),
-				task.Event{Task: "T-9", Kind: task.Recorded, Actor: "specs", Results: []task.Result{
-					{Criterion: "gc-column", Data: map[string]any{"exit": 0}},
-				}},
-				act("T-9", task.Closed)),
 		)
 
 		// Both verbs raise the one fact under one name, and each asks it:
@@ -673,6 +667,12 @@ var _ = Describe("the gates", func() {
 			}),
 			Entry("start", func(l *task.Log, d task.Folded, force task.Force) error {
 				_, err := task.Start(l, d, "T-9", "somebody else", force)
+				return err
+			}),
+			Entry("record", func(l *task.Log, d task.Folded, force task.Force) error {
+				_, err := task.Record(l, d, "T-9", "somebody else", []task.Result{
+					{Criterion: "c", Data: map[string]any{"exit": 1}},
+				}, force)
 				return err
 			}),
 		)

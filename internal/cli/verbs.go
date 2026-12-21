@@ -210,6 +210,10 @@ verbs that read the same file must not disagree about the claim they read it
 under. Start the task, or --force <why> past it -- which waives recording an
 answer against unheld work and not accepting it, so the close asks again.
 
+It refuses a task already accepted, as accepted, and no --force waives that: a
+result recorded there would replace an answer the acceptance was judged on.
+retract withdraws the acceptance, and the task takes results again after it.
+
 Nothing else is refused. A result names a criterion the task declares, says
 something, and names a tree the repository holds if it names one at all;
 holding an answer back would make the honest act the awkward one, and what the

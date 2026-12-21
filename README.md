@@ -747,7 +747,7 @@ different question from whether a waiver of it carries:
 | `unclaimed` | waives it | nobody is working on the task, so there is nothing to record a result against or to accept. `record` and `close` both ask it, and an override does not carry: accepting work nobody did is its own judgment. |
 | `uncovered` | waives it | one acceptance criterion has no answer, named as the subject. `close` alone, and an override does not carry to a close made after a `retract`. |
 | `unadded` | **never** | the board holds no such task, so there is no judgment to take an exception to. No override reaches it: a `--force` that would waive it is refused, and the way past is `add` — the one act that makes a task exist. |
-| `accepted` | **never** | the task is already done, so there is nothing to start and nothing to accept. Both gates ask it. The way past is `retract`, which withdraws the acceptance; a second `close` or a `start` before that writes nothing, whatever flag is on it. |
+| `accepted` | **never** | the task is already done, so there is nothing to start, to record a result against or to accept. `start`, `record` and `close` all ask it. The way past is `retract`, which withdraws the acceptance; before that each of them writes nothing, whatever flag is on it. |
 
 `undeclared` and `unadded` are both reachable only through a log written by
 something other than these verbs, or by asking about an id that was never added:
@@ -813,9 +813,9 @@ started typo
 **Reopening an accepted task** is `retract`, which withdraws the judgment and
 nothing else. It does not cascade: whatever had already started on the strength
 of that judgment is reported and left exactly as it is, because unwinding other
-people's work is a decision for a person. It is the only way back in: a `start`
-or a `close` of a task that is already done is refused, with or without
-`--force`.
+people's work is a decision for a person. It is the only way back in: a `start`,
+a `record` or a `close` of a task that is already done is refused, with or
+without `--force`.
 
 ```console
 $ pitmaster close db-schema --force "the rollback was checked again"
@@ -1447,7 +1447,8 @@ means it: the trailer is one line anybody can copy.
 - `pitmaster <verb> --help` states what that verb refuses and why. Read it
   before deciding a refusal is a bug.
 - A result is recorded against work somebody is doing: `record` and `close` both
-  refuse a task nobody has started, as `record:unclaimed` and `close:unclaimed`.
+  refuse a task nobody has started as `unclaimed`, and one already done as
+  `accepted`, which no `--force` waives.
   Start it first — a task that is `shipped` included, which is how merged work
   comes to be accepted.
 - In a fresh clone, `pull` before reading the board. `init` there is refused,

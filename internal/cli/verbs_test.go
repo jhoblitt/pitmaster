@@ -1365,6 +1365,8 @@ results:
 			Entry("close --force", "close", "S1", "--force", "second"),
 			Entry("start", "start", "S1"),
 			Entry("start --force", "start", "S1", "--force", "second"),
+			Entry("record", "record", "S1", "--attest", "diff=read again"),
+			Entry("record --force", "record", "S1", "--attest", "diff=read again", "--force", "second"),
 		)
 
 		// A reader is told to copy the name in the parentheses onto a --force,

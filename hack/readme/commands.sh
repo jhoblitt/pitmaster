@@ -372,11 +372,13 @@ ok 0 show V33 --spec
 ok 0 show V33 --output text
 ok 2 show V33 --spec --output text
 ok 0 close V33
-# A task already accepted: nothing to start and nothing to accept, and no
-# --force reaches either.
+# A task already accepted: nothing to start, to record against or to accept, and
+# no --force reaches any of them.
 ok 1 close V33
 ok 1 start V33
 ok 1 start V33 --force "one more look"
+ok 1 record V33 --attest "withdrawn=looked again"
+ok 1 record V33 --attest "withdrawn=looked again" --force "one more look"
 ok 0 retract V33 --reason "the shard sum was wrong after all"
 ok 0 close V33
 # --force: it waives every refusal standing at that moment, takes the reason as

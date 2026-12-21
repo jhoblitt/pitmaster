@@ -199,8 +199,7 @@ func writeExceptions(w io.Writer, b task.Board, id string) {
 	writeRefusals(w, "the acceptance gate refuses", task.CloseRefusals(b, id, nil))
 	// What record refuses gets no heading of its own. Its one refusal is the
 	// acceptance gate's first question (task/gate.go, RecordRefusals), so a
-	// heading for it would print that gate's own line a second time -- or, on a
-	// task already accepted, say under a second name that the work is over.
+	// heading for it would print that gate's own line a second time.
 }
 
 // reach is how far one recorded override goes, as the one sentence that
