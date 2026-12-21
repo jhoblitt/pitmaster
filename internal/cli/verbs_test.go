@@ -79,6 +79,28 @@ func unopenedRepo() string {
 	return dir
 }
 
+// barePublished is a bare repository to publish a board to.
+func barePublished() string {
+	GinkgoHelper()
+	parent := GinkgoT().TempDir()
+	git(parent, "init", "-q", "--bare", "remote.git")
+	return filepath.Join(parent, "remote.git")
+}
+
+// cloneOfPublished publishes repo's board on branch and clones it: what a
+// second person has before `pull`, a tracking ref and no log branch. The
+// remote is gone by the time the clone is handed back, so nothing a spec does
+// in it can be answered from the network.
+func cloneOfPublished(repo, branch string) string {
+	GinkgoHelper()
+	remote := barePublished()
+	git(repo, "push", "-q", remote, task.BranchRef(task.DefaultBranch)+":"+task.BranchRef(branch))
+	clone := filepath.Join(GinkgoT().TempDir(), "clone")
+	git(filepath.Dir(clone), "clone", "-q", remote, clone)
+	Expect(os.RemoveAll(remote)).To(Succeed())
+	return clone
+}
+
 // emptyRepo is a tracked repository whose log holds no task at all, which is
 // the state a reconciliation has to call out rather than pass.
 func emptyRepo() string {
@@ -572,6 +594,41 @@ var _ = Describe("the command tree", func() {
 			Expect(git(repo, "rev-parse", task.BranchRef(task.DefaultBranch))).To(Equal(before))
 		})
 
+		// The remote is taken away before the call, so an answer that needed the
+		// network would fail as one: what a clone knows is its tracking ref.
+		DescribeTable("refuses in a clone that sees a published board, and creates nothing",
+			func(branch string) {
+				clone := cloneOfPublished(repo, branch)
+				at = []string{"--repo", clone, "--actor", "the specs", "--log-level", "error", "--branch", branch}
+
+				got := invoke(args("init")...)
+				Expect(got.code).To(Equal(1), "stdout: %s, error: %v", got.stdout, got.err)
+				Expect(got.err).To(MatchError(ContainSubstring("pitmaster pull")))
+				Expect(got.stdout).To(BeEmpty())
+				Expect(git(clone, "for-each-ref", "refs/heads")).To(BeEmpty(), "init made a second board")
+			},
+			Entry("on the default branch", task.DefaultBranch),
+			Entry("on a branch --branch names", "other-board"),
+		)
+
+		// The answer is about the branch asked for, not about the clone.
+		It("creates a board on a branch the remote publishes none on", func() {
+			clone := cloneOfPublished(repo, task.DefaultBranch)
+			got := invoke("--repo", clone, "--log-level", "error", "--branch", "other-board", "init")
+			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
+			Expect(got.stdout).To(ContainSubstring("created the log on other-board"))
+		})
+
+		It("reports the log a clone has already taken, and exits 0", func() {
+			git(repo, "remote", "add", "origin", barePublished())
+			Expect(invoke(args("push")...).code).To(Equal(0))
+			held := git(repo, "rev-parse", task.BranchRef(task.DefaultBranch))
+
+			got := invoke(args("init")...)
+			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
+			Expect(got.stdout).To(Equal("the log is already on " + task.DefaultBranch + ", at " + held + "\n"))
+		})
+
 		It("takes no argument, init being the one verb that is not about a task", func() {
 			Expect(invoke(args("init", "S1")...).code).To(Equal(2))
 		})
@@ -590,6 +647,24 @@ var _ = Describe("the command tree", func() {
 			Expect(got.err.Error()).To(ContainSubstring("pitmaster init"))
 			Expect(git(unopened, "branch", "--list", task.DefaultBranch)).To(BeEmpty())
 		})
+
+		// Every verb but init opens the log through one door, so a reader, a
+		// writer and push stand for the rest.
+		DescribeTable("names pull and not init where the clone sees a published board",
+			func(rest ...string) {
+				clone := cloneOfPublished(repo, task.DefaultBranch)
+				at = []string{"--repo", clone, "--actor", "the specs", "--log-level", "error"}
+
+				got := invoke(args(rest...)...)
+				Expect(got.err).To(MatchError(task.ErrRefMissing))
+				Expect(got.code).To(Equal(3))
+				Expect(got.err.Error()).To(ContainSubstring("pitmaster pull"))
+				Expect(got.err.Error()).NotTo(ContainSubstring("pitmaster init"))
+			},
+			Entry("status", "status"),
+			Entry("add", "add", "S9", "a title"),
+			Entry("push", "push"),
+		)
 
 		It("writes no file, so capture costs one command and never a pull request", func() {
 			got := invoke(args("add", "V42", "a task nobody has planned yet")...)

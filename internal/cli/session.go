@@ -30,14 +30,24 @@ import (
 // add-creates-on-first-use).
 //
 // The absence names the verb that answers it. A diagnosis that does not say
-// what to run is a dead end with better wording.
+// what to run is a dead end with better wording. Which verb that is turns on
+// whether this copy has heard origin publish the board: a clone that has holds
+// it as a remote ref no verb reads, and pull is what takes it.
 func openLog(v *viper.Viper) (*task.Log, error) {
 	branch := v.GetString("branch")
 	l, err := task.OpenLog(v.GetString("repo"), task.BranchRef(branch))
-	if errors.Is(err, task.ErrRefMissing) {
+	if !errors.Is(err, task.ErrRefMissing) {
+		return l, err
+	}
+	heard, heardErr := task.LastHeard(v.GetString("repo"), task.BranchRef(branch))
+	switch {
+	case heardErr != nil:
+		return nil, heardErr
+	case heard != "":
+		return nil, fmt.Errorf("%w, and origin publishes it, as this copy last heard: pitmaster pull takes it", err)
+	default:
 		return nil, fmt.Errorf("%w: pitmaster init creates it", err)
 	}
-	return l, err
 }
 
 // opened is the log and the board it folds to, which is what every verb but

@@ -178,6 +178,7 @@ ok 0 status
 oksh 0 git clone -q ../board-remote.git ../board-clone
 cd ../board-clone || exit 1
 ok 3 status
+ok 1 init
 ok 0 pull
 ok 0 status
 ok 0 pull
@@ -445,13 +446,15 @@ ok 1 check --body ghost.md --pr owner/repo#9
 ok 2 sync --forge owner/repo
 ok 2 reconcile --forge owner/repo
 
-# "Reading the board from a clone" also claims that init in a clone forks the
-# log and that push then refuses it. Nothing in the README shows that
-# transcript, so it is checked here rather than in Part A, whose commands are
-# compared to the guide's by position.
+# "For agents" claims that init forks the log in a clone that has not heard of
+# the published board, and that push then refuses it. Nothing in the README shows
+# that transcript, so it is checked here rather than in Part A, whose commands
+# are compared to the guide's by position.
 rm -rf "$SCRATCH/readme-b-clone"
 oksh 0 git clone -q "$SCRATCH/readme-b-remote.git" "$SCRATCH/readme-b-clone"
 cd "$SCRATCH/readme-b-clone" || exit 1
+ok 1 init
+oksh 0 git update-ref -d refs/remotes/origin/pitmaster-state
 ok 0 init
 ok 0 add forked "a task on a second log"
 ok 3 push
