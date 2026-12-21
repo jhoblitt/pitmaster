@@ -216,6 +216,21 @@ func reach(name string) string {
 	return "asked again at every gate"
 }
 
+// writeRefusals writes one gate's answer as things stand, a refusal to a line
+// and each with the name an override records it under.
+//
+// THE ONE NAME THAT IS NOT TO BE COPIED SAYS SO HERE. A reader is told to put
+// the name in the parentheses on a --force, and `unadded` is the one refusal no
+// override reaches, so the line that offers the name carries the note and the
+// act that does get past it (task/gate.go, Refusal.Unwaivable). Leaving it to
+// the refusal a force then meets would be the reading the carry hole was read
+// with: a name among a gate's refusals, and nothing beside it saying what the
+// next act does about a force naming it.
+//
+// Both halves are this program's own bytes. The refusal's sentence is already
+// neutralized and bounded where it carries a criterion's text (task/gate.go,
+// Refusal.String), and the note holds nothing but a sentence from that package
+// (task/status.go, THE RULE).
 func writeRefusals(w io.Writer, heading string, refusals []task.Refusal) {
 	if len(refusals) == 0 {
 		return
@@ -223,5 +238,8 @@ func writeRefusals(w io.Writer, heading string, refusals []task.Refusal) {
 	fmt.Fprintf(w, "\n%s\n", heading)
 	for _, r := range refusals {
 		fmt.Fprintf(w, "  %s\n", r)
+		if note := r.Unwaivable(); note != "" {
+			fmt.Fprintf(w, "    %s\n", note)
+		}
 	}
 }

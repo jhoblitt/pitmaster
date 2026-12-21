@@ -177,9 +177,10 @@ and that is the name a message uses.
 ## The escape hatch
 
 **`--force <reason>` on the verb whose gate it waives.** It waives every refusal
-standing in front of that act at that moment, records each of them by name as an
-event of its own, and appends them with the act under one compare-and-swap. The
-exception and the act it permitted land together or not at all.
+standing in front of that act at that moment — bar the one nothing waives, below
+— records each of them by name as an event of its own, and appends them with the
+act under one compare-and-swap. The exception and the act it permitted land
+together or not at all.
 
 The reason is the flag's value, so a force always carries one. There is no way
 to spell an override with no reason.
@@ -195,6 +196,36 @@ that carry no override at all.
 **A `--force` on an act the gate refused nothing about is an error.** There is
 nothing to override, and a flag that recorded nothing while the act succeeded
 would read as an override the log holds.
+
+**A `--force` that would waive `unadded` is refused.** An override is an
+exception somebody means, so there has to be a judgment to take it to. Every
+fact a gate raises about a task the board **holds** is such a judgment, whatever
+the fact is about — that is the whole of the hatch's reach. `unadded` says the
+board holds no such task, so there is no judgment about it, no state for an
+exception to stand on, and nothing coherent to except. The way past is `add`,
+the one act that makes a task exist, and the refusal says so.
+
+Waiving it wrote the board a row for a task nobody added — claimed, counted in
+the totals, no title, `forced_over: [unadded, incomplete]` — which a later `add`
+of the same id folded to a draft without ever clearing the override mark, so a
+task that was only ever a typo wore `!forced` for the life of the board. Only the
+start gate could reach it: `close`, `record` and `depend` on a task the board
+does not hold are refused as malformed before a gate is asked.
+
+The act is refused whole, overrides and all: a force that may not record one of
+its exceptions records none of them, as the exception and the act land together
+or not at all. And it is the **gate's** refusal rather than a malformed call,
+because the board's answer about the task is the one it gave before the flag was
+typed; a flag that turned exit 1 into exit 2 for one unchanged board fact would
+tell a script the call was wrong when what happened is that the board said no.
+
+**Whether a refusal can be waived at all is answered once, by the kind**, beside
+whether a waiver of it carries. The two are different questions about the same
+kind — one asks whether there was ever anything to record, the other how far what
+was recorded reaches — and reading them as one is what left `unadded` forceable.
+Both answers are total over the kinds and checked when the program loads, for the
+fold's reason: a kind nobody answered for would be a gate quietly waivable rather
+than a status reported wrongly.
 
 **It is spelled on the command and read from nowhere else** — not from the
 environment, not from a config file, where every other value a verb reads may
@@ -227,8 +258,8 @@ sentence twice.
 **Everything else is about this task**, and the expectation between one act and
 the next is that the task's own work moved. The acceptance gate's whole job is to
 check that it did. So `incomplete`, `unclaimed`, `claimed:<who>`,
-`uncovered:<criterion>`, `violated:<on>` and `unadded` are each asked again, and
-every act that meets one carries its own `--force`:
+`uncovered:<criterion>` and `violated:<on>` are each asked again, and every act
+that meets one carries its own `--force`:
 
 - Waiving "I may begin before anybody wrote down what finishing this means" is
   not waiving "accept this with nothing defining acceptance".
@@ -239,8 +270,12 @@ every act that meets one carries its own `--force`:
 - An acceptance withdrawn and made again is a second judgment, and the
   expectation in between is that the criterion got an answer.
 - An edge removed and declared again is its own decision.
-- `unadded` names a task that does not exist, so nothing coherent is being
-  waived at either gate. It is forceable only because the start gate raises it.
+
+`unadded` is not on that list, and not on the other one either: no `--force`
+waives it at all, so there is no waiver of it to ask how far it reaches
+("The escape hatch"). A name an older log recorded over it therefore carries
+nothing, which is the honest answer — there is no act on a task that does not
+exist for it to cover.
 
 **The principle is written down here rather than the list, because the
 mechanical version of it is what produced a hole.** Asking only "is it the same
@@ -883,6 +918,12 @@ sentence, which is where it is.
 mechanical reading of the rule above, and it left a hole: a task with no
 acceptance criteria at all reached `done` in two commands. What a waiver reaches
 is a question about the fact and not about the name ("What a waiver reaches").
+
+**`unadded` as a refusal a `--force` may waive.** It was forceable only because
+the start gate raised it, which this document called incoherent and kept anyway —
+a description of a defect rather than a justification for one. The waiver wrote
+the board a row for a task nobody added, and the mark never cleared. Whether a
+refusal may be waived is now its own answer per kind ("The escape hatch").
 
 **One `forced` event carrying a list of the refusals it waived.** It would have
 made one event mean several things, and the list would have had to enter the

@@ -728,18 +728,20 @@ expectation between one act and the next is that its own work moved, and each ac
 that meets one carries its own `--force`. Every reading that lists an override
 says which it is.
 
-The kind is what it refused on, and there are eight:
+The kind is what it refused on, and there are eight. The `--force` column is the
+kind's own answer to whether an override may waive it at all, which is a
+different question from whether a waiver of it carries:
 
-| Kind | |
-|---|---|
-| `incomplete` | the task carries no acceptance criteria. Both gates ask it and an override does **not** carry: waiving "I may begin before anybody wrote that down" is not waiving "accept this with nothing defining acceptance". |
-| `blocked` | one dependency is not done, named as the subject. One refusal per dependency, so a force past one does not cover the next. Both gates ask it, and an override **carries** to the later one. |
-| `undeclared` | one dependency names a task the board does not hold, named as the subject. It is a kind of its own because the two call for different work: a `blocked` edge is waited for, and this one is a line to correct — it can never open, so reporting it as `blocked:BC-99` sent its reader to look up a task that does not exist. |
-| `violated` | `depend` alone: the edge being declared is broken the moment it exists, because this task has already begun and the task it would wait on is not done. Named as the subject. It is not `blocked`, and that is the point — see "Changing a task". |
-| `claimed` | somebody holds the claim, named as the subject. `start` alone, and an override of one claim is not an override of that actor's next one. |
-| `unclaimed` | nobody is working on the task, so there is nothing to record a result against or to accept. `record` and `close` both ask it, and an override does not carry: accepting work nobody did is its own judgment. |
-| `uncovered` | one acceptance criterion has no answer, named as the subject. `close` alone, and an override does not carry to a close made after a `retract`. |
-| `unadded` | the board holds no such task. Nothing coherent is being waived at either gate; it is forceable only because the start gate raises it. |
+| Kind | `--force` | |
+|---|---|---|
+| `incomplete` | waives it | the task carries no acceptance criteria. Both gates ask it and an override does **not** carry: waiving "I may begin before anybody wrote that down" is not waiving "accept this with nothing defining acceptance". |
+| `blocked` | waives it | one dependency is not done, named as the subject. One refusal per dependency, so a force past one does not cover the next. Both gates ask it, and an override **carries** to the later one. |
+| `undeclared` | waives it | one dependency names a task the board does not hold, named as the subject. It is a kind of its own because the two call for different work: a `blocked` edge is waited for, and this one is a line to correct — it can never open, so reporting it as `blocked:BC-99` sent its reader to look up a task that does not exist. |
+| `violated` | waives it | `depend` alone: the edge being declared is broken the moment it exists, because this task has already begun and the task it would wait on is not done. Named as the subject. It is not `blocked`, and that is the point — see "Changing a task". |
+| `claimed` | waives it | somebody holds the claim, named as the subject. `start` alone, and an override of one claim is not an override of that actor's next one. |
+| `unclaimed` | waives it | nobody is working on the task, so there is nothing to record a result against or to accept. `record` and `close` both ask it, and an override does not carry: accepting work nobody did is its own judgment. |
+| `uncovered` | waives it | one acceptance criterion has no answer, named as the subject. `close` alone, and an override does not carry to a close made after a `retract`. |
+| `unadded` | **never** | the board holds no such task, so there is no judgment to take an exception to. No override reaches it: a `--force` that would waive it is refused, and the way past is `add` — the one act that makes a task exist. |
 
 `undeclared` and `unadded` are both reachable only through a log written by
 something other than these verbs, or by asking about an id that was never added:
@@ -747,7 +749,21 @@ something other than these verbs, or by asking about an id that was never added:
 verb that acts on one. So `start <id>` on an id nobody added is the gate's
 `unadded`, while `close <id>` and `record <id>` on one are a malformed call and
 exit `2` before a gate is asked — for those two it is a refusal `show` reports
-and nothing reaches. Both are forceable and both lapse, like every other refusal.
+and nothing reaches. `undeclared` is forceable and lapses like every other
+refusal; `unadded` is the one that is not, so `start <id> --force <why>` on an id
+nobody added is refused exactly as the start without the flag was, exit `1`, and
+the board stays as it was:
+
+```console
+$ pitmaster start ghost --force "it exists somewhere else"
+pitmaster: the gate refused: the start gate refuses ghost: the board holds no task ghost, so there is nothing to start (unadded), and no --force waives it: the way past is add, which is the one act that makes a task exist; ghost carries no acceptance criteria, so nobody has written down what finishing it means (incomplete)
+```
+
+The gate reports its whole answer, because the answer did not change: what the
+flag altered is nothing, and the note on the line is what says so. Before this
+the force succeeded, and the board carried a row for a task nobody had added —
+claimed, counted in the totals, with no title — which a later `add` of the same
+id folded to a draft without ever clearing its `!forced` mark.
 
 **An override lapses on its own**, once the gate stops raising the refusal it
 names. There is no verb that revokes one and none is needed: write the criteria a
@@ -763,6 +779,12 @@ its reason.
 would be nothing to override, and a flag that recorded nothing while the act
 succeeded would read as an override the log holds. Run the verb, read what it
 refuses, and run it again with `--force <why>`.
+
+**A `--force` that would waive `unadded` is refused**, exit `1`, and it refuses
+the act whole: a force that may not record one of its exceptions records none of
+them, so a refusal the flag could have waived is left standing beside the one it
+could not. That is a refusal and not a usage error because the board's answer
+about the task is the one it gave before the flag was typed.
 
 **`--force` is read from the command line and nowhere else** — not from
 `PITMASTER_FORCE`, not from a `--config` file, unlike every other flag. An
