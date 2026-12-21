@@ -86,15 +86,17 @@ const (
 	// board a row for a task nobody ever added.
 	RefusalUnadded RefusalKind = "unadded"
 
-	// RefusalAccepted reports a start or a close of a task that is already
-	// done. The acceptance stands, so a second close would record a second one
-	// over it, and a start would leave the task done and hand its claim to
-	// whoever typed it, which is the claim a retraction puts back to work.
+	// RefusalAccepted reports a start, a record or a close of a task that is
+	// already done. The acceptance stands, so a second close would record a
+	// second one over it, a record would replace an answer it was judged on, and
+	// a start would leave the task done and hand its claim to whoever typed it,
+	// which is the claim a retraction puts back to work.
 	//
 	// It is a kind of its own rather than RefusalUnclaimed because the two call
 	// for different work. A task nobody holds is started, and a close of one may
 	// be forced; this one has nothing to start or accept until its acceptance is
-	// withdrawn, so no --force waives it (forceable).
+	// withdrawn, so no --force waives it (forceable). What the two have in
+	// common, that nobody holds the task, is what Unlapsed goes on reporting.
 	RefusalAccepted RefusalKind = "accepted"
 
 	// RefusalIncomplete reports a task whose definition says nothing about
@@ -574,8 +576,8 @@ func CloseRefusals(b Board, id string, recording []Result) []Refusal {
 	return out
 }
 
-// alreadyAccepted is the refusal both gates raise about a task that is done,
-// naming what there is nothing left to do.
+// alreadyAccepted is the refusal start, record and close raise about a task that
+// is done, naming what there is nothing left to do.
 func alreadyAccepted(id, act string) Refusal {
 	return Refusal{Kind: RefusalAccepted, Msg: fmt.Sprintf(
 		"%s is already accepted, so there is nothing to %s", id, act)}
@@ -584,7 +586,8 @@ func alreadyAccepted(id, act string) Refusal {
 // RecordRefusals is every reason a result may not be recorded against a task:
 // whether there is work in progress to record it against. It is the acceptance
 // gate's first question asked at the earlier moment, and it is the whole of the
-// list.
+// list: a task already accepted is refused as that, and any other nobody is
+// working on as unclaimed.
 //
 // Nothing else record could ask belongs here. A dependency that is not done, a
 // criterion nobody has written, an answer that contradicts yesterday's: none of
@@ -593,17 +596,22 @@ func alreadyAccepted(id, act string) Refusal {
 // against trees that have since moved (Record). What the answers add up to is
 // the acceptance gate's question and is asked once, there.
 //
-// The refusal is the one the acceptance gate raises about a task that is not
-// done, under the one name both verbs' question has: whether anybody is working on the task is one fact
-// (RefusalUnclaimed). One name is not one waiver -- it does not carry, because
-// accepting work nobody did is a judgment of its own (carries) -- and the name
-// is what keeps the two verbs agreeing about what a claim IS.
+// The refusal is the one the acceptance gate raises, under the one name both
+// verbs' question has: whether anybody is working on the task is one fact
+// (RefusalUnclaimed), and so is whether it is accepted (RefusalAccepted). One
+// name is not one waiver -- unclaimed does not carry, because accepting work
+// nobody did is a judgment of its own (carries) -- and the name is what keeps
+// the two verbs agreeing about what a claim IS.
 func RecordRefusals(b Board, id string) []Refusal {
 	var out []Refusal
 	// The status and not a claimant on the state, as in CloseRefusals: the
 	// fold keeps the claimant of a task that has since merged or been accepted
 	// (fold.go, State.Claimant).
-	if status := b.Status(id); status != StatusInProgress {
+	switch status := b.Status(id); status {
+	case StatusInProgress:
+	case StatusDone:
+		out = append(out, alreadyAccepted(id, "record a result against"))
+	default:
 		out = append(out, Refusal{Kind: RefusalUnclaimed, Msg: fmt.Sprintf(
 			"%s is %s and nobody is working on it, so there is no work to record a result against", id, statusName(status))})
 	}
@@ -1146,6 +1154,12 @@ func Unlapsed(b Board, id string) []string {
 		return nil
 	}
 	raised := slices.Concat(StartRefusals(b, id), RecordRefusals(b, id), CloseRefusals(b, id, nil))
+	// Nobody is working on a done task either, and the gates say so as accepted.
+	// The condition an unclaimed override was taken over has not changed, so an
+	// acceptance of work nobody held goes on being reported.
+	if b.Status(id) == StatusDone {
+		raised = append(raised, Refusal{Kind: RefusalUnclaimed})
+	}
 	var standing []string
 	for _, name := range over {
 		if raises(raised, name) {

@@ -554,9 +554,10 @@ var transitions = map[pair]outcome{
 	{StatusDone, CriteriaSet}: keep,
 	{StatusDone, Tagged}:      keep,
 	{StatusDone, Untagged}:    keep,
-	// Both gates refuse a done task, so these two answer for a log an older
-	// binary wrote: a start changes the claimant and not the judgment, and a
-	// second judgment supersedes and pins its own criteria.
+	// The gates refuse a start, a record and a close of a done task, so those
+	// rows answer for a log an older binary wrote: a start changes the claimant
+	// and not the judgment, a record changes an answer and not the judgment, and
+	// a second judgment supersedes and pins its own criteria.
 	{StatusDone, Started}:   keep,
 	{StatusDone, Stopped}:   keep,
 	{StatusDone, Recorded}:  keep,

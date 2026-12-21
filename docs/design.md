@@ -148,9 +148,10 @@ refused, because nobody has written down what finishing it would mean.
 **The acceptance gate** asks, when a task is to be closed: is anybody working
 on it, and is every acceptance criterion answered?
 
-**Both refuse a task that is already done**, as `accepted`. The acceptance
-stands until `retract` withdraws it, so a second close would record a judgment
-over one nobody withdrew. A start would leave the task done and move its claim,
+**A task that is already done is refused by all three verbs**, `start`, `record`
+and `close`, as `accepted`. The acceptance stands until `retract` withdraws it,
+so a second close would record a judgment over one nobody withdrew, and a
+`record` would replace an answer the acceptance was judged on. A start would leave the task done and move its claim,
 so that a later `retract` put the work back in progress under whoever typed the
 start rather than under whoever did it. It is not
 `unclaimed`, although nobody is working on a done task either: that one is
@@ -216,9 +217,10 @@ is `add`, the one act that makes a task exist.
 
 `accepted` says the task is done, so there is no act to let through: accepting it
 again changes nothing about where it stands, and the log would carry a second set
-of overrides and a second acceptance over one nobody withdrew. The way past is
-`retract`, which withdraws the acceptance under a reason of its own, and after
-which the task is started, recorded against and closed like any other.
+of overrides and a second acceptance over one nobody withdrew; a result recorded
+against it would leave the task accepted on an answer nobody judged. The way past
+is `retract`, which withdraws the acceptance under a reason of its own, and after
+which the task is worked and closed like any other.
 
 Waiving `unadded` wrote the board a row for a task nobody added — claimed, counted in
 the totals, no title, `forced_over: [unadded, incomplete]` — which a later `add`
