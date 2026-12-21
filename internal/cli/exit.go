@@ -37,7 +37,8 @@ const (
 
 	// ExitUsage is a call nobody could have meant: a verb or flag this
 	// binary does not have, a flag value no verb implements, a missing
-	// argument, a force naming neither a reason nor a refusal.
+	// argument, a --force with no reason, a --force on an act the gate
+	// refused nothing about.
 	ExitUsage = 2
 
 	// ExitError is everything else: the log is missing or diverged, it holds
@@ -108,7 +109,12 @@ func ExitCode(err error) int {
 	// duplicate id, a dependency on a task nothing declares, evidence naming a
 	// criterion that does not exist. It is not a gate saying no and not
 	// pitmaster failing to carry the call out (task/board.go, ErrRejected).
-	case errors.Is(err, task.ErrRejected):
+	//
+	// A --force on an act nothing was refused about is the same answer for the
+	// same reason: a gate that said nothing cannot have been overridden, so it
+	// is the call being wrong rather than the board's answer about a task
+	// (task/gate.go, ErrNothingToForce).
+	case errors.Is(err, task.ErrRejected), errors.Is(err, task.ErrNothingToForce):
 		return ExitUsage
 	default:
 		return ExitError

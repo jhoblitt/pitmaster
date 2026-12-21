@@ -107,6 +107,12 @@ request -- 2 the call was malformed, 3 pitmaster could not carry it out.`,
 	// takes the id optionally -- history, whose subject is one task's events
 	// and whose no-argument form is that same list unfiltered -- and it is
 	// in the task group, because the one task is what it is for.
+	//
+	// There is no force verb. An override is a waiver of what one act was
+	// refused, so it is a flag on that act and not a verb of its own: one that
+	// recorded the override and left somebody to run the act afterwards made
+	// the exception two commands and made the override a standing grant with
+	// nothing consuming it (verbs.go, addForceFlag).
 	cmd.AddGroup(
 		&cobra.Group{ID: groupTask, Title: "Working on a task:"},
 		&cobra.Group{ID: groupBoard, Title: "The board and the record:"},
@@ -118,7 +124,6 @@ request -- 2 the call was malformed, 3 pitmaster could not carry it out.`,
 		newRecordCmd(v),
 		newCloseCmd(v),
 		newRetractCmd(v),
-		newForceCmd(v),
 		newShowCmd(v),
 		newHistoryCmd(v),
 		newDependCmd(v),

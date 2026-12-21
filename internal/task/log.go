@@ -132,15 +132,15 @@ const foreignNamed = 3
 // refusal that did not say would leave the one person who can repair the log
 // guessing at it.
 //
-// No flag waives it, and force is not one. A force overrides one NAMED gate
-// refusal about one task and records the override as an event of its own
-// (design, "The escape hatch"), so a force at a foreign head would have to
-// append to the very head it was excusing: it cannot so much as record
-// itself. They are different kinds of no as well -- a gate's refusal lapses
-// when the gate stops raising it, and a commit does not stop existing -- and
-// a waiver that let a write land on a head pitmaster did not write would
-// leave this catching nothing at all.
-const remedy = "force does not cover this and no flag waives it: reset the branch, and the remote's copy of it," +
+// No flag waives it, and --force is not one. A force waives the NAMED refusals
+// a gate raised about one task and records each as an event of its own (design,
+// "The escape hatch"), so a force at a foreign head would have to append to the
+// very head it was excusing: it cannot so much as record itself. They are
+// different kinds of no as well -- a gate's refusal lapses when the gate stops
+// raising it, and a commit does not stop existing -- and a waiver that let a
+// write land on a head pitmaster did not write would leave this catching
+// nothing at all.
+const remedy = "--force does not cover this and no flag waives it: reset the branch, and the remote's copy of it," +
 	" to the last commit whose trailer is whole -- git log --format='%H %(trailers:key=" + markerKey +
 	",valueonly=true)' <branch> is where to look -- and then run the verb that records what the hand-made" +
 	" commit was reaching for, so that pitmaster writes it"

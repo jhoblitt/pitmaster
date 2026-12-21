@@ -414,15 +414,12 @@ var _ = Describe("the verbs that read the forge", func() {
 		// blocked one free. task.CheckProposal tests the blockers.
 		It("refuses a pull request against a task claimed while a prerequisite is open", func() {
 			Expect(invoke(args("start", "S1")...).code).To(Equal(0))
-			// One force per refusal, which is what makes an override as narrow
-			// as the reason for it. The gate it reaches is read out of the
-			// refusal's own name.
-			for _, refusal := range []string{"start:blocked:S1"} {
-				Expect(invoke(args("force", "S2",
-					"--reason", "to reach the blocked state this check has to refuse",
-					"--overrides", refusal)...).code).To(Equal(0), refusal)
-			}
-			Expect(invoke(args("start", "S2")...).code).To(Equal(0))
+			// The only way to reach the state this check has to refuse: S2
+			// waits on S1, and starting it takes the override that waives that.
+			started := invoke(args("start", "S2",
+				"--force", "to reach the blocked state this check has to refuse")...)
+			Expect(started.code).To(Equal(0), "error: %v", started.err)
+			Expect(started.stdout).To(ContainSubstring("(blocked:S1)"))
 
 			got := invoke(args("check", "--body", body("a change\n\nTask: S2\n"))...)
 			Expect(got.code).To(Equal(1), "error: %v", got.err)

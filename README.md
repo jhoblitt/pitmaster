@@ -17,7 +17,8 @@ and a plan file that anything with a file write can edit is not a gate.
   it consults, and it refuses a log whose head commit it did not write.
 - **The gates hold.** A task cannot start until every dependency is done, and
   cannot be accepted until every acceptance criterion is answered. Either gate
-  can be overridden, and the override is recorded as its own act.
+  can be waived with `--force <why>`, and every refusal it waives is recorded as
+  its own act in the log.
 - **It does not run a criterion's command, and does not verify a result.**
   `exit: 0` is a value it stores, not a check it made. What judges evidence is
   a person reading it before closing, and `show` says which criteria a command
@@ -176,7 +177,7 @@ Starting the blocked one is refused, by name:
 
 ```console
 $ pitmaster start db-backfill
-pitmaster: the gate refused: the start gate refuses db-backfill: db-backfill waits on db-schema, which is ready (start:blocked:db-schema)
+pitmaster: the gate refused: the start gate refuses db-backfill: db-backfill waits on db-schema, which is ready (blocked:db-schema)
 $ echo $?
 1
 ```
@@ -202,11 +203,11 @@ dependencies
   none
 
 the start gate refuses
-  db-schema is already being worked on by dana (start:claimed:dana)
+  db-schema is already being worked on by dana (claimed:dana)
 
 the acceptance gate refuses
-  nothing answers the criterion "migration" of db-schema: the migration adds the column and the st… (close:uncovered:migration)
-  nothing answers the criterion "rollback" of db-schema: the migration is reversible (close:uncovered:rollback)
+  nothing answers the criterion "migration" of db-schema: the migration adds the column and the st… (uncovered:migration)
+  nothing answers the criterion "rollback" of db-schema: the migration is reversible (uncovered:rollback)
 ```
 
 The gate lines are each gate's answer *now*, not a failure: a task you just
@@ -301,7 +302,7 @@ One criterion is still unanswered, so the acceptance gate refuses:
 
 ```console
 $ pitmaster close db-schema
-pitmaster: the gate refused: the acceptance gate refuses db-schema: nothing answers the criterion "rollback" of db-schema: the migration is reversible (close:uncovered:rollback)
+pitmaster: the gate refused: the acceptance gate refuses db-schema: nothing answers the criterion "rollback" of db-schema: the migration is reversible (uncovered:rollback)
 $ echo $?
 1
 ```
@@ -338,10 +339,10 @@ dependencies
   db-schema  done
 
 the start gate refuses
-  db-backfill is already being worked on by dana (start:claimed:dana)
+  db-backfill is already being worked on by dana (claimed:dana)
 
 the acceptance gate refuses
-  nothing answers the criterion "backfilled" of db-backfill: every row has a version (close:uncovered:backfilled)
+  nothing answers the criterion "backfilled" of db-backfill: every row has a version (uncovered:backfilled)
 ```
 
 `close -f` records the remaining results and accepts in one act:
@@ -597,7 +598,7 @@ $ pitmaster add typo "fix the typo in the banner"
 added typo: fix the typo in the banner
 
 $ pitmaster start typo
-pitmaster: the gate refused: the start gate refuses typo: typo carries no acceptance criteria, so nobody has written down what finishing it means (start:incomplete)
+pitmaster: the gate refused: the start gate refuses typo: typo carries no acceptance criteria, so nobody has written down what finishing it means (incomplete)
 $ echo $?
 1
 ```
@@ -613,17 +614,15 @@ started typo
 ...
 ```
 
-Or, where writing one down is not worth it, override that refusal by name. The
-`start` that follows is an ordinary one that finds it covered.
+Or, where writing one down is not worth it, waive the refusal with `--force` and
+a reason. The reason is the flag's value, so a force always carries one.
 
 ```console
 $ pitmaster add rotate-key "rotate the signing key"
 added rotate-key: rotate the signing key
 
-$ pitmaster force rotate-key --overrides start:incomplete --reason "a one-liner with no test to write"
-recorded the override of start:incomplete on rotate-key: a one-liner with no test to write
-
-$ pitmaster start rotate-key
+$ pitmaster start rotate-key --force "a one-liner with no test to write"
+recorded 1 override on rotate-key (incomplete): a one-liner with no test to write
 started rotate-key
 
 rotate-key  in_progress
@@ -637,25 +636,40 @@ dependencies
   none
 
 overrides that still stand
-  start:incomplete
+  incomplete  asked again at every gate
 
 the start gate refuses
-  rotate-key carries no acceptance criteria, so nobody has written down what finishing it means (start:incomplete)
-  rotate-key is already being worked on by dana (start:claimed:dana)
+  rotate-key carries no acceptance criteria, so nobody has written down what finishing it means (incomplete)
+  rotate-key is already being worked on by dana (claimed:dana)
 
 the acceptance gate refuses
-  rotate-key carries no acceptance criteria, so there is nothing for the evidence to answer (close:incomplete)
+  rotate-key carries no acceptance criteria, so there is nothing for the evidence to answer (incomplete)
 ```
 
 The brief is printed in full here because what it says next matters. The start
-landed, and the start gate still reports `start:incomplete`: the gate lines are
-each gate's answer *now*, and the override above them is what let the start
-through. The override covers that one refusal and no other, so the acceptance
-gate is already refusing `close:incomplete` — a task with no criteria has
-nothing for the evidence to answer, and accepting it takes a second `force`
-quoting that name. One override past the start gate is deliberately not a way
-past the acceptance gate. On the board, a task whose state rests on an override
-that still stands carries `!forced` beside it.
+landed, and both gates still report `incomplete`: the gate lines are each gate's
+answer *now*, and `overrides that still stand` above them is the exceptions
+whose condition still holds. Each one says how far it reaches, and that is the
+line to read — `asked again at every gate` means the acceptance gate is going to
+ask this again, whatever the override above it says:
+
+```console
+$ pitmaster close rotate-key
+pitmaster: the gate refused: the acceptance gate refuses rotate-key: rotate-key carries no acceptance criteria, so there is nothing for the evidence to answer (incomplete)
+$ echo $?
+1
+```
+
+**A waiver carries when the fact is about something outside the task, and is
+asked again when it is about the task's own completeness.** `incomplete` is about
+this task's own definition, and the expectation between the start and the close
+is that you wrote the criteria — which is the close gate's whole job to check.
+Waiving "I may begin before anybody wrote that down" is not waiving "accept this
+with nothing defining acceptance", so accepting `rotate-key` takes its own
+`close --force <why>`, recorded with its own reason. A dependency is the other
+case: it is about **another** task, nothing done here changes it, and an override
+of it carries — which the next section shows. The task carries `!forced` on the
+board either way, for ever.
 
 ### Reading a task, and acting on what it says
 
@@ -676,10 +690,10 @@ dependencies
   none
 
 the start gate refuses
-  typo is already being worked on by dana (start:claimed:dana)
+  typo is already being worked on by dana (claimed:dana)
 
 the acceptance gate refuses
-  nothing answers the criterion "fixed" of typo: the banner spells it right (close:uncovered:fixed)
+  nothing answers the criterion "fixed" of typo: the banner spells it right (uncovered:fixed)
 ```
 
 Read it as the answer to four questions. What finishing it means is under
@@ -687,44 +701,74 @@ Read it as the answer to four questions. What finishing it means is under
 `[judgment, unanswered]` here, this one naming no command and nothing having
 answered it. What it waits for is under `dependencies`. Who holds it is
 `claimant`. And each gate's answer *right now* is at the bottom, every refusal
-with the name in parentheses that a `force` quotes — `pitmaster force typo
---overrides close:uncovered:fixed --reason <why>`. A task you just started
-always refuses a second start, so a gate line is not a fault to fix.
+with the name in parentheses that an override records it under — `pitmaster
+close typo --force <why>` waives every one of them that is still standing when
+it runs. A task you just started always refuses a second start, so a gate line is
+not a fault to fix.
 
-A refusal's name is `<verb>:<kind>`, and `<verb>:<kind>:<subject>` where the
-kind alone would not say which one it is about. The verb is `start`, `record` or
-`close` — the act that was refused, so one gate's names can never be mistaken
-for another's in an override. The subject, where there is one, is the
-dependency, the claimant or the criterion. So `start:incomplete` is about the
-whole task and `close:uncovered:fixed` is about one criterion of it, and an
-override of the second says nothing about any other criterion.
+A refusal's name is `<kind>`, and `<kind>:<subject>` where the kind alone would
+not say which one it is about. The subject, where there is one, is the
+dependency, the claimant or the criterion. So `incomplete` is about the whole
+task and `uncovered:fixed` is about one criterion of it, and an override of the
+second says nothing about any other criterion.
 
-The kind is what it refused on, and there are seven:
+**The name is the fact, not the verb that met it.** Whether a dependency is done,
+whether anybody wrote down what finishing a task means, and whether anybody is
+working on it are each one condition asked at more than one moment, so each has
+one name. The names used to begin with the verb — `start:blocked:D-1` beside
+`close:blocked:D-1` — which made one judgment take two exceptions to record.
+
+**Whether an override of a name reaches a later act is a separate question**, and
+it turns on what the fact is about: **a waiver carries when the fact is about
+something outside the task, and is asked again when it is about the task's own
+completeness.** A dependency is another task and nothing done here changes it, so
+`blocked` and `undeclared` carry — a dependency forced past at the start is one
+the acceptance finds covered. Every other fact is about this task, the
+expectation between one act and the next is that its own work moved, and each act
+that meets one carries its own `--force`. Every reading that lists an override
+says which it is.
+
+The kind is what it refused on, and there are eight:
 
 | Kind | |
 |---|---|
-| `incomplete` | the task carries no acceptance criteria. Both gates raise it, and each takes its own `force`. |
-| `blocked` | one dependency is not done, named as the subject. One refusal per dependency, so a force past one does not cover the next. |
+| `incomplete` | the task carries no acceptance criteria. Both gates ask it and an override does **not** carry: waiving "I may begin before anybody wrote that down" is not waiving "accept this with nothing defining acceptance". |
+| `blocked` | one dependency is not done, named as the subject. One refusal per dependency, so a force past one does not cover the next. Both gates ask it, and an override **carries** to the later one. |
 | `undeclared` | one dependency names a task the board does not hold, named as the subject. It is a kind of its own because the two call for different work: a `blocked` edge is waited for, and this one is a line to correct — it can never open, so reporting it as `blocked:BC-99` sent its reader to look up a task that does not exist. |
-| `claimed` | somebody holds the claim, named as the subject. |
-| `unclaimed` | nobody is working on the task, so there is nothing to record a result against or to accept. |
-| `uncovered` | one acceptance criterion has no answer, named as the subject. |
-| `unadded` | the board holds no such task. |
+| `violated` | `depend` alone: the edge being declared is broken the moment it exists, because this task has already begun and the task it would wait on is not done. Named as the subject. It is not `blocked`, and that is the point — see "Changing a task". |
+| `claimed` | somebody holds the claim, named as the subject. `start` alone, and an override of one claim is not an override of that actor's next one. |
+| `unclaimed` | nobody is working on the task, so there is nothing to record a result against or to accept. `record` and `close` both ask it, and an override does not carry: accepting work nobody did is its own judgment. |
+| `uncovered` | one acceptance criterion has no answer, named as the subject. `close` alone, and an override does not carry to a close made after a `retract`. |
+| `unadded` | the board holds no such task. Nothing coherent is being waived at either gate; it is forceable only because the start gate raises it. |
 
 `undeclared` and `unadded` are both reachable only through a log written by
 something other than these verbs, or by asking about an id that was never added:
 `depend` refuses an edge to a task the board does not hold, and so does every
 verb that acts on one. So `start <id>` on an id nobody added is the gate's
-`start:unadded`, while `close <id>` and `record <id>` on one are a malformed call
-and exit `2` before a gate is asked — `close:unadded` is a refusal `show` reports
-and nothing reaches. Both are forceable and both lapse, like every other
-refusal.
+`unadded`, while `close <id>` and `record <id>` on one are a malformed call and
+exit `2` before a gate is asked — for those two it is a refusal `show` reports
+and nothing reaches. Both are forceable and both lapse, like every other refusal.
 
 **An override lapses on its own**, once the gate stops raising the refusal it
-names. There is no verb that revokes one and none is needed: write the criteria
-a forced `start:incomplete` stood in for, and the refusal and the override go
-together. Until then the task carries `!forced` on the board. Nothing is ever
-removed from the log, so `history` still shows the force and its reason.
+names. There is no verb that revokes one and none is needed: write the criteria a
+forced `incomplete` stood in for, and the refusal and the override go together.
+Until then the task carries `!forced` on the board, and it carries it afterwards
+too — lapsing is a report, not a revocation. What it reports is whether the
+*condition* still holds, which is not the same as whether the override still
+waives anything; `overrides that still stand` says both, a row at a time.
+Nothing is ever removed from the log, so `history` still shows the override and
+its reason.
+
+**A `--force` on a verb that was refused nothing is an error**, exit `2`. There
+would be nothing to override, and a flag that recorded nothing while the act
+succeeded would read as an override the log holds. Run the verb, read what it
+refuses, and run it again with `--force <why>`.
+
+**`--force` is read from the command line and nowhere else** — not from
+`PITMASTER_FORCE`, not from a `--config` file, unlike every other flag. An
+environment variable that waived every gate in front of every later command,
+with nothing on any command line saying so, is the escape hatch becoming the
+route.
 
 **Handing a task over** is two acts and no override. `stop` gives the claim up —
 a dead agent is not a reason to force — and anybody can start it after that:
@@ -829,15 +873,38 @@ set 2 criteria on db-schema: migration, rollback
 
 Criteria may not be rewritten under an acceptance that was made against them;
 `retract` first, as above. Dependencies come and go the same way, and `--reason`
-is optional on all of them:
+is optional on all of them — but an edge declared onto work that has already
+begun has a gate of its own:
 
 ```console
 $ pitmaster undepend db-backfill --on db-schema
 removed 1 dependency from db-backfill: db-schema
 
 $ pitmaster depend db-backfill --on db-schema
+pitmaster: the gate refused: depend refuses db-backfill: db-backfill is done and would wait on db-schema, which is in_progress, so the edge is broken on … (violated:db-schema)
+$ echo $?
+1
+
+$ pitmaster depend db-backfill --on db-schema --force "db-backfill was accepted before db-schema's judgment was withdrawn"
+recorded 1 override on db-backfill (violated:db-schema): db-backfill was accepted before db-schema's judgment was withdrawn
 added 1 dependency to db-backfill: db-schema
 ```
+
+`db-backfill` is `done` and `db-schema` is back in progress, so that edge is
+broken the moment it exists: the task it holds is already past both the gates
+the edge would have held it at. Declaring it is the right thing to do — the
+board should say what the work actually depended on — and the refusal is there so
+that the act is a decision somebody made with a reason rather than a line nobody
+noticed. Before this it was accepted in silence and bit at the close, a long way
+from the line that caused it. The task now carries `!forced`, exactly as a forced
+start on a blocked task does, because the state reached is the same one either
+way.
+
+**`violated` is not `blocked`, and that is load-bearing.** `--force` here waives
+the one fact that the edge is broken on arrival, and not the `blocked:db-schema`
+the edge creates. So the acceptance gate still refuses until `db-schema` is done
+or the close is itself forced — which is the whole reason for declaring a
+dependency. If the two were one fact, a dependency added late would gate nothing.
 
 Nothing is erased by any of this. The event that set the tag, and the criteria
 that were replaced, stay in the log and stay readable with `history`: what
@@ -1024,11 +1091,11 @@ They are contract.
 | `2` | the call was malformed, or the board will not take what it states |
 | `3` | pitmaster could not carry it out: no log on the branch, a commit on it pitmaster did not write, a ref that does not exist, git or gh failed |
 
-A gate's refusal is `1` and an override may stand in for it. A call stating
-something that is not so is `2`, which no override covers: a duplicate id, a
-dependency closing a cycle, a result naming a criterion its task does not
-declare, a result naming a tree the repository does not hold, an act on a task
-nothing added. That last pair is worth keeping apart from the gate's own kinds —
+A gate's refusal is `1` and `--force` may waive it. A call stating something
+that is not so is `2`, which no override covers: a duplicate id, a dependency
+closing a cycle, a result naming a criterion its task does not declare, a result
+naming a tree the repository does not hold, an act on a task nothing added, and
+a `--force` with no reason or on a verb that was refused nothing. That last pair is worth keeping apart from the gate's own kinds —
 a *result* naming a criterion that does not exist is this `2`, while
 `undeclared` is a *dependency* naming a task that does not exist, which is the
 gate's. A caller that treats `1` and `3` alike will retry a refusal and give up
@@ -1124,12 +1191,12 @@ totals:
   done: 0
   forced: 0
 freshness:
-  events: 28
+  events: 29
   origin:
     state: ahead
     local: bc0dbf7963f572a9c49ff5e65456b5049831e6ab
     last_heard: b5faeec866fa995077a79f954fd803508e2af952
-    unpublished: 17
+    unpublished: 18
     untaken: 0
   sync:
     shipments: 0
@@ -1138,7 +1205,7 @@ freshness:
 ```
 
 A task also carries `claimant` where somebody holds it, and `forced` with
-`forced_over` naming every refusal an override quoted. Every count is written
+`forced_over` naming every refusal an override waived, lapsed ones included. Every count is written
 even when it is zero, so a reader never has to tell an absent count from a count
 of none.
 
@@ -1151,7 +1218,7 @@ which is the tip at the moment of the read and not whatever the branch holds by
 the time you parse this — several agents append to one board, so the two are
 different questions and this is the one you can act on. `last_heard` is the
 commit this copy last heard origin's branch was at: `b5faeec…`, the tip `push`
-published seventeen events ago.
+published eighteen events ago.
 
 `sync.last_at` is the position of the last shipment in the log, counting from
 one, and zero where there is no shipment — so a `last_at` of zero means "none"
@@ -1162,8 +1229,10 @@ how fresh the log is, is not a property of any task on it.
 
 `history --output yaml` is the events. Each carries the task, its `kind`, its
 `actor`, the `event` id that is the trailer of the commit that appended it, and
-whatever that kind of event says: a `reason`, the `overrides` a force quoted,
-the `results` a record or a close carried with their `data` whole.
+whatever that kind of event says: a `reason`, the one refusal an `overrides`
+waived, the `results` a record or a close carried with their `data` whole. A
+`--force` that waived two refusals is two `forced` entries, one per fact, with
+the act's own event behind them.
 
 ```console
 $ pitmaster history rotate-key --output yaml
@@ -1178,7 +1247,7 @@ events:
     kind: forced
     actor: dana
     reason: a one-liner with no test to write
-    overrides: start:incomplete
+    overrides: incomplete
     event: c380fd16239d1f4618de857df31d752ad256d54694bcb4cb71fdd6e72540aa1b
   - task: rotate-key
     kind: started
@@ -1236,13 +1305,14 @@ which event the hand-made commit failed to record:
 $ pitmaster add banner "the banner needs a second look"
 pitmaster: the log on refs/heads/pitmaster-state in . is not whole: the log holds a commit pitmaster did not write: commit 488d86e91d66c877400a262c5f5e2bc3ebc4fbd9 on refs/heads/pitmaster-state: it carries no Pitmaster-Event trailer, and every commit pitmaster writes carries one
 commit 488d86e91d66c877400a262c5f5e2bc3ebc4fbd9 appended no event the log holds
-force does not cover this and no flag waives it: reset the branch, and the remote's copy of it, to the last commit whose trailer is whole -- git log --format='%H %(trailers:key=Pitmaster-Event,valueonly=true)' <branch> is where to look -- and then run the verb that records what the hand-made commit was reaching for, so that pitmaster writes it
+--force does not cover this and no flag waives it: reset the branch, and the remote's copy of it, to the last commit whose trailer is whole -- git log --format='%H %(trailers:key=Pitmaster-Event,valueonly=true)' <branch> is where to look -- and then run the verb that records what the hand-made commit was reaching for, so that pitmaster writes it
 $ echo $?
 3
 ```
 
-No flag waives that, and `force` does not cover it: a force records its override
-as an event, so it would have to append to the very head it was excusing. The
+No flag waives that, and `--force` does not cover it: a force records each
+override as an event, so it would have to append to the very head it was
+excusing. The
 remedy, which the refusal spells out, is to reset the branch to the last commit
 whose trailer is whole, and then to run the verb that records what the hand-made
 commit was reaching for. Here that is the commit just made, and nothing was
@@ -1254,7 +1324,7 @@ $ git worktree remove ../log-branch
 
 $ pitmaster status
 board  ███████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  1 of 6 accepted (17%), 0 merged and unaccepted, 3 in progress
-origin  as this copy last heard, 17 events unpublished: push publishes them
+origin  as this copy last heard, 18 events unpublished: push publishes them
 sync    no shipment recorded
 
   (untagged)  ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  0/2  +2 in progress
@@ -1272,18 +1342,19 @@ api
   ░ api-errors   ready        the API returns a typed error body
 
 store
-  █ db-backfill  done         existing rows get a version
+  █ db-backfill  done         existing rows get a version             !forced
   ░ db-schema    in_progress  the events table gets a version column  dana
 
 ```
 
 That is the board the whole walkthrough built: six tasks, one accepted, one
 back in progress after its judgment was withdrawn, one held by a dependency,
-one handed to a second actor, and one whose claim rests on an override, marked
-`!forced`.
+one handed to a second actor, and two marked `!forced` — `rotate-key`, started
+over the criteria nobody wrote, and `db-backfill`, which was made to wait on
+unfinished work after it had already been accepted.
 
 Its `origin` line is the point of that line, demonstrated on the guide's own
-board: seventeen events have been recorded since `push` ran, and nothing has
+board: eighteen events have been recorded since `push` ran, and nothing has
 published one of them. Anybody reading the clone from the section above sees a
 two-task board that looks complete. `pitmaster push` is the only thing that
 changes that, and the line is the only thing that says it is owed.
@@ -1311,7 +1382,19 @@ means it: the trailer is one line anybody can copy.
 - **Editing a file to change a task is a defect, not a shortcut.** Nothing in the
   repository's files — plans, indexes, generated graphs — changes what pitmaster
   consults, and no commit you make on the log branch will be read as state. If a
-  gate refuses, either do the work or record a `force` with a reason.
+  gate refuses, either do the work or run the verb again with `--force <why>`.
+- **`--force <why>` waives everything the verb refuses at that moment, not one
+  refusal.** Run the verb, read every refusal it printed, and only then decide:
+  the flag takes no list, so there is no narrowing it. On a verb that was refused
+  nothing it is exit `2`. Do not set `PITMASTER_FORCE`: it is not read, and that
+  is deliberate.
+- **Do not assume an override you recorded covers the next act.** Only a
+  dependency's does — `blocked` and `undeclared`, which are about another task.
+  Every other fact is about this task's own completeness and is asked again, so a
+  forced `start` on a task with no criteria still meets `incomplete` at the
+  close. `show --output text` writes `carries to every gate that asks` or `asked
+  again at every gate` against each override that stands; read that line rather
+  than inferring from the name.
 - Record each result when it happens, naming the tree it ran against, rather than
   assembling them at close time against trees that have since moved.
 - Parse `status --output yaml`, `show <id>` and `history <id> --output yaml`,

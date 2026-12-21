@@ -129,8 +129,9 @@ type Row struct {
 
 	// Forced reports that the task's state rests on an override, and it is
 	// never cleared once set (fold.go, State.Forced). ForcedOver names every
-	// refusal the overrides quoted, lapsed ones included; whether one still
-	// stands is the reconciliation's question (reconcile.go, FindingForced).
+	// refusal an override waived, by the fact rather than the act that met it,
+	// lapsed ones included; whether one still stands is the reconciliation's
+	// question (reconcile.go, FindingForced).
 	Forced     bool     `yaml:"forced,omitempty"`
 	ForcedOver []string `yaml:"forced_over,omitempty"`
 
@@ -205,15 +206,15 @@ func Selected(b Board, tags []Tag) []string {
 	}
 	out := make([]string, 0, len(ids))
 	for _, id := range ids {
-		if carries(b, id, tags) {
+		if holdsTags(b, id, tags) {
 			out = append(out, id)
 		}
 	}
 	return out
 }
 
-// carries reports whether a task holds every tag named, by key and by value.
-func carries(b Board, id string, tags []Tag) bool {
+// holdsTags reports whether a task holds every tag named, by key and by value.
+func holdsTags(b Board, id string, tags []Tag) bool {
 	def, _ := b.Def(id)
 	for _, t := range tags {
 		value, held := def.Tags[t.Key]

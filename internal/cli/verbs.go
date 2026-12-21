@@ -73,17 +73,26 @@ func newStartCmd(v *viper.Viper) *cobra.Command {
 
 The gate refuses a task the board does not hold, one nobody has written
 criteria for, one whose dependencies are not done, and one somebody else is
-already working on. Every refusal it raised is printed with the name a force
-would have to quote.
+already working on. Every refusal it raised is printed with the name an
+override records it under.
 
 A start that lands prints the task's brief, which is what show prints: a
 re-dispatched implementer is never locked out of a brief by the claim it
 already made.
 
-There is no --force here. Recording an override and acting on it are two
-commands, which is what makes an exception a line in the log that stands on
-its own rather than a modifier on another act: force records the override, and
-the start that follows is an ordinary one that finds the refusal covered.`,
+--force <why> waives every refusal standing at that moment and records each one
+by name, with that reason, as its own event in the log beside the start. The
+reason is the flag's value, so a force always carries one. A --force on a start
+the gate refuses nothing about is an error: there would be nothing to override,
+and a flag that recorded nothing would read as an override the log holds.
+
+Only a dependency's override reaches the acceptance gate. blocked and undeclared
+are about another task, which nothing done here changes, so a dependency forced
+past here is one the close finds covered. Every other fact is about this task's
+own completeness and is asked again: a start forced past "nobody wrote down what
+finishing this means" still meets that refusal at the close, because writing them
+is what was expected in between. The brief this prints says which each override
+is.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id := args[0]
@@ -91,11 +100,16 @@ the start that follows is an ordinary one that finds the refusal covered.`,
 			if err != nil {
 				return err
 			}
+			force, err := forced(cmd)
+			if err != nil {
+				return err
+			}
 			l, d, err := opened(v)
 			if err != nil {
 				return err
 			}
-			if startErr := task.Start(l, d, id, who); startErr != nil {
+			waived, startErr := task.Start(l, d, id, who, force)
+			if startErr != nil {
 				return startErr
 			}
 			after, err := task.FoldLog(l)
@@ -103,11 +117,13 @@ the start that follows is an ordinary one that finds the refusal covered.`,
 				return err
 			}
 			out := cmd.OutOrStdout()
+			override(out, d.Board(), id, waived, force)
 			fmt.Fprintf(out, "started %s\n\n", id)
 			writeBrief(out, after.Board(), id)
 			return nil
 		},
 	}
+	addForceFlag(cmd)
 	return cmd
 }
 
@@ -176,10 +192,11 @@ answers the criterion and warns on standard error: the record will read exactly
 as a run would have left it, and this is the one moment anything knows
 otherwise.
 
-It refuses a task nobody is working on, as record:unclaimed. A result is
-recorded against work somebody is doing, which is the question close asks
-first, and two verbs that read the same file must not disagree about the claim
-they read it under. Start the task, or quote that refusal to force.
+It refuses a task nobody is working on, as unclaimed. A result is recorded
+against work somebody is doing, which is the question close asks first, and two
+verbs that read the same file must not disagree about the claim they read it
+under. Start the task, or --force <why> past it -- which waives recording an
+answer against unheld work and not accepting it, so the close asks again.
 
 Nothing else is refused. A result names a criterion the task declares, says
 something, and names a tree the repository holds if it names one at all;
@@ -205,19 +222,27 @@ and passed on Wednesday being a true account of what happened.`,
 				return usagef("record writes the results it is given, and none was given:" +
 					" -f names a file stating them, and --attest states one on the command line")
 			}
+			force, err := forced(cmd)
+			if err != nil {
+				return err
+			}
 			l, d, err := opened(v)
 			if err != nil {
 				return err
 			}
-			if err := task.Record(l, d, id, who, results); err != nil {
+			waived, err := task.Record(l, d, id, who, results, force)
+			if err != nil {
 				return err
 			}
-			fmt.Fprintln(cmd.OutOrStdout(), recording(d.Board(), id, results))
+			out := cmd.OutOrStdout()
+			override(out, d.Board(), id, waived, force)
+			fmt.Fprintln(out, recording(d.Board(), id, results))
 			warnAttested(cmd.ErrOrStderr(), d.Board(), id, attested)
 			return nil
 		},
 	}
 	addResultFlags(cmd)
+	addForceFlag(cmd)
 	return cmd
 }
 
@@ -256,7 +281,15 @@ There is no --reason here, as there is none on start or record. What an
 acceptance says is the results beside it, and prose about one belongs against
 the criterion it is about, which is what --attest is: a note filed loose beside
 them would be a second account of the same thing, readable only by somebody who
-knew to look for it.
+knew to look for it. --force carries its own reason, because what it records is
+not the acceptance but the exception.
+
+--force <why> waives every refusal standing at that moment -- a criterion
+nothing answers, a dependency that is not done, a task nobody holds -- and
+records each by name as its own event beside the acceptance. A dependency this
+task's start was forced past is already covered, so a close does not meet the
+same dependency twice; everything else this gate asks is its own judgment and is
+asked here whatever an earlier act waived.
 
 Nothing here judges an answer. exit: 0 is as acceptable to the gate as exit:
 1, and what checks the answers is a person reading them before closing.`,
@@ -271,19 +304,27 @@ Nothing here judges an answer. exit: 0 is as acceptable to the gate as exit:
 			if err != nil {
 				return err
 			}
+			force, err := forced(cmd)
+			if err != nil {
+				return err
+			}
 			l, d, err := opened(v)
 			if err != nil {
 				return err
 			}
-			if err := task.Close(l, d, id, who, results); err != nil {
+			waived, err := task.Close(l, d, id, who, results, force)
+			if err != nil {
 				return err
 			}
-			fmt.Fprintln(cmd.OutOrStdout(), acceptance(d.Board(), id, results))
+			out := cmd.OutOrStdout()
+			override(out, d.Board(), id, waived, force)
+			fmt.Fprintln(out, acceptance(d.Board(), id, results))
 			warnAttested(cmd.ErrOrStderr(), d.Board(), id, attested)
 			return nil
 		},
 	}
 	addResultFlags(cmd)
+	addForceFlag(cmd)
 	return cmd
 }
 
@@ -512,66 +553,6 @@ be taking it.`,
 		},
 	}
 	cmd.Flags().String("reason", "", "why the judgment no longer stands (PITMASTER_REASON)")
-	return cmd
-}
-
-// newForceCmd records an override of one refusal.
-func newForceCmd(v *viper.Viper) *cobra.Command {
-	cmd := &cobra.Command{
-		Use:   "force <id> --overrides <refusal> --reason <why>",
-		Short: "record an override of one refusal a gate raised",
-		Long: `force records that one refusal was overridden, and does not act on it.
-
-The start or close that follows is an ordinary one, which finds the refusal
-covered; keeping the two apart is what makes the exception a line in the log
-rather than a flag on a command. There is no --force flag on either of them.
-
-  pitmaster force T-9 --overrides start:blocked:T-7 --reason <why>
-
-The gate is not named twice. A refusal's own name begins with the verb that
-raised it -- start:blocked:T-7, record:unclaimed, close:uncovered:scripts -- so
-quoting the refusal says which, and a positional gate beside it would be a
-second answer to a settled question, wrong half the time it disagreed.
-
-The refusal named must be one the gate raised in this call. show prints each
-refusal with the name to quote. An override lapses on its own once the gate
-stops raising the refusal it names, which is what keeps the hatch from
-becoming the route.`,
-		Args: cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			id := args[0]
-			who, err := actor(v)
-			if err != nil {
-				return err
-			}
-			f, err := forceArgs(v)
-			if err != nil {
-				return err
-			}
-			op, err := task.OpOf(f.overrides)
-			if err != nil {
-				return usageError{err: err}
-			}
-			l, d, err := opened(v)
-			if err != nil {
-				return err
-			}
-			if err := task.Force(l, d, op, id, who, f.reason, f.overrides); err != nil {
-				return err
-			}
-			// The refusal prints as it stands: Force has just matched it
-			// against one the gate raised, whose every part is an id, an actor
-			// or a criterion's name the decoder refuses unless it is printable
-			// (task/event.go, Event.validate). The reason is free text nobody
-			// has checked, so it goes through Safe.
-			fmt.Fprintf(cmd.OutOrStdout(), "recorded the override of %s on %s: %s\n",
-				f.overrides, defined(d.Board(), id), task.Safe(f.reason))
-			return nil
-		},
-	}
-	flags := cmd.Flags()
-	flags.String("reason", "", "why the gate was overridden (PITMASTER_REASON)")
-	flags.String("overrides", "", "the refusal this overrides, as show prints it (PITMASTER_OVERRIDES)")
 	return cmd
 }
 
@@ -820,8 +801,8 @@ output in is an error rather than a silent half-update. --spec emits the
 settable subset, which does round-trip, and is empty of anything derived.
 
 --output text prints the brief instead: the same facts laid out for a person,
-with whatever either gate refuses as things stand and the name a force would
-have to quote. It is the read-only twin of start, so an implementer
+with whatever either gate refuses as things stand and the name an override
+records it under. It is the read-only twin of start, so an implementer
 re-dispatched onto a task somebody already started is never locked out of its
 brief.`,
 		Args: cobra.ExactArgs(1),
@@ -1045,27 +1026,61 @@ the branch the verbs were already told about.`,
 	}
 }
 
-// forcing is the override the force verb was asked to record.
-type forcing struct {
-	reason    string
-	overrides string
+// addForceFlag gives a gated verb the escape hatch, so that one wording serves
+// every verb that has one.
+//
+// The reason is the flag's VALUE. A force always carries one that way, where a
+// --force beside a --reason would have let somebody write the first and forget
+// the second, and the verb would then have had to refuse a flag for missing
+// another flag.
+func addForceFlag(cmd *cobra.Command) {
+	cmd.Flags().String("force", "",
+		"waive whatever this verb refuses, recording each refusal by name and this as the reason")
 }
 
-// forceArgs reads the reason and the refusal a force names.
+// forced reads the override the call carries.
 //
-// Both are required at this layer as well as in the gate, which is where the
-// requirement belongs twice over: the gate answers a force with no reason with
-// a plain error rather than a refusal, and this layer is what turns that into
-// the usage code rather than spending a log read first.
-func forceArgs(v *viper.Viper) (forcing, error) {
-	reason, err := required(v, "reason", "a force records why the gate was overridden")
+// It is read off the command and NOT through viper, which is the second place
+// this layer goes around it and the only one whose reason is not about parsing.
+// Every other value a verb reads may come from the environment or a config
+// file; an override may not. PITMASTER_FORCE exported in a shell would waive
+// every gate in front of every later command, with nothing on any command line
+// saying so -- which is the hatch becoming the route, the one failure the whole
+// mechanism is built against. An override is a decision made per act, so it is
+// spelled on the act.
+//
+// An empty value given on purpose is refused rather than read as no override. A
+// force records why, and `--force ""` says the caller meant to override and
+// wrote no reason; taking that as "no --force at all" would answer a call
+// nobody meant with the gate's own refusal and say nothing about the flag.
+func forced(cmd *cobra.Command) (task.Force, error) {
+	reason, err := cmd.Flags().GetString("force")
 	if err != nil {
-		return forcing{}, err
+		return "", fmt.Errorf("reading --force: %w", err)
 	}
-	overrides, err := required(v, "overrides",
-		"a force names the refusal it overrides, as show prints it")
-	if err != nil {
-		return forcing{}, err
+	if strings.TrimSpace(reason) == "" && cmd.Flags().Changed("force") {
+		return "", usagef("--force records why the gate was overridden, and no reason was given")
 	}
-	return forcing{reason: reason, overrides: overrides}, nil
+	return task.Force(reason), nil
+}
+
+// override is what a forced act reports: every refusal it waived, by name, and
+// the reason it recorded.
+//
+// It is printed before the act's own line, as the overrides are appended before
+// the act's own event, so what a reader sees in order is what the log holds in
+// order.
+//
+// The names print as they stand: each was built from a refusal this call's own
+// gate raised, whose every part is an id, an actor or a criterion's name the
+// decoder refuses unless it is printable (task/event.go, Event.validate). The
+// reason is free text nobody has checked, so it goes through Safe
+// (task/status.go, THE RULE).
+func override(w io.Writer, b task.Board, id string, waived []string, force task.Force) {
+	if len(waived) == 0 {
+		return
+	}
+	fmt.Fprintf(w, "recorded %s on %s (%s): %s\n",
+		count(len(waived), "override", "overrides"), defined(b, id),
+		strings.Join(waived, ", "), task.Safe(strings.TrimSpace(string(force))))
 }

@@ -44,6 +44,25 @@ func seeded(repo string, events ...task.Event) (*task.Log, task.Folded) {
 	return l, d
 }
 
+// gateStart, gateRecord and gateClose run a gate verb with no override and
+// answer with the error alone. Most specs here are about what a gate refuses
+// rather than about what a force waived, and the verbs answer with both because
+// the layer above them reports which refusals it overrode (gate.go, Start).
+func gateStart(l *task.Log, d task.Folded, id, actor string) error {
+	_, err := task.Start(l, d, id, actor, "")
+	return err
+}
+
+func gateRecord(l *task.Log, d task.Folded, id, actor string, results []task.Result) error {
+	_, err := task.Record(l, d, id, actor, results, "")
+	return err
+}
+
+func gateClose(l *task.Log, d task.Folded, id, actor string, results []task.Result) error {
+	_, err := task.Close(l, d, id, actor, results, "")
+	return err
+}
+
 var _ = Describe("the gates", func() {
 	var repo string
 
@@ -58,13 +77,13 @@ var _ = Describe("the gates", func() {
 				act("T-9", task.Started),
 			})
 			Expect(refusalNames(task.StartRefusals(b, "T-9"))).To(Equal([]string{
-				"start:incomplete", "start:blocked:V33", "start:claimed:specs",
+				"incomplete", "blocked:V33", "claimed:specs",
 			}))
 		})
 
 		It("refuses a task the board does not hold", func() {
 			Expect(refusalNames(task.StartRefusals(task.Fold(nil), "T-9"))).
-				To(ContainElement("start:unadded"))
+				To(ContainElement("unadded"))
 		})
 
 		It("names a dangling dependency as undeclared rather than blocked", func() {
@@ -74,12 +93,12 @@ var _ = Describe("the gates", func() {
 					Criteria: []task.Criterion{{Name: "c", Text: "t"}},
 				}, "specs", ""),
 			})
-			Expect(refusalNames(task.StartRefusals(b, "T-9"))).To(Equal([]string{"start:undeclared:BC-99"}))
+			Expect(refusalNames(task.StartRefusals(b, "T-9"))).To(Equal([]string{"undeclared:BC-99"}))
 		})
 
 		It("lets a start through and records the criteria it was made against", func() {
 			l, d := seeded(repo, withCriteria("T-9", "gc-column"))
-			Expect(task.Start(l, d, "T-9", "an implementer")).To(Succeed())
+			Expect(gateStart(l, d, "T-9", "an implementer")).To(Succeed())
 
 			after, err := task.FoldLog(l)
 			Expect(err).NotTo(HaveOccurred())
@@ -94,9 +113,9 @@ var _ = Describe("the gates", func() {
 
 		It("refuses a start the gate holds, and writes nothing", func() {
 			l, d := seeded(repo, added("T-9", "no criteria"))
-			err := task.Start(l, d, "T-9", "an implementer")
+			err := gateStart(l, d, "T-9", "an implementer")
 			Expect(err).To(MatchError(task.ErrRefused))
-			Expect(err).To(MatchError(ContainSubstring("start:incomplete")))
+			Expect(err).To(MatchError(ContainSubstring("incomplete")))
 
 			events, readErr := l.Read()
 			Expect(readErr).NotTo(HaveOccurred())
@@ -105,7 +124,7 @@ var _ = Describe("the gates", func() {
 
 		It("finds a merged task startable, which is how somebody else's work is accepted", func() {
 			l, d := seeded(repo, withCriteria("T-9", "c"), act("T-9", task.Shipped))
-			Expect(task.Start(l, d, "T-9", "the controller")).To(Succeed())
+			Expect(gateStart(l, d, "T-9", "the controller")).To(Succeed())
 		})
 	})
 
@@ -115,7 +134,7 @@ var _ = Describe("the gates", func() {
 				withCriteria("T-9", "gc-column", "scripts"), act("T-9", task.Started),
 			})
 			Expect(refusalNames(task.CloseRefusals(b, "T-9", nil))).To(Equal([]string{
-				"close:uncovered:gc-column", "close:uncovered:scripts",
+				"uncovered:gc-column", "uncovered:scripts",
 			}))
 		})
 
@@ -125,7 +144,7 @@ var _ = Describe("the gates", func() {
 			})
 			recording := []task.Result{{Criterion: "gc-column", Data: map[string]any{"exit": 0}}}
 			Expect(refusalNames(task.CloseRefusals(b, "T-9", recording))).
-				To(Equal([]string{"close:uncovered:scripts"}))
+				To(Equal([]string{"uncovered:scripts"}))
 		})
 
 		It("counts a result already recorded as an answer", func() {
@@ -140,13 +159,13 @@ var _ = Describe("the gates", func() {
 
 		It("refuses a close on a task nobody is working on", func() {
 			b := task.Fold([]task.Event{withCriteria("T-9", "c")})
-			Expect(refusalNames(task.CloseRefusals(b, "T-9", nil))).To(ContainElement("close:unclaimed"))
+			Expect(refusalNames(task.CloseRefusals(b, "T-9", nil))).To(ContainElement("unclaimed"))
 		})
 
 		It("accepts, pinning the criteria the judgment was made against", func() {
 			tree := treeOf(repo)
 			l, d := seeded(repo, withCriteria("T-9", "gc-column"), act("T-9", task.Started))
-			Expect(task.Close(l, d, "T-9", "the controller", []task.Result{
+			Expect(gateClose(l, d, "T-9", "the controller", []task.Result{
 				{Criterion: "gc-column", Tree: tree, Data: map[string]any{"exit": 0}},
 			})).To(Succeed())
 
@@ -163,14 +182,14 @@ var _ = Describe("the gates", func() {
 
 		It("does not judge an answer: a failing result is as acceptable as a passing one", func() {
 			l, d := seeded(repo, withCriteria("T-9", "gc-column"), act("T-9", task.Started))
-			Expect(task.Close(l, d, "T-9", "the controller", []task.Result{
+			Expect(gateClose(l, d, "T-9", "the controller", []task.Result{
 				{Criterion: "gc-column", Data: map[string]any{"exit": 1}},
 			})).To(Succeed())
 		})
 
 		It("refuses evidence that names a criterion the task does not declare", func() {
 			l, d := seeded(repo, withCriteria("T-9", "gc-column"), act("T-9", task.Started))
-			Expect(task.Close(l, d, "T-9", "the controller", []task.Result{
+			Expect(gateClose(l, d, "T-9", "the controller", []task.Result{
 				{Criterion: "scripts", Data: map[string]any{"exit": 0}},
 			})).To(MatchError(ContainSubstring("does not declare")))
 		})
@@ -180,7 +199,7 @@ var _ = Describe("the gates", func() {
 		It("leaves the task in progress and keeps the latest answer", func() {
 			monday, wednesday := treeOf(repo), emptyTreeOf(repo)
 			l, d := seeded(repo, withCriteria("T-9", "gc-column", "scripts"), act("T-9", task.Started))
-			Expect(task.Record(l, d, "T-9", "an implementer", []task.Result{
+			Expect(gateRecord(l, d, "T-9", "an implementer", []task.Result{
 				{Criterion: "gc-column", Tree: monday, Data: map[string]any{"exit": 1}},
 			})).To(Succeed())
 
@@ -188,7 +207,7 @@ var _ = Describe("the gates", func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(mid.Board().Status("T-9")).To(Equal(task.StatusInProgress))
 
-			Expect(task.Record(l, mid, "T-9", "an implementer", []task.Result{
+			Expect(gateRecord(l, mid, "T-9", "an implementer", []task.Result{
 				{Criterion: "gc-column", Tree: wednesday, Data: map[string]any{"exit": 0}},
 			})).To(Succeed())
 
@@ -197,12 +216,12 @@ var _ = Describe("the gates", func() {
 			answer, _ := after.Board().Answer("T-9", "gc-column")
 			Expect(answer.Tree).To(Equal(wednesday))
 			Expect(refusalNames(task.CloseRefusals(after.Board(), "T-9", nil))).
-				To(Equal([]string{"close:uncovered:scripts"}), "Monday's answer is not erased, and Wednesday's is read")
+				To(Equal([]string{"uncovered:scripts"}), "Monday's answer is not erased, and Wednesday's is read")
 		})
 
 		It("refuses a result with no data, which would answer a criterion and say nothing", func() {
 			l, d := seeded(repo, withCriteria("T-9", "gc-column"), act("T-9", task.Started))
-			Expect(task.Record(l, d, "T-9", "an implementer", []task.Result{
+			Expect(gateRecord(l, d, "T-9", "an implementer", []task.Result{
 				{Criterion: "gc-column"},
 			})).To(MatchError(task.ErrRejected))
 		})
@@ -214,13 +233,13 @@ var _ = Describe("the gates", func() {
 			func(events ...task.Event) {
 				l, d := seeded(repo, events...)
 				before := l.Tip()
-				err := task.Record(l, d, "T-9", "an implementer", []task.Result{
+				err := gateRecord(l, d, "T-9", "an implementer", []task.Result{
 					{Criterion: "gc-column", Data: map[string]any{"exit": 0}},
 				})
 				Expect(err).To(MatchError(task.ErrRefused))
-				Expect(err).To(MatchError(ContainSubstring("(record:unclaimed)")))
+				Expect(err).To(MatchError(ContainSubstring("(unclaimed)")))
 				Expect(l.Tip()).To(Equal(before), "a refusal writes nothing")
-				Expect(refusalNames(task.RecordRefusals(d.Board(), "T-9"))).To(Equal([]string{"record:unclaimed"}))
+				Expect(refusalNames(task.RecordRefusals(d.Board(), "T-9"))).To(Equal([]string{"unclaimed"}))
 			},
 			Entry("one nobody has started", withCriteria("T-9", "gc-column")),
 			Entry("one whose claim was given up", withCriteria("T-9", "gc-column"),
@@ -235,27 +254,26 @@ var _ = Describe("the gates", func() {
 				act("T-9", task.Closed)),
 		)
 
-		It("takes a force of its own, and that force does not let the acceptance past", func() {
+		// Both verbs raise the one fact under one name, and each asks it:
+		// waiving "record a result against work nobody holds" is not waiving
+		// "accept work nobody did". One name for the question, one decision per
+		// act (gate.go, carries).
+		It("does not let its override accept the task as well", func() {
 			l, d := seeded(repo, withCriteria("T-9", "gc-column"))
-			Expect(task.Force(l, d, task.OpRecord, "T-9", "the owner",
-				"the run happened before the claim was given up", "record:unclaimed")).To(Succeed())
-
-			forced, err := task.FoldLog(l)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(task.Unlapsed(forced.Board(), "T-9")).To(ContainElement("record:unclaimed"),
-				"an override no list asks about is reported lapsed the moment it is written")
-			Expect(task.Record(l, forced, "T-9", "an implementer", []task.Result{
+			waived, err := task.Record(l, d, "T-9", "an implementer", []task.Result{
 				{Criterion: "gc-column", Data: map[string]any{"exit": 0}},
-			})).To(Succeed())
+			}, "the run happened before the claim was given up")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(waived).To(Equal([]string{"unclaimed"}))
 
-			// The whole reason the refusal is the verb's rather than the
-			// acceptance gate's: one override must not accept a task nobody
-			// ever claimed.
 			recorded, err := task.FoldLog(l)
 			Expect(err).NotTo(HaveOccurred())
-			closeErr := task.Close(l, recorded, "T-9", "an implementer", nil)
+			Expect(recorded.Board().State("T-9").ForcedOver).To(Equal([]string{"unclaimed"}),
+				"the override is on the record either way")
+
+			closeErr := gateClose(l, recorded, "T-9", "an implementer", nil)
 			Expect(closeErr).To(MatchError(task.ErrRefused))
-			Expect(closeErr).To(MatchError(ContainSubstring("(close:unclaimed)")))
+			Expect(closeErr).To(MatchError(ContainSubstring("(unclaimed)")))
 		})
 
 		It("lets the refusal lapse once somebody takes the task up", func() {
@@ -274,9 +292,9 @@ var _ = Describe("the gates", func() {
 				{Criterion: "gc-column", Tree: absentTree, Data: map[string]any{"exit": 0}},
 			}
 
-			Expect(task.Record(l, d, "T-9", "an implementer", absent)).
+			Expect(gateRecord(l, d, "T-9", "an implementer", absent)).
 				To(MatchError(ContainSubstring("does not hold")))
-			Expect(task.Close(l, d, "T-9", "the controller", absent)).
+			Expect(gateClose(l, d, "T-9", "the controller", absent)).
 				To(MatchError(ContainSubstring("does not hold")))
 		})
 
@@ -284,7 +302,7 @@ var _ = Describe("the gates", func() {
 		// over "the object is not here" would record an override of a fact.
 		It("is the call being malformed rather than a gate refusing", func() {
 			l, d := seeded(repo, withCriteria("T-9", "gc-column"), act("T-9", task.Started))
-			err := task.Record(l, d, "T-9", "an implementer", []task.Result{
+			err := gateRecord(l, d, "T-9", "an implementer", []task.Result{
 				{Criterion: "gc-column", Tree: absentTree, Data: map[string]any{"exit": 0}},
 			})
 			Expect(err).To(MatchError(task.ErrRejected))
@@ -294,7 +312,7 @@ var _ = Describe("the gates", func() {
 		It("writes nothing when it refuses, the log being where an answer is kept", func() {
 			l, d := seeded(repo, withCriteria("T-9", "gc-column"), act("T-9", task.Started))
 			before := l.Tip()
-			Expect(task.Record(l, d, "T-9", "an implementer", []task.Result{
+			Expect(gateRecord(l, d, "T-9", "an implementer", []task.Result{
 				{Criterion: "gc-column", Tree: absentTree, Data: map[string]any{"exit": 0}},
 			})).NotTo(Succeed())
 			Expect(l.Tip()).To(Equal(before))
@@ -306,7 +324,7 @@ var _ = Describe("the gates", func() {
 		It("is refused when it is an abbreviation, however resolvable", func() {
 			tree := treeOf(repo)
 			l, d := seeded(repo, withCriteria("T-9", "gc-column"), act("T-9", task.Started))
-			Expect(task.Record(l, d, "T-9", "an implementer", []task.Result{
+			Expect(gateRecord(l, d, "T-9", "an implementer", []task.Result{
 				{Criterion: "gc-column", Tree: tree[:7], Data: map[string]any{"exit": 0}},
 			})).To(MatchError(task.ErrRejected))
 		})
@@ -316,7 +334,7 @@ var _ = Describe("the gates", func() {
 			for _, tree := range []string{
 				"--upload-pack=whatever", "main", strings.Repeat("z", 40),
 			} {
-				Expect(task.Record(l, d, "T-9", "an implementer", []task.Result{
+				Expect(gateRecord(l, d, "T-9", "an implementer", []task.Result{
 					{Criterion: "gc-column", Tree: tree, Data: map[string]any{"exit": 0}},
 				})).To(MatchError(task.ErrRejected), tree)
 			}
@@ -328,7 +346,7 @@ var _ = Describe("the gates", func() {
 		It("takes a commit's id, which peels to the tree that commit holds", func() {
 			commit := plumb(repo, "", "rev-parse", "main")
 			l, d := seeded(repo, withCriteria("T-9", "gc-column"), act("T-9", task.Started))
-			Expect(task.Record(l, d, "T-9", "an implementer", []task.Result{
+			Expect(gateRecord(l, d, "T-9", "an implementer", []task.Result{
 				{Criterion: "gc-column", Tree: commit, Data: map[string]any{"exit": 0}},
 			})).To(Succeed())
 
@@ -340,67 +358,69 @@ var _ = Describe("the gates", func() {
 
 		It("is optional: a task with no code has no tree, and forcing one would mean a lie", func() {
 			l, d := seeded(repo, withCriteria("T-9", "gc-column"), act("T-9", task.Started))
-			Expect(task.Record(l, d, "T-9", "an implementer", []task.Result{
+			Expect(gateRecord(l, d, "T-9", "an implementer", []task.Result{
 				{Criterion: "gc-column", Data: map[string]any{"attest": "the check was withdrawn"}},
 			})).To(Succeed())
 		})
 	})
 
-	Describe("the verb a refusal's name begins with", func() {
-		DescribeTable("is read out of the refusal, so a force does not name it twice",
-			func(refusal string, want task.Op) {
-				op, err := task.OpOf(refusal)
-				Expect(err).NotTo(HaveOccurred())
-				Expect(op).To(Equal(want))
+	// The refusal's identity is the FACT, so two gates asking one question name
+	// one refusal. Before this each name began with the act, which gave one
+	// fact two names and made waiving one leave the other standing.
+	Describe("a refusal's name", func() {
+		DescribeTable("carries the kind and its subject, and never the act that met it",
+			func(r task.Refusal, want string) {
+				Expect(r.Name()).To(Equal(want))
 			},
-			Entry("a start refusal with a subject", "start:blocked:T-7", task.OpStart),
-			Entry("a start refusal with none", "start:incomplete", task.OpStart),
-			Entry("a record refusal", "record:unclaimed", task.OpRecord),
-			Entry("an acceptance refusal", "close:uncovered:scripts", task.OpClose),
+			Entry("a kind about the whole task",
+				task.Refusal{Kind: task.RefusalIncomplete}, "incomplete"),
+			Entry("a kind naming a dependency",
+				task.Refusal{Kind: task.RefusalBlocked, Subject: "T-7"}, "blocked:T-7"),
+			Entry("a kind naming a criterion",
+				task.Refusal{Kind: task.RefusalUncovered, Subject: "scripts"}, "uncovered:scripts"),
+			Entry("the edge gate's own kind",
+				task.Refusal{Kind: task.RefusalViolated, Subject: "T-7"}, "violated:T-7"),
 		)
 
-		DescribeTable("is an error when it is no verb this binary raises a refusal for",
-			func(refusal string) {
-				_, err := task.OpOf(refusal)
-				Expect(err).To(HaveOccurred())
-				Expect(err).NotTo(MatchError(task.ErrRefused),
-					"a typo must not read as a gate's considered no")
-			},
-			Entry("a name with no separator at all", "incomplete"),
-			Entry("a verb nobody has", "frobnicate:incomplete"),
-			Entry("a verb that raises no refusal", "stop:unclaimed"),
-			Entry("nothing", ""),
-		)
+		It("is the same name at both gates for a question both gates ask", func() {
+			b := task.Fold([]task.Event{
+				withCriteria("V33", "c"), withCriteria("T-9", "c"),
+				task.DependEvent("T-9", []string{"V33"}, "specs", ""),
+				act("T-9", task.Started),
+			})
+			Expect(refusalNames(task.StartRefusals(b, "T-9"))).To(ContainElement("blocked:V33"))
+			Expect(refusalNames(task.CloseRefusals(b, "T-9", nil))).To(ContainElement("blocked:V33"))
+		})
 	})
 
-	// The sentence a person reads names the gate the design names, and the
-	// refusal's own name begins with the verb they typed and quote back to a
-	// force. The two differ for `close`, and before this they did not: the
-	// program called it "the close gate" in a refusal and "the acceptance gate"
-	// in the brief printed beside it (cli/brief.go, writeExceptions).
+	// The sentence a person reads names the gate the design names, which is now
+	// the only place the act appears at all: the refusal's own name is the fact.
+	// The program once called it "the close gate" in a refusal and "the
+	// acceptance gate" in the brief printed beside it (cli/brief.go,
+	// writeExceptions).
 	Describe("the name a refusal's sentence gives the gate", func() {
-		It("is the design's for both gates, whatever the refusal's prefix is", func() {
+		It("is the design's for both gates", func() {
 			l, d := seeded(repo, withCriteria("T-9", "scripts"))
-			Expect(task.Start(l, d, "T-9", "an implementer")).To(Succeed())
+			Expect(gateStart(l, d, "T-9", "an implementer")).To(Succeed())
 
 			started, err := task.FoldLog(l)
 			Expect(err).NotTo(HaveOccurred())
-			closeErr := task.Close(l, started, "T-9", "an implementer", nil)
+			closeErr := gateClose(l, started, "T-9", "an implementer", nil)
 			Expect(closeErr).To(MatchError(ContainSubstring("the acceptance gate refuses T-9")))
-			Expect(closeErr).To(MatchError(ContainSubstring("(close:uncovered:scripts)")))
+			Expect(closeErr).To(MatchError(ContainSubstring("(uncovered:scripts)")))
 			Expect(closeErr.Error()).NotTo(ContainSubstring("close gate"))
 
 			blocked, _ := seeded(repo, withCriteria("V1", "c"), withCriteria("V2", "c"),
 				task.DependEvent("V2", []string{"V1"}, "specs", ""))
 			again, err := task.FoldLog(blocked)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(task.Start(blocked, again, "V2", "an implementer")).
+			Expect(gateStart(blocked, again, "V2", "an implementer")).
 				To(MatchError(ContainSubstring("the start gate refuses V2")))
 		})
 
 		It("is the verb for a record, which asks the acceptance gate's question and is no gate", func() {
 			l, d := seeded(repo, withCriteria("T-9", "scripts"))
-			err := task.Record(l, d, "T-9", "an implementer", []task.Result{
+			err := gateRecord(l, d, "T-9", "an implementer", []task.Result{
 				{Criterion: "scripts", Data: map[string]any{"exit": 0}},
 			})
 			Expect(err).To(MatchError(ContainSubstring("record refuses T-9")))
@@ -416,7 +436,7 @@ var _ = Describe("the gates", func() {
 
 			started, err := task.FoldLog(l)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(task.Start(l, started, "T-9", "an implementer")).To(Succeed())
+			Expect(gateStart(l, started, "T-9", "an implementer")).To(Succeed())
 			now, err := task.FoldLog(l)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(task.Stop(l, now, "T-9", "the controller", "the agent died")).To(Succeed())
@@ -451,45 +471,173 @@ var _ = Describe("the gates", func() {
 	})
 
 	Describe("the escape hatch", func() {
-		It("records an override, and the act that follows finds the refusal covered", func() {
+		It("waives the act's refusals and records each one, in one compare-and-swap", func() {
 			l, d := seeded(repo, added("T-9", "no criteria"))
-			Expect(task.Force(l, d, task.OpStart, "T-9", "the owner", "the criteria are coming", "start:incomplete")).
-				To(Succeed())
-
-			forced, err := task.FoldLog(l)
+			before := l.Tip()
+			waived, err := task.Start(l, d, "T-9", "an implementer", "the criteria are coming")
 			Expect(err).NotTo(HaveOccurred())
-			Expect(task.Start(l, forced, "T-9", "an implementer")).To(Succeed())
+			Expect(waived).To(Equal([]string{"incomplete"}))
 
 			after, err := task.FoldLog(l)
 			Expect(err).NotTo(HaveOccurred())
+			Expect(after.Board().Status("T-9")).To(Equal(task.StatusInProgress))
 			Expect(after.Board().State("T-9").Forced).To(BeTrue())
-			Expect(task.Unlapsed(after.Board(), "T-9")).To(Equal([]string{"start:incomplete"}))
+			Expect(after.Board().State("T-9").ForcedOver).To(Equal([]string{"incomplete"}))
+			Expect(l.Tip()).NotTo(Equal(before))
+
+			// One commit to one event, the override in front of the act it
+			// permitted, so a reader of the log meets them in that order.
+			events, readErr := l.Read()
+			Expect(readErr).NotTo(HaveOccurred())
+			last := events[len(events)-2:]
+			Expect(last[0].Kind).To(Equal(task.Forced))
+			Expect(last[0].Reason).To(Equal("the criteria are coming"))
+			Expect(last[0].Overrides).To(Equal("incomplete"))
+			Expect(last[1].Kind).To(Equal(task.Started))
 		})
 
-		It("refuses a force naming a refusal the gate did not raise, and says what it did raise", func() {
+		It("waives every refusal standing at that moment, and records one event each", func() {
+			l, d := seeded(repo,
+				added("V1", "one"), added("V2", "another"), added("T-9", "no criteria"),
+				task.DependEvent("T-9", []string{"V1", "V2"}, "specs", ""),
+			)
+			waived, err := task.Start(l, d, "T-9", "an implementer", "the whole unit was cut")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(waived).To(Equal([]string{"incomplete", "blocked:V1", "blocked:V2"}),
+				"one invocation waived what three forces used to take")
+
+			after, err := task.FoldLog(l)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(after.Board().State("T-9").ForcedOver).
+				To(Equal([]string{"incomplete", "blocked:V1", "blocked:V2"}))
+		})
+
+		// Point of the whole change: the fact is waived, not the gate that saw
+		// it, so the acceptance does not re-raise what the start was forced
+		// past. It used to, under the name `close:blocked:V1`.
+		It("is not re-raised at the later gate that asks the same question", func() {
+			l, d := seeded(repo, added("V1", "one"), withCriteria("T-9", "c"),
+				task.DependEvent("T-9", []string{"V1"}, "specs", ""))
+			Expect(task.Start(l, d, "T-9", "an implementer", "V1 is not landing this week")).
+				Error().NotTo(HaveOccurred())
+
+			started, err := task.FoldLog(l)
+			Expect(err).NotTo(HaveOccurred())
+			closeErr := gateClose(l, started, "T-9", "an implementer", []task.Result{
+				{Criterion: "c", Data: map[string]any{"exit": 0}},
+			})
+			Expect(closeErr).NotTo(HaveOccurred(), "the acceptance gate re-raised a waived fact")
+		})
+
+		It("is an error on an act the gate refused nothing about, and writes nothing", func() {
+			l, d := seeded(repo, withCriteria("T-9", "c"))
+			before := l.Tip()
+			_, err := task.Start(l, d, "T-9", "an implementer", "nothing is holding it")
+			Expect(err).To(MatchError(task.ErrNothingToForce))
+			Expect(err).NotTo(MatchError(task.ErrRefused),
+				"a flag nobody needed must not read as a gate's considered no")
+			Expect(l.Tip()).To(Equal(before))
+		})
+
+		// THE PRINCIPLE, pinned per kind: a waiver carries when the fact is
+		// about something outside the task, and is asked again when it is about
+		// the task's own completeness. A table keyed on "is it the same fact"
+		// produced a task with no criteria reaching `done` in two commands.
+		DescribeTable("carries to a later act only where the fact is about another task",
+			func(name string, want bool) {
+				Expect(task.Carries(name)).To(Equal(want), "the override of %s", name)
+			},
+			Entry("a dependency that is not done", "blocked:V33", true),
+			Entry("a dependency naming no task", "undeclared:BC-99", true),
+			Entry("nobody wrote down what finishing this means", "incomplete", false),
+			Entry("nobody is working on it", "unclaimed", false),
+			Entry("somebody else holds the claim", "claimed:an implementer", false),
+			Entry("a criterion nothing answers", "uncovered:scripts", false),
+			Entry("an edge broken on arrival", "violated:V33", false),
+			Entry("a task the board does not hold", "unadded", false),
+			Entry("a name an older binary wrote", "start:blocked:V33", false),
+		)
+
+		// The hole the mechanical rule left, and the reason the principle is
+		// written down rather than the list: a task with no acceptance criteria
+		// reached `done` in two commands, with the start's own brief printing
+		// the acceptance gate's refusal of it and the close then accepting.
+		// Nothing else stands in the way either -- a task with no criteria
+		// raises no `uncovered` for anything to catch (owner, 2026-12-21).
+		It("does not let a forced start accept a task nothing defines acceptance for", func() {
 			l, d := seeded(repo, added("T-9", "no criteria"))
-			err := task.Force(l, d, task.OpStart, "T-9", "the owner", "because", "start:blocked:V33")
-			Expect(err).To(MatchError(task.ErrRefused))
-			Expect(err).To(MatchError(ContainSubstring("start:incomplete")))
+			Expect(task.Start(l, d, "T-9", "an implementer", "the criteria are coming")).
+				Error().NotTo(HaveOccurred())
+
+			started, err := task.FoldLog(l)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(task.Unlapsed(started.Board(), "T-9")).To(Equal([]string{"incomplete"}),
+				"the condition it was taken over still holds, which is the audit answer")
+
+			closeErr := gateClose(l, started, "T-9", "an implementer", nil)
+			Expect(closeErr).To(MatchError(task.ErrRefused))
+			Expect(closeErr).To(MatchError(ContainSubstring("(incomplete)")))
+			Expect(started.Board().Status("T-9")).To(Equal(task.StatusInProgress))
 		})
 
-		It("refuses an operation this binary does not have as a usage error, not a refusal", func() {
-			l, d := seeded(repo, added("T-9", "t"))
-			err := task.Force(l, d, "frobnicate", "T-9", "the owner", "because", "frobnicate:incomplete")
-			Expect(err).NotTo(MatchError(task.ErrRefused))
-			Expect(err).To(MatchError(ContainSubstring("raises none")))
+		// An override of one agent's stale claim is not an override of the next
+		// agent's live one, which is what RefusalClaimed is named for its
+		// claimant to say. Before the carry rule the first override covered the
+		// SAME actor's next claim, under the old names as well as the new.
+		It("does not let an override of one claim cover that actor's next one", func() {
+			l, d := seeded(repo, withCriteria("T-9", "c"), act("T-9", task.Started))
+			Expect(task.Start(l, d, "T-9", "the second", "the first agent died")).
+				Error().NotTo(HaveOccurred())
+
+			stolen, err := task.FoldLog(l)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(task.Start(l, stolen, "T-9", "specs", "the second agent died too")).
+				Error().NotTo(HaveOccurred())
+
+			back, err := task.FoldLog(l)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(back.Board().State("T-9").Claimant).To(Equal("specs"))
+			err = gateStart(l, back, "T-9", "the second")
+			Expect(err).To(MatchError(task.ErrRefused))
+			Expect(err).To(MatchError(ContainSubstring("(claimed:specs)")))
+		})
+
+		// An acceptance withdrawn and made again is a second judgment, and the
+		// expectation in between is that the criterion got an answer. Before the
+		// carry rule the first close's override covered the second.
+		It("does not let a forced acceptance cover the one after a withdrawal", func() {
+			l, d := seeded(repo, withCriteria("T-9", "scripts"), act("T-9", task.Started))
+			Expect(task.Close(l, d, "T-9", "the controller", nil, "the check is gone")).
+				Error().NotTo(HaveOccurred())
+
+			accepted, err := task.FoldLog(l)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(task.Retract(l, accepted, "T-9", "the controller", "it was wrong")).
+				Error().NotTo(HaveOccurred())
+
+			withdrawn, err := task.FoldLog(l)
+			Expect(err).NotTo(HaveOccurred())
+			closeErr := gateClose(l, withdrawn, "T-9", "the controller", nil)
+			Expect(closeErr).To(MatchError(task.ErrRefused))
+			Expect(closeErr).To(MatchError(ContainSubstring("(uncovered:scripts)")))
+		})
+
+		It("is no override at all when its reason is whitespace", func() {
+			l, d := seeded(repo, added("T-9", "no criteria"))
+			Expect(task.Start(l, d, "T-9", "an implementer", "   ")).Error().
+				To(MatchError(task.ErrRefused), "a force with no reason is no force")
 		})
 
 		It("lapses on its own once the refusal stops holding", func() {
 			b := task.Fold([]task.Event{
 				added("T-9", "no criteria"),
-				{Task: "T-9", Kind: task.Forced, Actor: "the owner", Overrides: "start:incomplete", Reason: "coming"},
+				{Task: "T-9", Kind: task.Forced, Actor: "the owner", Overrides: "incomplete", Reason: "coming"},
 			})
-			Expect(task.Unlapsed(b, "T-9")).To(Equal([]string{"start:incomplete"}))
+			Expect(task.Unlapsed(b, "T-9")).To(Equal([]string{"incomplete"}))
 
 			settled := task.Fold([]task.Event{
 				added("T-9", "no criteria"),
-				{Task: "T-9", Kind: task.Forced, Actor: "the owner", Overrides: "start:incomplete", Reason: "coming"},
+				{Task: "T-9", Kind: task.Forced, Actor: "the owner", Overrides: "incomplete", Reason: "coming"},
 				task.CriteriaEvent("T-9", []task.Criterion{{Name: "c", Text: "t"}}, "specs", ""),
 			})
 			Expect(task.Unlapsed(settled, "T-9")).To(BeEmpty(), "the hatch closed behind itself")
@@ -501,28 +649,156 @@ var _ = Describe("the gates", func() {
 				added("V1", "one"), added("V2", "another"),
 				withCriteria("T-9", "c"),
 				task.DependEvent("T-9", []string{"V1", "V2"}, "specs", ""),
-				{Task: "T-9", Kind: task.Forced, Actor: "the owner", Overrides: "start:blocked:V1", Reason: "because"},
+				{Task: "T-9", Kind: task.Forced, Actor: "the owner", Overrides: "blocked:V1", Reason: "because"},
 			})
-			Expect(task.Unlapsed(b, "T-9")).To(Equal([]string{"start:blocked:V1"}))
+			Expect(task.Unlapsed(b, "T-9")).To(Equal([]string{"blocked:V1"}))
 			// V1's refusal is covered; V2's still holds the task, which is what
 			// a refusal carrying its subject is for.
-			Expect(refusalNames(task.StartRefusals(b, "T-9"))).To(ContainElement("start:blocked:V2"))
+			Expect(refusalNames(task.StartRefusals(b, "T-9"))).To(ContainElement("blocked:V2"))
 		})
+
+		// Decision taken with the change: no board had been converted, nothing
+		// is read around, and the direction of the break is the fail-safe one.
+		It("does not match a name recorded before the fact became the identity", func() {
+			b := task.Fold([]task.Event{
+				added("V1", "one"), withCriteria("T-9", "c"),
+				task.DependEvent("T-9", []string{"V1"}, "specs", ""),
+				{
+					Task: "T-9", Kind: task.Forced, Actor: "the owner",
+					Overrides: "start:blocked:V1", Reason: "written by an older binary",
+				},
+			})
+			Expect(b.State("T-9").ForcedOver).To(Equal([]string{"start:blocked:V1"}),
+				"the old name is still read, and still printed")
+			Expect(task.Unlapsed(b, "T-9")).To(BeEmpty(), "it covers nothing a gate raises now")
+			Expect(refusalNames(task.StartRefusals(b, "T-9"))).To(ContainElement("blocked:V1"))
+		})
+	})
+
+	// The one gate that asks about the act rather than about where a task
+	// stands. Before it, declaring a dependency onto work already begun was
+	// accepted in silence and bit at the close.
+	Describe("the dependency gate", func() {
+		DescribeTable("refuses an edge onto work already begun, waiting on what is not done",
+			func(dependent task.Status, events ...task.Event) {
+				b := task.Fold(append([]task.Event{added("V1", "unfinished")}, events...))
+				Expect(b.Status("T-9")).To(Equal(dependent))
+				Expect(refusalNames(task.DependRefusals(b, "T-9", []string{"V1"}))).
+					To(Equal([]string{"violated:V1"}))
+			},
+			Entry("one somebody is working on", task.StatusInProgress,
+				withCriteria("T-9", "c"), act("T-9", task.Started)),
+			Entry("one whose work merged", task.StatusShipped,
+				withCriteria("T-9", "c"), act("T-9", task.Shipped)),
+			Entry("one already accepted", task.StatusDone,
+				withCriteria("T-9", "c"), act("T-9", task.Started), act("T-9", task.Closed)),
+		)
+
+		DescribeTable("refuses nothing where the edge is not broken on arrival",
+			func(events ...task.Event) {
+				b := task.Fold(events)
+				Expect(task.DependRefusals(b, "T-9", []string{"V1"})).To(BeEmpty())
+			},
+			Entry("a dependent nobody has begun work on",
+				added("V1", "unfinished"), withCriteria("T-9", "c")),
+			Entry("a dependency that is done",
+				withCriteria("V1", "c"), act("V1", task.Started), act("V1", task.Closed),
+				withCriteria("T-9", "c"), act("T-9", task.Started)),
+		)
+
+		It("writes nothing when it refuses, and --force records the override", func() {
+			l, d := seeded(repo, added("V1", "unfinished"),
+				withCriteria("T-9", "c"), act("T-9", task.Started))
+			before := l.Tip()
+			_, err := task.Depend(l, d, "T-9", []string{"V1"}, "the controller", "", "")
+			Expect(err).To(MatchError(task.ErrRefused))
+			Expect(err).To(MatchError(ContainSubstring("(violated:V1)")))
+			Expect(l.Tip()).To(Equal(before))
+
+			waived, err := task.Depend(l, d, "T-9", []string{"V1"}, "the controller",
+				"the plan changed under it", "V1 was found to be a prerequisite late")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(waived).To(Equal([]string{"violated:V1"}))
+
+			after, err := task.FoldLog(l)
+			Expect(err).NotTo(HaveOccurred())
+			def, _ := after.Board().Def("T-9")
+			Expect(def.Dependencies).To(Equal([]string{"V1"}))
+			Expect(after.Board().State("T-9").Forced).To(BeTrue(),
+				"the act looks exactly like a forced start on a blocked task")
+		})
+
+		// An edge removed and declared again is its own decision: the fact is
+		// about the act, so no override of it reaches a later one. This was the
+		// one widening nobody reported -- it was a choice made when the rule was
+		// mechanical, and the principle overturns it.
+		It("does not let an override of one edge cover the same edge declared again", func() {
+			l, d := seeded(repo, added("V1", "unfinished"),
+				withCriteria("T-9", "c"), act("T-9", task.Started))
+			Expect(task.Depend(l, d, "T-9", []string{"V1"}, "the controller", "",
+				"V1 was found to be a prerequisite late")).Error().NotTo(HaveOccurred())
+
+			declared, err := task.FoldLog(l)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(task.Define(l, declared,
+				task.UndependEvent("T-9", []string{"V1"}, "the controller", "dropped"))).To(Succeed())
+
+			dropped, err := task.FoldLog(l)
+			Expect(err).NotTo(HaveOccurred())
+			_, err = task.Depend(l, dropped, "T-9", []string{"V1"}, "the controller", "", "")
+			Expect(err).To(MatchError(task.ErrRefused))
+			Expect(err).To(MatchError(ContainSubstring("(violated:V1)")))
+		})
+
+		// Load-bearing: if violated and blocked were one fact, waiving the edge
+		// would waive the wait, and a dependency added late would gate nothing.
+		It("waives violated and not the blocked the edge creates", func() {
+			l, d := seeded(repo, added("V1", "unfinished"),
+				withCriteria("T-9", "c"), act("T-9", task.Started))
+			Expect(task.Depend(l, d, "T-9", []string{"V1"}, "the controller", "",
+				"V1 was found to be a prerequisite late")).Error().NotTo(HaveOccurred())
+
+			after, err := task.FoldLog(l)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(after.Board().State("T-9").ForcedOver).To(Equal([]string{"violated:V1"}))
+			Expect(task.Unlapsed(after.Board(), "T-9")).To(BeEmpty(),
+				"no reading of a board raises the fact, so the override never reads as standing")
+
+			closeErr := gateClose(l, after, "T-9", "an implementer", []task.Result{
+				{Criterion: "c", Data: map[string]any{"exit": 0}},
+			})
+			Expect(closeErr).To(MatchError(task.ErrRefused))
+			Expect(closeErr).To(MatchError(ContainSubstring("(blocked:V1)")))
+		})
+
+		// What a definition is, is never a gate's answer: an override must not
+		// reach a cycle or an edge to an id nothing declares.
+		DescribeTable("leaves what is wrong with the definition to the board, which no force reaches",
+			func(on []string, want string) {
+				l, d := seeded(repo, withCriteria("V1", "c"), withCriteria("T-9", "c"),
+					task.DependEvent("V1", []string{"T-9"}, "specs", ""), act("T-9", task.Started))
+				_, err := task.Depend(l, d, "T-9", on, "the controller", "", "waive it anyway")
+				Expect(err).To(MatchError(task.ErrRejected), want)
+				Expect(err).To(MatchError(ContainSubstring(want)))
+			},
+			Entry("an edge that would close a cycle", []string{"V1"}, "cycle"),
+			Entry("an edge to an id nothing declares", []string{"BC-99"}, "no definition declares"),
+		)
 	})
 
 	Describe("every act", func() {
 		It("refuses a call that names no actor, as a usage error", func() {
 			l, d := seeded(repo, withCriteria("T-9", "c"))
-			Expect(task.Start(l, d, "T-9", " ")).To(MatchError(ContainSubstring("no actor")))
-			Expect(task.Start(l, d, " ", "specs")).To(MatchError(ContainSubstring("no task")))
+			Expect(gateStart(l, d, "T-9", " ")).To(MatchError(ContainSubstring("no actor")))
+			Expect(gateStart(l, d, " ", "specs")).To(MatchError(ContainSubstring("no task")))
 		})
 
 		It("refuses an id or an actor the reader would refuse, before anything is written", func() {
 			// Symmetry: the gate applies the decoder's own rules, so a verb
 			// cannot write what the fold will not read back.
 			l, d := seeded(repo, withCriteria("T-9", "c"))
-			Expect(task.Start(l, d, "T-9", "opus:worker-3")).To(MatchError(ContainSubstring("refusal")))
-			Expect(task.Start(l, d, "T 9", "specs")).To(MatchError(ContainSubstring("shell splits")))
+			Expect(gateStart(l, d, "T-9", "opus:worker-3")).To(MatchError(ContainSubstring("refusal")))
+			Expect(gateStart(l, d, "T 9", "specs")).To(MatchError(ContainSubstring("shell splits")))
 
 			events, err := l.Read()
 			Expect(err).NotTo(HaveOccurred())
@@ -536,8 +812,8 @@ var _ = Describe("the gates", func() {
 			otherFolded, err := task.FoldLog(other)
 			Expect(err).NotTo(HaveOccurred())
 
-			Expect(task.Start(l, d, "T-9", "the first")).To(Succeed())
-			Expect(task.Start(other, otherFolded, "T-9", "the second")).To(MatchError(task.ErrLostRace))
+			Expect(gateStart(l, d, "T-9", "the first")).To(Succeed())
+			Expect(gateStart(other, otherFolded, "T-9", "the second")).To(MatchError(task.ErrLostRace))
 
 			after, err := task.FoldLog(l)
 			Expect(err).NotTo(HaveOccurred())
@@ -548,12 +824,12 @@ var _ = Describe("the gates", func() {
 	Describe("a refusal's rendering", func() {
 		It("neutralizes the sentence, because the log is a branch people push to", func() {
 			r := task.Refusal{
-				Op: task.OpStart, Kind: "incomplete",
-				Msg: "T-9\x1b[2K is a task whose criterion text forges a line",
+				Kind: "incomplete",
+				Msg:  "T-9\x1b[2K is a task whose criterion text forges a line",
 			}
 			Expect(r.String()).To(ContainSubstring(`\x1b`))
 			Expect(r.String()).NotTo(ContainSubstring("\x1b"))
-			Expect(r.String()).To(ContainSubstring("(start:incomplete)"), "the name is quoted back verbatim")
+			Expect(r.String()).To(ContainSubstring("(incomplete)"), "the name is quoted back verbatim")
 		})
 
 		It("prints a subject as it stands, which the decoder is what makes safe", func() {
@@ -567,8 +843,8 @@ var _ = Describe("the gates", func() {
 				{Task: "T-9", Kind: task.Started, Actor: "an implementer"},
 			})
 			refusals := task.StartRefusals(b, "T-9")
-			Expect(refusalNames(refusals)).To(Equal([]string{"start:claimed:an implementer"}))
-			Expect(refusals[0].String()).To(ContainSubstring("(start:claimed:an implementer)"))
+			Expect(refusalNames(refusals)).To(Equal([]string{"claimed:an implementer"}))
+			Expect(refusals[0].String()).To(ContainSubstring("(claimed:an implementer)"))
 		})
 	})
 })
