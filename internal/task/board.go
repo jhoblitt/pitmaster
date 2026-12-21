@@ -597,10 +597,16 @@ func (w *working) results(e *Event) error {
 // defined is the definition the event is about, refusing an event about a task
 // no definition declares. Every verb but `add` needs one, and naming a task
 // that does not exist is the ordinary typo.
+//
+// The sentence names the VERB somebody typed and not the event's kind. A kind
+// is past tense, so interpolating it here read "so there is nothing to closed"
+// and "so there is nothing to criteria_set" -- a defect in the sentence only,
+// the exit code and the refusal itself having always been right (event.go,
+// verbs).
 func (w *working) defined(e *Event) (Def, error) {
 	def, declared := w.defs[NormalizeID(e.Task)]
 	if !declared {
-		return Def{}, fmt.Errorf("the board holds no task %s, so there is nothing to %s", e.Task, string(e.Kind))
+		return Def{}, fmt.Errorf("the board holds no task %s, so there is nothing for %s to act on", e.Task, verbOf(e.Kind))
 	}
 	return def, nil
 }

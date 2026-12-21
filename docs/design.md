@@ -345,6 +345,15 @@ noun ever arrives, this is worth revisiting.
 exits non-zero and says why. There is no category of "finding" about data the
 tool read and could not use, because the tool reads no data it did not write.
 
+**A message names the verb somebody typed, and an event's kind is not one.** A
+kind is past tense because it records what happened — `closed`, `recorded`,
+`criteria_set` — so a sentence about what cannot happen needs the verb instead.
+Rendering the kind where the verb belonged printed "so there is nothing to
+closed". Which verb writes which kind is answered once, by the kind, as the
+fold's tables are, and the kind no verb of its own writes is `forced`: `--force`
+is a flag on the act it permitted, so naming a `force` verb would send a reader
+to a command this tool removed.
+
 **A disagreement is not an error.** `reconcile` compares the log against the
 forge and reports where two sources disagree about the world: a merged pull
 request whose trailer names a task the board does not hold, a task recorded

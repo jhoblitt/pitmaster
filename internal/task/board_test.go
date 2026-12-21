@@ -50,16 +50,33 @@ var _ = Describe("the board", func() {
 			})).To(MatchError(ContainSubstring(`carries no tag "unit"`)))
 		})
 
-		It("refuses any change to a task the board does not hold", func() {
-			b := task.Fold(nil)
-			for _, e := range []task.Event{
-				task.DependEvent("T-9", []string{"V33"}, "specs", ""),
-				task.CriteriaEvent("T-9", []task.Criterion{{Name: "c", Text: "t"}}, "specs", ""),
-				task.TagEvent("T-9", map[string]string{"unit": "T"}, "specs", ""),
-			} {
-				Expect(b.Validate([]task.Event{e})).To(MatchError(ContainSubstring("holds no task T-9")), string(e.Kind))
-			}
-		})
+		// Every kind that acts on a definition is here, which is the whole of
+		// what reaches the sentence below.
+		//
+		// IT NAMES THE VERB SOMEBODY TYPED, never the event's kind. A kind is
+		// past tense because it records what happened, so interpolating it where
+		// the verb belonged printed "so there is nothing to closed", "so there
+		// is nothing to recorded" and "so there is nothing to criteria_set" --
+		// right about the refusal and the exit code, wrong in the sentence
+		// (owner, 2026-12-21; event.go, verbs).
+		DescribeTable("refuses any change to a task the board does not hold, naming the verb",
+			func(e task.Event, verb string) {
+				err := task.Fold(nil).Validate([]task.Event{e})
+				Expect(err).To(MatchError(task.ErrRejected))
+				Expect(err).To(MatchError(ContainSubstring(
+					"the board holds no task T-9, so there is nothing for " + verb + " to act on")))
+				Expect(err).NotTo(MatchError(ContainSubstring(string(e.Kind))),
+					"the event's kind is in the sentence where the verb belongs")
+			},
+			Entry("depend", task.DependEvent("T-9", []string{"V33"}, "specs", ""), "depend"),
+			Entry("undepend", task.UndependEvent("T-9", []string{"V33"}, "specs", ""), "undepend"),
+			Entry("criteria",
+				task.CriteriaEvent("T-9", []task.Criterion{{Name: "c", Text: "t"}}, "specs", ""), "criteria"),
+			Entry("tag", task.TagEvent("T-9", map[string]string{"unit": "T"}, "specs", ""), "tag"),
+			Entry("untag", task.UntagEvent("T-9", []string{"unit"}, "specs", ""), "untag"),
+			Entry("record", act("T-9", task.Recorded), "record"),
+			Entry("close", act("T-9", task.Closed), "close"),
+		)
 
 		It("refuses changing the criteria an acceptance was pinned to", func() {
 			b := task.Fold([]task.Event{
