@@ -163,8 +163,8 @@ func NormalizeID(id string) string { return strings.ToLower(id) }
 func SameID(a, b string) bool { return NormalizeID(a) == NormalizeID(b) }
 
 // refusalSep separates the parts of a refusal's name, and is therefore a
-// character neither an id nor a criterion's name may hold: a force quotes a
-// refusal by name and the gate compares the quote for equality, so an id
+// character neither an id nor a criterion's name may hold: an override records
+// a refusal by name and a later gate compares that name for equality, so an id
 // carrying the separator would give one refusal two readings (gate.go,
 // Refusal.Name).
 const refusalSep = ":"
@@ -200,8 +200,8 @@ func ValidID(id string) error {
 // An actor is provenance and free text -- a login, a session label, "pitmaster
 // sync" -- so a space is fine and the rules are only what something
 // downstream has promised. It may not carry the refusal separator, because a
-// claim is refused as `start:claimed:<actor>` and a force quotes that name
-// back; and it may not carry a character a terminal acts on, because an actor
+// claim is refused as `claimed:<actor>` and an override records that name; and
+// it may not carry a character a terminal acts on, because an actor
 // is printed in a refusal, on the board and in a finding.
 func ValidActor(actor string) error {
 	if strings.TrimSpace(actor) != actor {
@@ -389,8 +389,8 @@ func validateCriteria(id string, criteria []Criterion) error {
 }
 
 // ValidCriterionName refuses a name nothing downstream could handle: a name is
-// what a result quotes, what a refusal carries -- `close:uncovered:scripts` --
-// and what a reader types back into a force.
+// what a result quotes, what a refusal carries -- `uncovered:scripts` -- and
+// what an override records.
 func ValidCriterionName(name string) error {
 	switch {
 	case name == "":

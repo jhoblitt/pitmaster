@@ -402,7 +402,7 @@ criteria:
 
 			got := invoke(args("start", "T-9")...)
 			Expect(got.err).To(MatchError(task.ErrRefused))
-			Expect(got.err.Error()).To(ContainSubstring("start:blocked:S1"))
+			Expect(got.err.Error()).To(ContainSubstring("blocked:S1"))
 		})
 
 		DescribeTable("refuses an edge nothing could hold",
@@ -485,7 +485,7 @@ criteria:
 
 			held := invoke(args("start", "T-9")...)
 			Expect(held.err).To(MatchError(task.ErrRefused))
-			Expect(held.err.Error()).To(ContainSubstring("start:incomplete"))
+			Expect(held.err.Error()).To(ContainSubstring("incomplete"))
 
 			Expect(invoke(args("criteria", "T-9", "--name", "done", "--text", "it is done")...).code).To(Equal(0))
 			Expect(invoke(args("start", "T-9")...).code).To(Equal(0))

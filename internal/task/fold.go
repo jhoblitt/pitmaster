@@ -74,6 +74,12 @@ type State struct {
 	// the log's order and once each. It is every override and not the latest
 	// one, so a second force cannot erase the record of the first.
 	//
+	// Each name is a FACT and not a gate's view of one, so membership here is
+	// what a later gate tests: an override recorded by a start covers the same
+	// fact at the acceptance (gate.go, Refusal.Name, notOverridden). A log
+	// written before that change holds names that begin with the act, which no
+	// gate matches any more and which print as they stand.
+	//
 	// Whether an override still stands is not a question the log alone
 	// answers: a force lapses when the refusal it names stops holding, and
 	// deciding that takes the dependencies and the criteria. Unlapsed asks it.
@@ -237,6 +243,10 @@ func (f *folding) record(e *Event) {
 		f.state.CriteriaPin = e.CriteriaPin
 	case Forced:
 		f.state.Forced = true
+		// One override is one event, so a --force that waived three refusals
+		// folds through here three times and the set accumulates all three
+		// (gate.go, cleared).
+		//
 		// A force naming no refusal cannot lapse and matches nothing, so it is
 		// not added to a list every reader takes as refusal names; Forced,
 		// above, is what keeps it visible.

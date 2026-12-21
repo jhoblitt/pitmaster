@@ -63,12 +63,12 @@ var _ = Describe("the history", func() {
 			withCriteria("T-9", "c"),
 			{Task: "T-9", Kind: task.Started, Actor: "an implementer"},
 			{Task: "T-9", Kind: task.Stopped, Actor: "an implementer", Reason: "the agent died mid-task"},
-			{Task: "T-9", Kind: task.Forced, Actor: "the owner", Overrides: "start:incomplete", Reason: "a one-liner"},
+			{Task: "T-9", Kind: task.Forced, Actor: "the owner", Overrides: "incomplete", Reason: "a one-liner"},
 		}
 		text := chronicled(events, "T-9")
 		Expect(text).To(ContainSubstring("stopped"))
 		Expect(text).To(ContainSubstring("the agent died mid-task"))
-		Expect(text).To(ContainSubstring("start:incomplete"))
+		Expect(text).To(ContainSubstring("incomplete"))
 		Expect(text).To(ContainSubstring("the owner"))
 	})
 

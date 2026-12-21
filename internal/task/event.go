@@ -140,7 +140,14 @@ const (
 	// Retracted records the task's acceptance withdrawn.
 	Retracted EventKind = "retracted"
 
-	// Forced records a refusal overridden; Overrides names the refusal.
+	// Forced records one refusal overridden; Overrides names the refusal.
+	//
+	// It is one event per refusal waived, and the act the override permitted is
+	// appended behind it in the same batch: a --force that waived three
+	// refusals is three of these and then the start or the close, four commits
+	// under one compare-and-swap. One event per refusal is what keeps one
+	// commit to one event, and what makes the fold's set of overrides a set of
+	// facts rather than one entry naming several (gate.go, cleared).
 	Forced EventKind = "forced"
 )
 
@@ -206,8 +213,15 @@ type Event struct {
 	// pinned them.
 	CriteriaPin string `json:"criteria_pin,omitzero"`
 
-	// Overrides names the refusal a Forced event overrides, so a later gate
-	// can lapse it.
+	// Overrides names the refusal a Forced event overrides, by the fact it
+	// names rather than by the act that met it, so a later gate asking the same
+	// question finds it covered (gate.go, Refusal.Name).
+	//
+	// It is one name and not a list, and that is why --force records an event
+	// per refusal. A list here would change the framing every event's id is
+	// hashed from, which is quoted by the Parent of every event appended after
+	// it, so adding one would rewrite the id of every event in every log --
+	// including the ones that carry no override at all (canonical).
 	Overrides string `json:"overrides,omitzero"`
 
 	// Parent is the log tip this event was appended at, and it is hashed into

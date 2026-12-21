@@ -25,8 +25,8 @@ import (
 // bare %s (task/status.go, THE RULE). Whole rather than Shown because this is
 // the rendering somebody decides what to do next from: a title cut at the bound
 // is half a statement and a command cut at it cannot be run. The gate lines
-// below keep the bound, each being one sentence of a list, and the name a force
-// quotes sits after the value there, where a cut cannot reach it.
+// below keep the bound, each being one sentence of a list, and the name an
+// override records sits after the value there, where a cut cannot reach it.
 //
 // The constrained ones -- an id, a criterion's name, a tag's key, a refusal's
 // name -- print as they stand, because the decoder refuses an event carrying
@@ -158,13 +158,27 @@ func writeDependencies(w io.Writer, b task.Board, id string, def task.Def) {
 }
 
 // writeExceptions writes the overrides that still stand and what each gate
-// refuses as things are. A refusal is printed with the name a force would have
-// to quote, so overriding one is a copy rather than a guess.
+// refuses as things are. A refusal is printed with the name an override records
+// it under, so forcing past one is a copy rather than a guess.
+//
+// A name in the first list and again in a gate's is the ordinary reading and
+// not a contradiction: the gate lines are each gate's answer as things stand,
+// and the first list is which of those answers an override already covers. The
+// intersection of the two is exactly the first list, by construction
+// (task/gate.go, Unlapsed). Before overrides named facts rather than gates the
+// two lists could not share a name, and a reader had to match `start:blocked:D-1`
+// against `close:blocked:D-1` by eye to work out which gate an exception had
+// reached.
+//
+// A `violated` override is never in the first list. Its refusal is about an
+// edge somebody is about to declare, which no reading of a board can raise, so
+// nothing here reports what `depend --force` waived -- `history` does, and the
+// row's `!forced` says the state rests on one (task/gate.go, RefusalViolated).
 func writeExceptions(w io.Writer, b task.Board, id string) {
 	if standing := task.Unlapsed(b, id); len(standing) > 0 {
 		fmt.Fprintf(w, "\noverrides that still stand\n")
 		for _, name := range standing {
-			// A refusal's name is quoted back verbatim by a force, so it
+			// A refusal's name is what an override records verbatim, so it
 			// prints as it stands: the decoder is what makes every part of it
 			// printable (task/event.go, Event.validate).
 			fmt.Fprintf(w, "  %s\n", name)
@@ -173,11 +187,9 @@ func writeExceptions(w io.Writer, b task.Board, id string) {
 	writeRefusals(w, "the start gate refuses", task.StartRefusals(b, id))
 	writeRefusals(w, "the acceptance gate refuses", task.CloseRefusals(b, id, nil))
 	// What record refuses gets no heading of its own. Its one refusal is the
-	// acceptance gate's first question under the same predicate (task/gate.go,
-	// RecordRefusals), so a third heading would print the same sentence twice
-	// and name a gate this program does not have. The name a force quotes is on
-	// the refusal record itself prints, which is where somebody meeting it is
-	// standing.
+	// acceptance gate's first question under the same predicate and now under
+	// the same name (task/gate.go, RecordRefusals), so a heading for it would
+	// print the acceptance gate's own line a second time.
 }
 
 func writeRefusals(w io.Writer, heading string, refusals []task.Refusal) {

@@ -216,8 +216,7 @@ ok 1 start typo
 ok 0 criteria typo --name fixed --text "the banner spells it right"
 ok 0 start typo
 ok 0 add rotate-key "rotate the signing key"
-ok 0 force rotate-key --overrides start:incomplete --reason "a one-liner with no test to write"
-ok 0 start rotate-key
+ok 0 start rotate-key --force "a one-liner with no test to write"
 
 # "Reading a task, and acting on what it says"
 ok 0 show typo --output text
@@ -242,7 +241,8 @@ cat criteria.yaml
 
 ok 0 criteria db-schema -f criteria.yaml
 ok 0 undepend db-backfill --on db-schema
-ok 0 depend db-backfill --on db-schema
+ok 1 depend db-backfill --on db-schema
+ok 0 depend db-backfill --on db-schema --force "db-backfill was accepted before db-schema's judgment was withdrawn"
 
 # "Attesting what a command could have settled". The warning this prints goes to
 # standard error, which this harness folds into the log with everything else, so
@@ -364,14 +364,15 @@ ok 2 show V33 --spec --output text
 ok 0 close V33
 ok 0 retract V33 --reason "the shard sum was wrong after all"
 ok 0 close V33
-# force: the refusal must be one the gate is raising
+# --force: it waives every refusal standing at that moment, takes the reason as
+# its value, and is refused where the verb was refused nothing.
 ok 0 add S1 "the first script"
 ok 1 start S1
-ok 1 force S1 --overrides start:blocked:V33 --reason "the wrong refusal"
-ok 0 force S1 --overrides start:incomplete --reason "the script is a one-liner"
-ok 0 start S1
-ok 1 close S1
+ok 2 start S1 --force "   "
+ok 2 start S1 --force
+ok 0 start S1 --force "the script is a one-liner, and nothing says what finishing it means"
 ok 0 criteria S1 --name quick --text "it runs"
+ok 2 record S1 --attest "quick=ran it by hand" --force "nothing is refused"
 okpipe 0 'results:
   - criterion: quick
     data:
@@ -385,6 +386,19 @@ ok 0 start T-9
 # this is the half of it a warning now attaches to. The unwarned half is
 # `record V33 --attest "withdrawn=..."` above, whose criterion names none.
 ok 0 close T-9 --attest "gc-column=read the column by hand"
+
+# depend's own gate: an edge onto work already begun, waiting on something that
+# is not done, is refused as violated:<other>. --force waives that one fact and
+# not the blocked it creates, so the acceptance still waits for the dependency.
+ok 0 add S3 "the third script"
+ok 0 add S2 "the second script"
+ok 0 criteria S2 --name runs --text "it runs"
+ok 0 start S2
+ok 1 depend S2 --on S3
+ok 2 depend S2 --on V33 --force "V33 is done, so nothing is refused"
+ok 0 depend S2 --on S3 --force "S3 turned out to be a prerequisite after all"
+ok 1 close S2 --attest "runs=it runs"
+ok 0 close S2 --attest "runs=it runs" --force "S3 is not going to be done this quarter"
 
 # The board and the record
 ok 0 status

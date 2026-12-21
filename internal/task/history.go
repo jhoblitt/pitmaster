@@ -78,8 +78,9 @@ type Happening struct {
 	Criteria     []Criterion `yaml:"criteria,omitempty"`
 	Results      []Result    `yaml:"results,omitempty"`
 
-	// Overrides is the refusal a force overrode, by the name the gate raised
-	// it under.
+	// Overrides is the refusal one override waived, by the name the fact goes
+	// under rather than the act that met it (task/gate.go, Refusal.Name). A
+	// --force that waived several is several of these entries, one each.
 	Overrides string `yaml:"overrides,omitempty"`
 
 	// Event is the event's own id, which is the content hash the commit that
@@ -263,7 +264,7 @@ func summarize(h *Happening) string {
 		parts = append(parts, tagged(h.Tags))
 	}
 	if h.Overrides != "" {
-		// A refusal's name is what a force quotes back verbatim, and every
+		// A refusal's name is what an override records verbatim, and every
 		// part of it is an id, an actor or a criterion's name the decoder
 		// refuses unless it is printable (event.go, Event.validate).
 		parts = append(parts, h.Overrides)

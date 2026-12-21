@@ -194,7 +194,7 @@ var _ = Describe("the command tree", func() {
 			got := invoke(args("start", "S0")...)
 			Expect(got.err).To(MatchError(task.ErrRefused))
 			Expect(got.code).To(Equal(1))
-			Expect(got.err.Error()).To(ContainSubstring("start:incomplete"))
+			Expect(got.err.Error()).To(ContainSubstring("(incomplete)"))
 		})
 
 		DescribeTable("exits 2 when the caller asked for something malformed",
@@ -211,8 +211,8 @@ var _ = Describe("the command tree", func() {
 			Entry("add with no title", "add", "S1"),
 			Entry("add with more than an id and a title", "add", "S1", "a title", "extra"),
 			Entry("start with no task", "start"),
-			Entry("a force naming a gate this binary does not have",
-				"force", "frobnicate", "S1", "--reason", "r", "--overrides", "start:incomplete"),
+			Entry("the force verb, which this binary no longer has",
+				"force", "S1", "--reason", "r", "--overrides", "incomplete"),
 			Entry("a stop that records no reason", "stop", "S1"),
 			Entry("a retraction that records no reason", "retract", "S1"),
 		)
@@ -250,7 +250,7 @@ var _ = Describe("the command tree", func() {
 			got := invoke("--help")
 			board := strings.Index(got.stdout, "The board and the record:")
 			for _, verb := range []string{
-				"add", "start", "stop", "record", "close", "retract", "force", "show",
+				"add", "start", "stop", "record", "close", "retract", "show",
 				"history", "depend", "undepend", "criteria", "tag", "untag",
 				"init", "status", "push", "pull", "sync", "check", "reconcile", "help", "completion",
 			} {
@@ -769,11 +769,11 @@ var _ = Describe("the command tree", func() {
 		})
 
 		// A gate line is one sentence of a list and stays bounded, so a long
-		// text is elided there -- and the name a force quotes sits after the
-		// value, where the cut cannot reach it. That is also what makes the
+		// text is elided there -- and the name an override records sits after
+		// the value, where the cut cannot reach it. That is also what makes the
 		// criteria block above it load-bearing: the elided text is readable
 		// there and nowhere else in this rendering.
-		It("elides a long refusal without taking the name a force quotes with it", func() {
+		It("elides a long refusal without taking the name an override records with it", func() {
 			const text = "the migration adds the column, the store reads it, and it reverses on a table with a hundred million rows in it"
 
 			Expect(invoke(args("criteria", "S1", "--name", "ported", "--text", text)...).code).To(Equal(0))
@@ -782,11 +782,11 @@ var _ = Describe("the command tree", func() {
 			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
 			refusal := ""
 			for line := range strings.SplitSeq(got.stdout, "\n") {
-				if strings.Contains(line, "close:uncovered:ported") {
+				if strings.Contains(line, "(uncovered:ported)") {
 					refusal = line
 				}
 			}
-			Expect(refusal).To(HaveSuffix(" (close:uncovered:ported)"))
+			Expect(refusal).To(HaveSuffix(" (uncovered:ported)"))
 			Expect(refusal).To(ContainSubstring("…"), "the fixture does not reach the bound")
 		})
 
@@ -862,7 +862,7 @@ var _ = Describe("the command tree", func() {
 		It("refuses to start a task whose dependency is not done, naming it", func() {
 			got := invoke(args("start", "S2")...)
 			Expect(got.err).To(MatchError(task.ErrRefused))
-			Expect(got.err.Error()).To(ContainSubstring("start:blocked:S1"))
+			Expect(got.err.Error()).To(ContainSubstring("blocked:S1"))
 		})
 
 		It("accepts a task against an answer to every criterion", func() {
@@ -905,18 +905,17 @@ results:
 
 		// A result is recorded against work somebody is doing, which is the
 		// question close asks first. The refusal is a gate's, so it is exit 1
-		// and an override may stand in for it, and it names itself for the verb
-		// that raised it.
+		// and --force waives it.
 		It("refuses a result for a task nobody has started, at the exit code a refusal has", func() {
 			got := invoke(args("record", "S1", "-f", suiteResult())...)
 			Expect(got.err).To(MatchError(task.ErrRefused))
 			Expect(got.code).To(Equal(1))
-			Expect(got.err.Error()).To(ContainSubstring("record:unclaimed"))
+			Expect(got.err.Error()).To(ContainSubstring("(unclaimed)"))
 
-			Expect(invoke(args("force", "S1",
-				"--overrides", "record:unclaimed",
-				"--reason", "the run happened before the claim was given up")...).code).To(Equal(0))
-			Expect(invoke(args("record", "S1", "-f", suiteResult())...).code).To(Equal(0))
+			forced := invoke(args("record", "S1", "-f", suiteResult(),
+				"--force", "the run happened before the claim was given up")...)
+			Expect(forced.code).To(Equal(0), "error: %v", forced.err)
+			Expect(forced.stdout).To(ContainSubstring("recorded 1 override on S1 (unclaimed)"))
 		})
 
 		// close -f is shorthand for recording the rest and accepting in one
@@ -1036,7 +1035,7 @@ results:
 			got := invoke(args("close", "S1", "--attest", "diff=the owner read the diff")...)
 			Expect(got.err).To(MatchError(task.ErrRefused))
 			Expect(got.code).To(Equal(1))
-			Expect(got.err.Error()).To(ContainSubstring("close:uncovered:suite"))
+			Expect(got.err.Error()).To(ContainSubstring("uncovered:suite"))
 		})
 
 		It("exits 2 on an attestation that names no criterion or attests nothing", func() {
@@ -1180,72 +1179,96 @@ results:
 		})
 	})
 
-	Describe("force", func() {
+	Describe("--force", func() {
 		BeforeEach(func() {
 			Expect(invoke(args("add", "S0", "no criteria")...).code).To(Equal(0))
 		})
 
-		DescribeTable("requires a reason and the refusal it overrides",
-			func(rest ...string) {
-				got := invoke(args(rest...)...)
-				Expect(got.code).To(Equal(2), "error: %v", got.err)
-			},
-			Entry("neither", "force", "S0"),
-			Entry("no reason", "force", "S0", "--overrides", "start:incomplete"),
-			Entry("no refusal", "force", "S0", "--reason", "the plan says so"),
-			Entry("a refusal whose name begins with no gate", "force", "S0",
-				"--reason", "the plan says so", "--overrides", "incomplete"),
-			Entry("a refusal naming a gate this binary does not have", "force", "S0",
-				"--reason", "the plan says so", "--overrides", "frobnicate:incomplete"),
-			Entry("no task at all", "force", "--reason", "r", "--overrides", "start:incomplete"),
-		)
-
-		It("records an override the gate raised, which the start after it finds covered", func() {
-			got := invoke(args("force", "S0",
-				"--reason", "the criteria are being written",
-				"--overrides", "start:incomplete")...)
+		It("waives what the verb refuses, records each refusal, and reports both", func() {
+			got := invoke(args("start", "S0", "--force", "the criteria are being written")...)
 			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
-			Expect(got.stdout).To(ContainSubstring("start:incomplete"))
+			Expect(got.stdout).To(ContainSubstring(
+				"recorded 1 override on S0 (incomplete): the criteria are being written"))
+			Expect(got.stdout).To(ContainSubstring("started S0"))
 
-			Expect(invoke(args("start", "S0")...).code).To(Equal(0))
 			view := boardOf()
 			Expect(view.Totals.Forced).To(Equal(1))
 			Expect(view.Totals.InProgress).To(Equal(1))
 		})
 
-		// The gate is not named twice: the refusal's own prefix says which
-		// raised it, so an acceptance refusal reaches the acceptance gate with
-		// nothing on the command line saying so.
-		It("reads the gate out of the refusal, the acceptance gate included", func() {
-			Expect(invoke(args("start", "S1")...).code).To(Equal(0))
+		// Every verb a gate stands in front of declares it AND reads it, which
+		// a refusal naming the flag is what proves: a flag declared and never
+		// read would be accepted and ignored.
+		DescribeTable("is on every verb a gate stands in front of",
+			func(verb string, rest ...string) {
+				got := invoke(args(append([]string{verb}, rest...)...)...)
+				Expect(got.code).To(Equal(2), "error: %v", got.err)
+				Expect(got.err.Error()).To(ContainSubstring("--force records why"))
+			},
+			Entry("start", "start", "S0", "--force", "  "),
+			Entry("close", "close", "S1", "--force", "  "),
+			Entry("record", "record", "S0", "--attest", "a=b", "--force", "  "),
+			Entry("depend", "depend", "S1", "--on", "S0", "--force", "  "),
+		)
 
-			got := invoke(args("force", "S1",
-				"--reason", "the suite cannot be run until the harness lands",
-				"--overrides", "close:uncovered:suite")...)
-			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
-			Expect(invoke(args("close", "S1", "--attest", "diff=the owner read it")...).code).To(Equal(0))
+		DescribeTable("is on no verb a gate does not stand in front of",
+			func(verb string, rest ...string) {
+				got := invoke(args(append([]string{verb}, rest...)...)...)
+				Expect(got.code).To(Equal(2), "error: %v", got.err)
+				Expect(got.err.Error()).To(ContainSubstring("unknown flag"))
+			},
+			Entry("add", "add", "S9", "a title", "--force", "why"),
+			Entry("stop", "stop", "S1", "--reason", "r", "--force", "why"),
+			Entry("retract", "retract", "S1", "--force", "why"),
+			Entry("undepend", "undepend", "S1", "--on", "S0", "--force", "why"),
+			Entry("criteria", "criteria", "S0", "--name", "c", "--text", "t", "--force", "why"),
+		)
+
+		It("replaced the force verb, which this binary no longer has", func() {
+			got := invoke(args("force", "S0", "--reason", "r", "--overrides", "incomplete")...)
+			Expect(got.code).To(Equal(2), "error: %v", got.err)
+			Expect(got.err.Error()).To(ContainSubstring(`unknown command "force"`))
 		})
 
-		It("refuses an override of a refusal the gate never raised", func() {
-			got := invoke(args("force", "S0",
-				"--reason", "a refusal nobody raised", "--overrides", "start:blocked:S9")...)
-			Expect(got.err).To(MatchError(task.ErrRefused))
-			Expect(got.code).To(Equal(1))
-		})
-
-		// Recording an override and acting on it are two commands, which is
-		// what makes an exception a line in the log that stands on its own.
-		DescribeTable("is not a flag on the verb it clears the way for",
+		DescribeTable("is a usage error where there is nothing for it to waive",
 			func(rest ...string) {
 				got := invoke(args(rest...)...)
 				Expect(got.code).To(Equal(2), "error: %v", got.err)
-				Expect(got.err.Error()).To(ContainSubstring("--force"))
+				Expect(got.err).NotTo(MatchError(task.ErrRefused),
+					"a flag nobody needed must not read as a refusal")
 			},
-			Entry("on start", "start", "S0", "--force",
-				"--reason", "the criteria are being written", "--overrides", "start:incomplete"),
-			Entry("on close", "close", "S1", "--force",
-				"--reason", "the criteria are being written", "--overrides", "close:uncovered:suite"),
+			Entry("a value pflag has nothing to read", "start", "S0", "--force"),
+			Entry("a start the gate holds nothing against", "start", "S1",
+				"--force", "nothing is refused"),
+			Entry("an edge onto work nobody has begun", "depend", "S1", "--on", "S0",
+				"--force", "nothing is refused"),
 		)
+
+		// The fact is waived, not the gate that saw it, so the acceptance does
+		// not re-raise what the start was forced past. Under the old names it
+		// did, as `close:blocked:S0` against a forced `start:blocked:S0`.
+		It("waives the fact, so the acceptance finds a forced dependency covered", func() {
+			Expect(invoke(args("depend", "S1", "--on", "S0")...).code).To(Equal(0))
+
+			got := invoke(args("start", "S1", "--force", "S0 is not landing this week")...)
+			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
+			Expect(got.stdout).To(ContainSubstring("(blocked:S0)"))
+
+			accepted := invoke(args("close", "S1",
+				"--attest", "suite=ran by hand", "--attest", "diff=the owner read it")...)
+			Expect(accepted.code).To(Equal(0),
+				"the acceptance gate re-raised a waived dependency: %v", accepted.err)
+		})
+
+		// Read off the command and never from the environment: a variable that
+		// waived every gate in front of every later command, with nothing on
+		// any command line saying so, is the hatch becoming the route.
+		It("is not read from the environment, unlike every other flag", func() {
+			GinkgoT().Setenv("PITMASTER_FORCE", "the environment said so")
+			got := invoke(args("start", "S0")...)
+			Expect(got.err).To(MatchError(task.ErrRefused))
+			Expect(got.code).To(Equal(1))
+		})
 	})
 
 	// The log branch is one anybody with a push can write to, and what the
@@ -1276,7 +1299,7 @@ results:
 			// screen twice.
 			Expect(got.stderr).To(BeEmpty())
 			Expect(got.err.Error()).To(ContainSubstring(hand), "the commit to undo is named")
-			Expect(got.err.Error()).To(ContainSubstring("force does not cover this"))
+			Expect(got.err.Error()).To(ContainSubstring("--force does not cover this"))
 		})
 
 		// A graph's whole content is its edges, and an event that would not
@@ -1308,9 +1331,7 @@ results:
 			Expect(invoke(args("add", "S0", "no criteria")...).code).To(Equal(0))
 			hand := handCommitOnLog()
 
-			got := invoke(args("force", "S0",
-				"--reason", "the criteria are being written",
-				"--overrides", "start:incomplete")...)
+			got := invoke(args("start", "S0", "--force", "the criteria are being written")...)
 			Expect(got.err).To(MatchError(task.ErrForeignCommit))
 			Expect(got.code).To(Equal(3), "error: %v", got.err)
 			Expect(git(repo, "rev-parse", task.BranchRef(task.DefaultBranch))).To(Equal(hand),

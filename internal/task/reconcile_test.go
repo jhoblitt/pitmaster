@@ -822,14 +822,15 @@ var _ = Describe("Reconcile", func() {
 	})
 
 	Describe("an override that has not lapsed", func() {
-		// A task with no criteria is what the start gate raises
-		// start:incomplete over, which is the refusal these forces name.
+		// A task with no criteria is what the start gate raises `incomplete`
+		// over, which is the refusal these overrides name. The name is the fact
+		// and not the act, so the acceptance gate raises the same one.
 		forced := func() []task.Event {
 			return []task.Event{
 				task.AddEvent(task.Def{ID: "T-9", Title: "no criteria yet"}, "the owner", ""),
 				{
 					Task: "T-9", Kind: task.Forced, Actor: "the owner",
-					Overrides: "start:incomplete", Reason: "the obligations are being written",
+					Overrides: "incomplete", Reason: "the obligations are being written",
 				},
 			}
 		}
@@ -837,7 +838,7 @@ var _ = Describe("Reconcile", func() {
 		It("reports it, carrying the reason the force recorded", func() {
 			f := recOne(recReconcile(recRecords(forced()...), lk), task.FindingForced)
 			Expect(f.Task).To(Equal("T-9"))
-			Expect(f.Msg).To(ContainSubstring("start:incomplete"))
+			Expect(f.Msg).To(ContainSubstring("incomplete"))
 			Expect(f.Msg).To(ContainSubstring("the obligations are being written"))
 			Expect(f.Level()).To(Equal(task.SeverityWarn))
 		})

@@ -21,13 +21,20 @@ import (
 // judges it against the board and appends it under one compare-and-swap. That
 // is what makes a call atomic: `depend S2 --on S1 --on S3` writes both edges or
 // neither, and a file of three hundred tasks whose last one is malformed writes
-// none of them.
+// none of them. `depend` is the exception and hands its event to task.Depend
+// instead, for the one reason below.
 //
-// None of them gates. Whether a task may be started or accepted is a question
-// about where it stands, asked at the moment of the act and answered with a
-// named refusal a force can quote; what is wrong with a definition is not
-// something an override should be able to wave through, so it is an error and
-// the exit code is 2 (task/board.go, ErrRejected; exit.go).
+// What is wrong with a DEFINITION is never a gate's answer. Whether a task may
+// be started or accepted is a question about where it stands, asked at the
+// moment of the act and answered with a named refusal --force can waive; a
+// duplicate id, a cycle, an edge to an id nothing declares is not something an
+// override should be able to wave through, so it is an error and the exit code
+// is 2 (task/board.go, ErrRejected; exit.go).
+//
+// `depend` alone asks both. The edge it writes is judged as a definition like
+// any other, and then a gate answers for the edge arriving on work that has
+// already begun -- which is a question about where the task stands and so
+// forceable, where everything above it is not (task/gate.go, Depend).
 //
 // Every one of them takes --reason, and none of them requires it. An event
 // names the task, what happened, who did it and WHY, and the reason the
@@ -175,6 +182,11 @@ func addition(defs []task.Def) string {
 }
 
 // newDependCmd makes a task wait for another.
+//
+// It is the one definition verb that asks a gate, which is why it does not go
+// through task.Define: what a task depends on is part of what it IS, and an
+// edge arriving on work that has already begun is a question about where the
+// task stands (task/gate.go, Depend).
 func newDependCmd(v *viper.Viper) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "depend <id> --on <other>",
@@ -191,14 +203,53 @@ reads the graph.
 --on is repeatable, and every edge it names is written in one act: either all
 of them or none. It is repeated rather than given as one comma-separated
 value because a comma is a character a task id may hold, and a list cut on one
-would quietly make two ids out of one.`,
+would quietly make two ids out of one.
+
+An edge declared on an unfinished task by a task whose own work has already
+begun is refused, as violated:<other>. Such an edge is broken the moment it
+exists -- the task is already past the gate the edge would have held it at --
+and before this it was accepted in silence and bit at the close, a long way from
+the line that caused it. --force <why> waives it and records the override, which
+leaves the task marked !forced, exactly as a forced start on a blocked task
+does: the state reached is the same one either way.
+
+It waives that and nothing else. The acceptance gate still refuses the blocked
+dependency the edge creates, because waiting for it is the whole point of
+declaring it.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return edge(v, cmd, args[0], task.DependEvent, "added", "to")
+			id := args[0]
+			who, err := actor(v)
+			if err != nil {
+				return err
+			}
+			on, err := edges(cmd)
+			if err != nil {
+				return err
+			}
+			force, err := forced(cmd)
+			if err != nil {
+				return err
+			}
+			l, d, err := opened(v)
+			if err != nil {
+				return err
+			}
+			b := d.Board()
+			waived, err := task.Depend(l, d, id, on, who, reason(v), force)
+			if err != nil {
+				return err
+			}
+			out := cmd.OutOrStdout()
+			override(out, b, id, waived, force)
+			fmt.Fprintf(out, "added %s to %s: %s\n",
+				count(len(on), "dependency", "dependencies"), defined(b, id), named(b, on))
+			return nil
 		},
 	}
 	cmd.Flags().StringArray("on", nil, "a task to wait for, repeatable")
 	addReasonFlag(cmd)
+	addForceFlag(cmd)
 	return cmd
 }
 
@@ -219,7 +270,26 @@ as a no-op and nothing downstream would ever report it, and an act that
 changes nothing is a mistyped id nearly every time.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return edge(v, cmd, args[0], task.UndependEvent, "removed", "from")
+			id := args[0]
+			who, err := actor(v)
+			if err != nil {
+				return err
+			}
+			on, err := edges(cmd)
+			if err != nil {
+				return err
+			}
+			l, d, err := opened(v)
+			if err != nil {
+				return err
+			}
+			b := d.Board()
+			if err := task.Define(l, d, task.UndependEvent(id, on, who, reason(v))); err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "removed %s from %s: %s\n",
+				count(len(on), "dependency", "dependencies"), defined(b, id), named(b, on))
+			return nil
 		},
 	}
 	cmd.Flags().StringArray("on", nil, "a dependency to remove, repeatable")
@@ -227,34 +297,18 @@ changes nothing is a mistyped id nearly every time.`,
 	return cmd
 }
 
-// edge is depend and undepend, which differ in the event they write and the
-// two words that report it.
-func edge(v *viper.Viper, cmd *cobra.Command, id string,
-	event func(id string, on []string, actor, reason string) task.Event,
-	did, preposition string,
-) error {
-	who, err := actor(v)
-	if err != nil {
-		return err
-	}
+// edges is the dependencies a call names, which both edge verbs read the same
+// way. They no longer share a body: depend asks a gate and undepend does not,
+// so what they have in common is this argument and not the act.
+func edges(cmd *cobra.Command) ([]string, error) {
 	on, err := repeated(cmd, "on")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if len(on) == 0 {
-		return usagef("--on names the task the dependency is on, and none was given")
+		return nil, usagef("--on names the task the dependency is on, and none was given")
 	}
-	l, d, err := opened(v)
-	if err != nil {
-		return err
-	}
-	b := d.Board()
-	if err := task.Define(l, d, event(id, on, who, reason(v))); err != nil {
-		return err
-	}
-	fmt.Fprintf(cmd.OutOrStdout(), "%s %s %s %s: %s\n",
-		did, count(len(on), "dependency", "dependencies"), preposition, defined(b, id), named(b, on))
-	return nil
+	return on, nil
 }
 
 // newCriteriaCmd says what finishing a task means.

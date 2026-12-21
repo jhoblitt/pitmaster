@@ -182,14 +182,14 @@ var _ = Describe("the fold", func() {
 		It("keeps an override on the record for ever, and names every refusal it quoted", func() {
 			b := task.Fold([]task.Event{
 				added("T-9", "no criteria"),
-				{Task: "T-9", Kind: task.Forced, Actor: "specs", Overrides: "start:incomplete", Reason: "the owner said so"},
-				{Task: "T-9", Kind: task.Forced, Actor: "specs", Overrides: "start:incomplete", Reason: "again"},
-				{Task: "T-9", Kind: task.Forced, Actor: "specs", Overrides: "close:uncovered:c", Reason: "and again"},
+				{Task: "T-9", Kind: task.Forced, Actor: "specs", Overrides: "incomplete", Reason: "the owner said so"},
+				{Task: "T-9", Kind: task.Forced, Actor: "specs", Overrides: "incomplete", Reason: "again"},
+				{Task: "T-9", Kind: task.Forced, Actor: "specs", Overrides: "uncovered:c", Reason: "and again"},
 				act("T-9", task.Started),
 			})
 			st := b.State("T-9")
 			Expect(st.Forced).To(BeTrue())
-			Expect(st.ForcedOver).To(Equal([]string{"start:incomplete", "close:uncovered:c"}),
+			Expect(st.ForcedOver).To(Equal([]string{"incomplete", "uncovered:c"}),
 				"once each, in the log's order, and a second force cannot erase the first")
 		})
 

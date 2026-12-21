@@ -164,7 +164,7 @@ var _ = Describe("the board", func() {
 
 		It("refuses to start either of them, the refusal naming what it waits on", func() {
 			Expect(refusalNames(task.StartRefusals(cyclic(), "BC-26"))).
-				To(Equal([]string{"start:blocked:BC-27"}))
+				To(Equal([]string{"blocked:BC-27"}))
 		})
 
 		It("folds a deep chain in reasonable time, deciding each status once", func() {

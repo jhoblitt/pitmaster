@@ -129,8 +129,9 @@ type Row struct {
 
 	// Forced reports that the task's state rests on an override, and it is
 	// never cleared once set (fold.go, State.Forced). ForcedOver names every
-	// refusal the overrides quoted, lapsed ones included; whether one still
-	// stands is the reconciliation's question (reconcile.go, FindingForced).
+	// refusal an override waived, by the fact rather than the act that met it,
+	// lapsed ones included; whether one still stands is the reconciliation's
+	// question (reconcile.go, FindingForced).
 	Forced     bool     `yaml:"forced,omitempty"`
 	ForcedOver []string `yaml:"forced_over,omitempty"`
 
