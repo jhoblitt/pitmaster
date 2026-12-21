@@ -408,9 +408,9 @@ sync    no shipment recorded
 ### Reading the board from a clone
 
 This section runs in a *clone* of that repository, not in it. `git clone` leaves
-the log branch as a remote ref, so a clone has no board and `status` says so —
-and its advice to `init` is wrong here: that starts a second log, and `push`
-then refuses to fast-forward the remote over it. Fetch the branch instead.
+the log branch as a remote ref, so a clone has no board until `pull` takes it,
+and `status` says so. `init` is not the verb here and refuses: a second log
+would share no commit with the published one, and `push` could never publish it.
 
 `git clone` warns here, and leaves a working tree with no files in it. That is
 this walkthrough's remote and not a failure: the block above made it empty and
@@ -425,9 +425,14 @@ warning: remote HEAD refers to nonexistent ref, unable to checkout
 $ cd ../board-clone
 
 $ pitmaster status
-pitmaster: the log does not exist: . holds no refs/heads/pitmaster-state: pitmaster init creates it
+pitmaster: the log does not exist: . holds no refs/heads/pitmaster-state, and origin publishes it, as this copy last heard: pitmaster pull takes it
 $ echo $?
 3
+
+$ pitmaster init
+pitmaster: creating the log on pitmaster-state: origin already publishes the log: this copy last heard refs/heads/pitmaster-state there at b5faeec866fa995077a79f954fd803508e2af952, and a log created here would share no commit with it: pitmaster pull takes the published one
+$ echo $?
+1
 
 $ pitmaster pull
 took pitmaster-state from the remote, at b5faeec866fa995077a79f954fd803508e2af952
@@ -500,7 +505,7 @@ origin's. These lines, and nothing else:
 | `as this copy last heard, 2 events unpublished: push publishes them` | this copy holds events origin did not — only `push` sends them |
 | `as this copy last heard, 1 event untaken: pull takes them` | origin held events this copy does not |
 | `as this copy last heard, diverged: 2 unpublished and 3 untaken, and nothing merges two logs` | both at once, which is two writers; the section above is how it is put right |
-| `as this copy last heard, diverged: this copy and origin share no commit, so this is a second board and nothing merges two logs` | the fork an `init` in a clone makes, before either copy has been written to |
+| `as this copy last heard, diverged: this copy and origin share no commit, so this is a second board and nothing merges two logs` | the fork an `init` makes in a clone that had not yet heard of origin's board, before either copy has been written to |
 
 The counts are of events, not of commits: the branch's first commit appends no
 event. **A commit nobody's `pitmaster` wrote is counted as an event, and the two
@@ -1109,7 +1114,7 @@ They are contract.
 | Code | Meaning |
 |---|---|
 | `0` | it did what it was asked |
-| `1` | refused: a gate said no, a reconciliation found two records disagreeing, or a check failed a pull request |
+| `1` | refused: a gate said no, a reconciliation found two records disagreeing, a check failed a pull request, or `init` ran in a clone that already sees a board |
 | `2` | the call was malformed, or the board will not take what it states |
 | `3` | pitmaster could not carry it out: no log on the branch, a commit on it pitmaster did not write, a ref that does not exist, git or gh failed |
 
@@ -1437,8 +1442,9 @@ means it: the trailer is one line anybody can copy.
   refuse a task nobody has started, as `record:unclaimed` and `close:unclaimed`.
   Start it first — a task that is `shipped` included, which is how merged work
   comes to be accepted.
-- In a fresh clone, `pull` before reading the board. Running `init` there forks
-  the log, and `push` will refuse to publish the fork.
+- In a fresh clone, `pull` before reading the board. `init` there is refused,
+  exit `1`, once the clone has heard of a published board; one published since
+  its last fetch it cannot see, and an `init` then forks the log for good.
 - On exit `1` the tool refused you and retrying changes nothing; on `2` your call
   was wrong; only `3` is worth retrying, and only once what it names is fixed.
 

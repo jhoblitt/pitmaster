@@ -1,7 +1,6 @@
 package task
 
 import (
-	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -186,10 +185,10 @@ func ReadFreshness(l *Log, events []Event) (Freshness, error) {
 // opened.
 //
 // The relation comes from merge-base and never from the counts. Two logs that
-// share no commit -- a second `init` in a clone, which is the fork the guide
-// warns about -- hold no commit of each other's and would count zero events
-// apart on both sides, so counts alone would report two unrelated boards as in
-// step. That is the one answer this must never give.
+// share no commit -- an `init` in a copy that had not heard of the published
+// board, which is the one fork InitLog cannot refuse -- hold no commit of each
+// other's and would count zero events apart on both sides, so counts alone would
+// report two unrelated boards as in step. That is the one answer this must never give.
 func (l *Log) origin() (Origin, error) {
 	local := l.tip
 	if local == "" {
@@ -198,9 +197,11 @@ func (l *Log) origin() (Origin, error) {
 	}
 	o := Origin{Local: local}
 
-	heard, err := resolveRef(l.repo, trackingRef(l.ref))
+	heard, err := LastHeard(l.repo, l.ref)
 	switch {
-	case errors.Is(err, ErrRefMissing):
+	case err != nil:
+		return Origin{}, err
+	case heard == "":
 		// Nothing has been heard. Whether there is anything to hear from is a
 		// question about this repository's own configuration, which is local,
 		// and it is asked only here so that the ordinary path costs nothing.
@@ -213,8 +214,6 @@ func (l *Log) origin() (Origin, error) {
 			o.State = OriginAbsent
 		}
 		return o, nil
-	case err != nil:
-		return Origin{}, err
 	}
 	o.LastHeard = heard
 	if heard == local {
@@ -352,8 +351,9 @@ func originLine(o Origin) string {
 		if o.Unpublished == 0 && o.Untaken == 0 {
 			// Two tips, neither containing the other, whose every exclusive
 			// commit appends no event: each side holds a genesis the other does
-			// not, which is two boards that share no commit at all -- the fork a
-			// second `init` makes, before either has been written to. Printing
+			// not, which is two boards that share no commit at all -- the fork an
+			// `init` makes in a copy that had not heard of origin's board, before
+			// either has been written to. Printing
 			// "0 unpublished and 0 untaken" would read as nothing to do, on the
 			// one board that can never be published.
 			return "as this copy last heard, diverged: this copy and origin share no commit," +

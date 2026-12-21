@@ -32,7 +32,8 @@ const (
 	// criteria, a claim somebody else holds, evidence that does not answer
 	// the criteria -- and a lost race, which is the log having moved under a
 	// decision and is answered by reading it again, never by retrying the
-	// write (plan, "Global Constraints"; log.go, ErrLostRace).
+	// write (plan, "Global Constraints"; log.go, ErrLostRace) -- and an init
+	// in a copy that has heard of a published board (log.go, ErrUntaken).
 	ExitRefused = 1
 
 	// ExitUsage is a call nobody could have meant: a verb or flag this
@@ -103,7 +104,10 @@ func ExitCode(err error) int {
 		return ExitUsage
 	case errors.As(err, &refused):
 		return ExitRefused
-	case errors.Is(err, task.ErrRefused), errors.Is(err, task.ErrLostRace):
+	// An untaken log is a refusal and not ExitError, although a verb that finds
+	// no log there exits with that: init could look, found the board it was
+	// asked to create, and says no.
+	case errors.Is(err, task.ErrRefused), errors.Is(err, task.ErrLostRace), errors.Is(err, task.ErrUntaken):
 		return ExitRefused
 	// A change the board will not take is the call being malformed: a
 	// duplicate id, a dependency on a task nothing declares, evidence naming a

@@ -503,8 +503,8 @@ that this copy has not taken, and diverged. The last three carry counts, and the
 count is of **events**: the branch's first commit appends none, so counting
 commits would report a genesis as an event. **The answer comes from the
 history and never from the counts.** Two logs that share no commit — the fork
-a second `init` in a clone makes — hold none of each other's history, so the
-counts read exactly like a copy that is merely behind, and calling two
+the next paragraphs describe — hold none of each other's history, so the counts
+read exactly like a copy that is merely behind, and calling two
 unrelated boards one board is the one answer this must never give. Where every
 exclusive commit on both sides appends none, the line says the two share no
 commit rather than printing a drift of nothing.
@@ -512,20 +512,28 @@ commit rather than printing a drift of nothing.
 **One branch is one board, and the fork is between repositories.** `init` in a
 repository whose branch already holds a log says so and changes nothing, as
 `git init` does, so no branch ever carries two overlapping boards. The fork is
-a clone whose origin holds a board where `init` ran instead of `pull`: two
-repositories, each with one board on a branch of that name, holding chains that
-share no commit. From then on `push` and `pull` both exit 3, and no verb merges
-them.
+two repositories, each with one board on a branch of that name, holding chains
+that share no commit: what `init` would make in a clone whose origin holds a
+board, where `pull` is the verb. From then on `push` and `pull` both exit 3, and
+no verb merges them.
 
-**`init` does not read the tracking ref it already has.** A clone holds
+**`init` refuses where the clone can already see a board.** A clone holds
 `refs/remotes/origin/<branch>` before anything is typed, since cloning fetched
-it, and `init` creates an unrelated root regardless. That is the same ref the
-freshness report reads, so the knowledge needed to refuse is on disk and no
-network call is wanted: a board is reachable, and `init` makes a second one
-without saying so. Until `init` reads it, the only thing standing between a
-clone and a fork is a reader who thinks to look first — which is why the
-guidance for agents says to check the remote by hand before believing the
-refusal that recommends `init`.
+it, so where that ref exists and the branch does not, `init` creates nothing,
+says to run `pull`, and exits 1. It is a refusal and not a failure to look: the
+question was answered, and the answer is no. The ref follows `--branch`, as
+`pull` does. No flag overrides it, because a second board in a clone that sees
+the first is one nobody can publish. Every other verb that finds no log there
+still exits 3, there being nothing to read, and names `pull` where it would
+otherwise name `init`.
+
+**It is a local check, and it knows what this copy last heard.** That is the ref
+the freshness report reads, for the same reason: creating a board needs no
+network. So a board published since this copy last fetched is not seen, and an
+`init` there still makes the fork, which the freshness report names after the
+next fetch. The other way round, a tracking ref for a branch origin has since
+deleted refuses an `init` that would have been right; `pull` then says origin
+holds no such branch, and `git fetch --prune` drops the ref.
 
 **A coincidence sometimes hides it.** The genesis is one commit over the empty
 tree with a fixed message and a fixed identity, so its date is the only field
@@ -534,8 +542,8 @@ those two boards share a root and reconcile. A second apart they do not. The
 answer above holds either way — two unrelated boards are never called one
 board — but whether the fork happened at all is decided by a wall clock in a
 log whose order carries none, which makes it intermittent rather than rare. A
-coincidence is not a safeguard, and the fix belongs in `init` rather than in
-the date.
+coincidence is not a safeguard, which is why the refusal is in `init` and the
+date is left alone.
 
 **A commit pitmaster did not write is counted as an event, and the two sides
 are not alike.** On this copy's side the board carries the refusal naming it,
@@ -1028,7 +1036,7 @@ that refused and a tool that could not look.
 | Code | Meaning |
 | --- | --- |
 | 0 | It did the thing. |
-| 1 | It refused: a gate, a reconciliation that found two records disagreeing, a check that failed a pull request. |
+| 1 | It refused: a gate, a reconciliation that found two records disagreeing, a check that failed a pull request, an `init` where the clone already sees a board. |
 | 2 | The call was malformed. |
 | 3 | pitmaster could not carry it out — no log, no repository, a ref it cannot read. |
 

@@ -43,7 +43,13 @@ task -- its id, its title, its tags, what it depends on and what finishing it
 means -- lives on this branch and is written only by pitmaster's own verbs.
 
 Running it on a repository that already has a log reports the log and writes
-nothing.`,
+nothing.
+
+It refuses, exit 1, in a clone that has heard origin publish a board on this
+branch and has not taken it. A log created there would share no commit with the
+published one, push would refuse it, and nothing merges two logs: pull is the
+verb that takes the board. It asks the remote-tracking ref and no network, so a
+board published since this copy last fetched is one it cannot see.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			repo, branch := v.GetString("repo"), v.GetString("branch")

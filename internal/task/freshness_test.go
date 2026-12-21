@@ -3,7 +3,6 @@ package task_test
 import (
 	"bytes"
 	"os"
-	"path/filepath"
 	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -213,21 +212,20 @@ var _ = Describe("how fresh a copy of the board is", func() {
 			Expect(f.Origin.Untaken).To(Equal(1))
 		})
 
-		// A second `init` in a clone forks the log, which the guide warns
-		// about: the board that copy writes can never be published.
+		// `init` refuses where this copy has heard of a board, so the fork left
+		// is the one made before it heard: the clone predates the publish.
 		It("reports a log forked by a second init as diverged", func() {
 			l := openLog(repo, ref)
 			remote := bareRemote(repo)
+			clone := cloneOf(remote)
+			forked := openLog(clone, ref)
+			appended(forked, "S9", task.Added)
+
 			appended(l, "S1", task.Added)
 			Expect(l.Push()).To(Succeed())
 			appended(l, "S1", task.Started)
 			Expect(l.Push()).To(Succeed())
-
-			clone := filepath.Join(GinkgoT().TempDir(), "fork")
-			plumb(filepath.Dir(clone), "", "clone", "-q", remote, clone)
-			plumb(clone, "", "update-ref", "-d", ref)
-			forked := openLog(clone, ref)
-			appended(forked, "S9", task.Added)
+			plumb(clone, "", "fetch", "-q", "origin")
 
 			Expect(freshness(forked).Origin.State).To(Equal(task.OriginDiverged))
 		})

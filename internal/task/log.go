@@ -74,6 +74,11 @@ var ErrLostRace = errors.New("the log moved after the decision was made")
 // conflating the two would let a fresh clone report every task untouched.
 var ErrRefMissing = errors.New("the log does not exist")
 
+// ErrUntaken reports a log this copy has heard origin publish and does not
+// hold, which is the one place InitLog will not create one: the log it made
+// would share no commit with the published one, and nothing merges two logs.
+var ErrUntaken = errors.New("origin already publishes the log")
+
 // ErrRefDiverged reports a history that does not contain the commit it was
 // expected to descend from, locally or on the remote.
 var ErrRefDiverged = errors.New("the log diverged")
@@ -158,9 +163,14 @@ type Log struct {
 }
 
 // InitLog opens the log on ref, creating the branch where the repository has
-// none, so that a fresh clone has somewhere to write and ErrRefMissing is a
+// none, so that a new board has somewhere to be written and ErrRefMissing is a
 // diagnosis rather than a dead end. It is idempotent: a log that already
 // exists is opened as it stands.
+//
+// A copy that has heard origin publish this branch is refused with ErrUntaken
+// and nothing is written, since there the log exists and only the taking of it
+// is missing. The question is asked of the tracking ref, so it reaches no
+// network, and a board published since the last fetch is not seen.
 func InitLog(repo, ref string) (*Log, error) {
 	if err := writableRef(ref); err != nil {
 		return nil, err
@@ -171,6 +181,14 @@ func InitLog(repo, ref string) (*Log, error) {
 		return l, nil
 	case !errors.Is(err, ErrRefMissing):
 		return nil, err
+	}
+	heard, err := LastHeard(repo, ref)
+	if err != nil {
+		return nil, err
+	}
+	if heard != "" {
+		return nil, fmt.Errorf("%w: this copy last heard %s there at %s, and a log created here would share no commit with it:"+
+			" pitmaster pull takes the published one", ErrUntaken, ref, heard)
 	}
 
 	tree, err := gitIn(repo, nil, "mktree")
@@ -726,10 +744,21 @@ func PullLog(repo, ref string) (before, after string, err error) {
 }
 
 // trackingRef is where a fetch of the log's branch lands: the remote-tracking
-// ref git itself would use. It is a cache of what the remote said last, never
-// state a verb decides from -- every read is of the branch.
+// ref git itself would use. It is a cache of what the remote said last, and no
+// board is ever read from it -- every read is of the branch.
 func trackingRef(ref string) string {
 	return "refs/remotes/" + remoteName + "/" + strings.TrimPrefix(ref, branchPrefix)
+}
+
+// LastHeard is the commit this copy last heard origin hold the log's branch at,
+// and empty where it has heard of none. It reads the tracking ref and reaches
+// no network, so it is not what origin holds now.
+func LastHeard(repo, ref string) (string, error) {
+	heard, err := resolveRef(repo, trackingRef(ref))
+	if errors.Is(err, ErrRefMissing) {
+		return "", nil
+	}
+	return heard, err
 }
 
 // fastForwardable reports whether the remote's tip can be taken without losing
