@@ -22,12 +22,11 @@ import (
 // answered.
 //
 // Every refusal has a name, and that name is the whole mechanism behind the
-// escape hatch: --force waives every refusal standing in front of the act it
-// is given to, records each by name, and the name is the FACT and not the gate
-// that saw it, so a waiver covers every gate that asks the same question. The
-// override stays on the record (State.ForcedOver) and a later gate finds the
-// fact it names covered; Unlapsed is what reports which of them a gate is
-// still raising.
+// escape hatch: --force waives every refusal standing in front of the act it is
+// given to and records each by name. The name is the FACT and not the gate that
+// saw it, so nobody types one exception per gate for one judgment -- but
+// whether a recorded override reaches a LATER act is a separate question, and
+// it turns on what the fact is about rather than on the name (carries).
 
 // ErrRefused reports a gate that would not act. It is the exit-code contract's
 // refusal, as against a usage error, so a caller can tell the two apart
@@ -83,19 +82,24 @@ const (
 	// start, because nobody has written down what finishing it would mean, and
 	// refused a close, because there is nothing for the evidence to answer.
 	//
-	// Both gates raise it and one override covers both, because it is one
-	// condition seen twice rather than two conditions. The consequence is
-	// deliberate and is the plainest case of what waiving the fact means: a
-	// task started over an override of this is closable with no results at all,
-	// there being nothing for the acceptance gate to check. The alternative was
-	// two names for one fact, which made somebody type the same exception twice
-	// and made a waiver of one of them quietly not a waiver of the other
-	// (owner, 2026-12-21).
+	// Both gates raise it under the one name, and each asks it: an override of
+	// it does not carry (carries). It is about this task's own definition, and
+	// the expectation between the start and the close is that somebody wrote
+	// the criteria -- which the close is there to check. A waiver that carried
+	// let a task with no criteria at all reach `done` in two commands, the
+	// start's own brief printing the acceptance gate's refusal of it and the
+	// close then accepting; nothing else stands in the way either, a task with
+	// no criteria raising no `uncovered` for anything to catch.
 	RefusalIncomplete RefusalKind = "incomplete"
 
 	// RefusalBlocked reports one dependency that is not done, and there is one
 	// refusal per dependency. Naming it is what keeps a force past one
 	// dependency from quietly covering the next.
+	//
+	// It is one of the two facts an override carries, and the reason is that it
+	// is about ANOTHER task: nothing done on this one changes whether that one
+	// is done, so a later gate re-asking it is the tool forgetting a decision
+	// somebody recorded with a reason (carries).
 	RefusalBlocked RefusalKind = "blocked"
 
 	// RefusalViolated reports an edge that is broken the moment it exists: a
@@ -142,11 +146,12 @@ const (
 	// the two verbs agree about what a result is recorded against
 	// (RecordRefusals).
 	//
-	// Both verbs raise the one fact and one override covers both, as
-	// RefusalIncomplete is across the two gates. That the two verbs ask the same
-	// question is the whole reason the question is here rather than in each of
-	// them, and a waiver that covered one asker and not the other would be the
-	// two disagreeing about what a claim is.
+	// Both verbs raise the one fact and each asks it: an override of it does not
+	// carry, as RefusalIncomplete's does not (carries). Waiving "record a result
+	// against work nobody holds" is not waiving "accept work nobody did", which
+	// is two judgments however alike the sentence. One name is what keeps the
+	// two verbs agreeing about what a claim IS; what each of them does about a
+	// waiver of it is its own act.
 	RefusalUnclaimed RefusalKind = "unclaimed"
 
 	// RefusalUncovered reports an acceptance criterion nothing has answered,
@@ -154,6 +159,110 @@ const (
 	// refusal readable -- `uncovered:scripts` -- and what an override records.
 	RefusalUncovered RefusalKind = "uncovered"
 )
+
+// refusalKinds is the whole domain of RefusalKind. The constant block above is
+// the source; a kind added there and left out here is caught when the package
+// loads, because the one table keyed by kind has to answer for every one.
+var refusalKinds = []RefusalKind{
+	RefusalUnadded, RefusalIncomplete, RefusalBlocked, RefusalViolated,
+	RefusalUndeclared, RefusalClaimed, RefusalUnclaimed, RefusalUncovered,
+}
+
+// carries answers, per kind, whether an override recorded over a refusal still
+// covers that refusal when a LATER act raises it.
+//
+// THE PRINCIPLE, and it is not "is it the same fact": a waiver carries when the
+// fact is about something OUTSIDE this task, and is asked again when it is about
+// the task's own completeness.
+//
+// A dependency is another task. Nothing done on this task changes whether that
+// one is done, so a gate that re-asked it would be the tool forgetting a
+// decision somebody already recorded with a reason -- which is what made an
+// implementer who forced past `blocked:V21` at the start meet the identical
+// sentence again at the close, under a second name.
+//
+// Everything else is about this task, and the expectation between one act and
+// the next is that the task's own work moved. The acceptance gate's whole job is
+// to check that it did. Waiving "I may begin before anybody wrote down what
+// finishing this means" is not waiving "accept this with nothing defining
+// acceptance", and a table that let it was a task reaching `done` in two
+// commands with no criteria at all -- with the start's own brief printing the
+// acceptance gate's refusal of it, and the close then accepting (owner,
+// 2026-12-21). The same shape, exactly, for a claim: waiving "record a result
+// against work nobody holds" is not waiving "accept work nobody did".
+//
+// It is one table rather than a rule each verb applies, because a waiver that
+// widened for one verb and not another is the defect this replaced, in a second
+// place. It is total over the kinds and checked when the package loads, for the
+// fold's reason doubled: a kind nobody answered for would not be a status
+// reported wrongly but a waiver silently wider than anybody decided.
+var carries = map[RefusalKind]bool{
+	// Another task is not done, or the edge names no task at all. Neither is
+	// anything this task's own work reaches, and both hold the start and the
+	// acceptance alike (dependencyRefusals).
+	RefusalBlocked:    true,
+	RefusalUndeclared: true,
+
+	// Nobody wrote down what finishing this task means. The expectation between
+	// the start and the close is that somebody did, and the close is where that
+	// is checked.
+	RefusalIncomplete: false,
+
+	// Nobody is working on the task. Recording an answer against unheld work and
+	// accepting unheld work are two judgments.
+	RefusalUnclaimed: false,
+
+	// Somebody else's claim stands. An override of one agent's stale claim is
+	// not an override of the next agent's live one -- which is what
+	// RefusalClaimed is named for its claimant to say, and which a waiver
+	// outliving the act would have contradicted.
+	RefusalClaimed: false,
+
+	// A criterion nothing answers. An acceptance withdrawn and made again is a
+	// second judgment, and the expectation in between is that the criterion got
+	// an answer.
+	RefusalUncovered: false,
+
+	// The edge is broken on arrival. It is a fact about the act of declaring
+	// one, so no later act raises it at all; this is the answer that says a
+	// re-declaration after an undepend is its own decision (RefusalViolated).
+	RefusalViolated: false,
+
+	// The board holds no such task. Nothing coherent is being waived at either
+	// gate -- an act on a task that does not exist is not an exception somebody
+	// can mean -- and it is forceable only because the start gate raises it.
+	RefusalUnadded: false,
+}
+
+func init() {
+	for _, kind := range refusalKinds {
+		if _, ok := carries[kind]; !ok {
+			panic(fmt.Sprintf("task: nothing says whether an override of %q carries to a later act", kind))
+		}
+	}
+	if len(carries) != len(refusalKinds) {
+		panic(fmt.Sprintf("task: the carry table holds %d answers for %d kinds, so one of them names a kind that does not exist",
+			len(carries), len(refusalKinds)))
+	}
+}
+
+// Carries reports whether an override recorded under this refusal's name covers
+// the same fact when a later act raises it. The name is what the log holds, so
+// this reads the kind out of it (Refusal.Name).
+//
+// It is exported for the one reader that has names and not refusals: the brief,
+// which lists the overrides standing on a task and must not let a reader take a
+// name in that list for a gate that will not ask again (cli/brief.go,
+// writeExceptions). Printing the two alike is how the hole above was read as
+// correct.
+//
+// A name this binary raises no refusal under carries nothing, which is the
+// honest answer for one an older binary wrote: it covers no refusal any gate
+// raises now (design, "The escape hatch").
+func Carries(refusal string) bool {
+	kind, _, _ := strings.Cut(refusal, refusalSep)
+	return carries[RefusalKind(kind)]
+}
 
 // Refusal is one reason a gate said no.
 type Refusal struct {
@@ -175,10 +284,12 @@ type Refusal struct {
 //
 // It names the FACT and not the act that met it. Two gates asking one question
 // -- is this dependency done, has anybody written down what finishing this
-// means, is anybody working on it -- raise one refusal with one name, so an
-// override of it covers both. The act used to be the name's first part, which
-// gave one fact two names and made waiving one leave the other standing; what
-// the act is, is wording (op, refusing).
+// means, is anybody working on it -- raise one refusal with one name, so one
+// judgment is one exception to record rather than one per gate. The act used to
+// be the name's first part, and what the act is, is wording (op, refusing).
+//
+// The name is not what decides whether a recorded override reaches a later act.
+// That is what the fact is about, and it is answered once, by kind (carries).
 func (r Refusal) Name() string {
 	if r.Subject == "" {
 		return string(r.Kind)
@@ -250,6 +361,8 @@ func (f Folded) Board() Board { return f.board }
 // Every reason is listed rather than the first, and --force waives all of them
 // at once: an implementer meeting three of them needs all three in front of it
 // rather than one per round trip, and used to have to name one per invocation.
+// What it waives is what is standing in front of THIS act; what a waiver reaches
+// afterwards is carries.
 // The order runs from the reasons a reader can do nothing about to the ones
 // they can: that the task is not on the board, that nobody said what finishing
 // it means, what it waits for, and who holds it.
@@ -338,10 +451,10 @@ func CloseRefusals(b Board, id string, recording []Result) []Refusal {
 // the acceptance gate's question and is asked once, there.
 //
 // The refusal is the one the acceptance gate raises, under the one name both
-// verbs' question has: whether anybody is working on the task is one fact, and
-// a waiver of it covers both askers (RefusalUnclaimed). It used to be two names
-// for that one fact, which made an implementer who had forced a record meet the
-// same sentence again at the close.
+// verbs' question has: whether anybody is working on the task is one fact
+// (RefusalUnclaimed). One name is not one waiver -- it does not carry, because
+// accepting work nobody did is a judgment of its own (carries) -- and the name
+// is what keeps the two verbs agreeing about what a claim IS.
 func RecordRefusals(b Board, id string) []Refusal {
 	var out []Refusal
 	// The status and not a claimant on the state, as in CloseRefusals: the
@@ -394,8 +507,9 @@ func DependRefusals(b Board, id string, on []string) []Refusal {
 // Both gates ask the same question, which is the whole of what collapsing the
 // dependency's gate dimension means: a dependency holds the start of a task
 // and its acceptance alike, and a task that may not start may not be accepted
-// either. One question, so one refusal name, so one override covers the task's
-// start and its acceptance both (Refusal.Name).
+// either. One question, so one refusal name -- and the one question in this
+// program whose answer no act on this task can move, so an override of it is
+// the one kind that reaches the later gate (carries).
 func dependencyRefusals(b Board, id string) []Refusal {
 	var out []Refusal
 	for _, on := range b.Unresolved(id) {
@@ -842,16 +956,16 @@ func Depend(l *Log, d Folded, id string, on []string, actor, reason string, forc
 	return overridden(overrides), l.AppendAt(d.tip, append(overrides, e)...)
 }
 
-// Unlapsed lists the overrides recorded on a task that still stand: the
-// refusals an override named that a gate would raise again now. The rest have
-// lapsed and are not reported.
+// Unlapsed lists the overrides recorded on a task whose refusal a gate would
+// raise again now. The rest have lapsed and are not reported.
 //
-// An override outlives the act that recorded it, which is what makes this a
-// question worth asking. --force waives the fact and not the gate, so an
-// override recorded by a start covers the same fact at the acceptance: this
-// reports the facts a gate is presently refusing and an override is presently
-// covering, which is exactly what a reader needs in order to know what the next
-// act will and will not be held by.
+// What it answers is whether the CONDITION the override was taken over still
+// holds, and not whether the override still waives anything. Those are two
+// questions since only some facts carry (carries), and this is the audit one:
+// a force past "nobody wrote the criteria" is worth reporting while the
+// criteria are still unwritten, however many gates will ask again. A reader of
+// the list needs the other answer too, and Carries is what gives it; printing
+// the two kinds alike is what let a task with no criteria read as closable.
 //
 // Every act that raises a refusal from the BOARD is asked. DependRefusals is
 // not among them and cannot be: it asks about an edge somebody is about to
@@ -906,26 +1020,44 @@ func named(id, actor string) error {
 	return ValidActor(actor)
 }
 
-// notOverridden drops the refusals an override already names. An override
-// covers the refusal it names and no other, which is what makes a refusal name
-// carrying its subject worth having: forcing past one dependency leaves the
-// next one holding the task.
+// notOverridden drops the refusals an override already recorded on the task
+// covers. An override covers the refusal it names and no other, which is what
+// makes a refusal name carrying its subject worth having: forcing past one
+// dependency leaves the next one holding the task.
 //
-// It is every override the task carries and not only the ones from this act,
-// which is what "waive the fact" buys: an override recorded at the start covers
-// the same fact at the acceptance, so an implementer who forced past a
-// dependency once does not meet the identical sentence again at the close.
+// It covers a refusal a LATER act raises only where the fact carries (carries).
+// A waiver the current act makes does not come through here at all: the
+// override and the act are appended together, so at the moment a gate runs the
+// override does not exist yet and cleared is what waives what is standing. This
+// is only ever about a decision somebody already recorded, which is why the
+// question it asks is whether re-asking would be the tool forgetting that
+// decision or the gate doing its job.
+//
+// It is the one place the question is asked, for every verb. A verb that
+// decided for itself is how one waiver comes to be wider than another.
 func notOverridden(refusals []Refusal, over []string) []Refusal {
 	if len(over) == 0 {
 		return refusals
 	}
 	standing := make([]Refusal, 0, len(refusals))
 	for _, r := range refusals {
-		if !slices.Contains(over, r.Name()) {
-			standing = append(standing, r)
+		if carriesKind(r.Kind) && slices.Contains(over, r.Name()) {
+			continue
 		}
+		standing = append(standing, r)
 	}
 	return standing
+}
+
+// carriesKind is carries for a kind this package raised, where a kind with no
+// answer is a defect here rather than something a log held: the kinds are
+// frozen and the table is checked when the package loads.
+func carriesKind(k RefusalKind) bool {
+	answer, ok := carries[k]
+	if !ok {
+		panic(fmt.Sprintf("task: nothing says whether an override of %q carries to a later act", k))
+	}
+	return answer
 }
 
 // raises reports whether one of the refusals goes by name.

@@ -636,7 +636,7 @@ dependencies
   none
 
 overrides that still stand
-  incomplete
+  incomplete  asked again at every gate
 
 the start gate refuses
   rotate-key carries no acceptance criteria, so nobody has written down what finishing it means (incomplete)
@@ -648,17 +648,28 @@ the acceptance gate refuses
 
 The brief is printed in full here because what it says next matters. The start
 landed, and both gates still report `incomplete`: the gate lines are each gate's
-answer *now*, and `overrides that still stand` above them is which of those
-answers an override already covers. A name in both lists is the ordinary reading
-rather than a contradiction — the overlap is exactly the first list.
+answer *now*, and `overrides that still stand` above them is the exceptions
+whose condition still holds. Each one says how far it reaches, and that is the
+line to read — `asked again at every gate` means the acceptance gate is going to
+ask this again, whatever the override above it says:
 
-**An override waives the fact, not the gate.** `incomplete` is one condition —
-nobody has written down what finishing this task means — asked at two moments,
-so waiving it once waives it at both. The consequence here is deliberate and
-worth seeing plainly: `pitmaster close rotate-key` will now accept the task with
-no results at all, because there is nothing for the acceptance gate to check. One
-condition, waived once, with the reason in the log and `!forced` beside the task
-on the board for ever.
+```console
+$ pitmaster close rotate-key
+pitmaster: the gate refused: the acceptance gate refuses rotate-key: rotate-key carries no acceptance criteria, so there is nothing for the evidence to answer (incomplete)
+$ echo $?
+1
+```
+
+**A waiver carries when the fact is about something outside the task, and is
+asked again when it is about the task's own completeness.** `incomplete` is about
+this task's own definition, and the expectation between the start and the close
+is that you wrote the criteria — which is the close gate's whole job to check.
+Waiving "I may begin before anybody wrote that down" is not waiving "accept this
+with nothing defining acceptance", so accepting `rotate-key` takes its own
+`close --force <why>`, recorded with its own reason. A dependency is the other
+case: it is about **another** task, nothing done here changes it, and an override
+of it carries — which the next section shows. The task carries `!forced` on the
+board either way, for ever.
 
 ### Reading a task, and acting on what it says
 
@@ -704,23 +715,31 @@ second says nothing about any other criterion.
 **The name is the fact, not the verb that met it.** Whether a dependency is done,
 whether anybody wrote down what finishing a task means, and whether anybody is
 working on it are each one condition asked at more than one moment, so each has
-one name and one override covers every gate that asks. The names used to begin
-with the verb — `start:blocked:D-1` beside `close:blocked:D-1` — which made one
-judgment take two exceptions to record, and made waiving the first leave the
-second standing with nothing saying why.
+one name. The names used to begin with the verb — `start:blocked:D-1` beside
+`close:blocked:D-1` — which made one judgment take two exceptions to record.
+
+**Whether an override of a name reaches a later act is a separate question**, and
+it turns on what the fact is about: **a waiver carries when the fact is about
+something outside the task, and is asked again when it is about the task's own
+completeness.** A dependency is another task and nothing done here changes it, so
+`blocked` and `undeclared` carry — a dependency forced past at the start is one
+the acceptance finds covered. Every other fact is about this task, the
+expectation between one act and the next is that its own work moved, and each act
+that meets one carries its own `--force`. Every reading that lists an override
+says which it is.
 
 The kind is what it refused on, and there are eight:
 
 | Kind | |
 |---|---|
-| `incomplete` | the task carries no acceptance criteria. Both gates ask it, so one override covers both — and a task started over one is then closable with no results. |
-| `blocked` | one dependency is not done, named as the subject. One refusal per dependency, so a force past one does not cover the next. Both gates ask it. |
+| `incomplete` | the task carries no acceptance criteria. Both gates ask it and an override does **not** carry: waiving "I may begin before anybody wrote that down" is not waiving "accept this with nothing defining acceptance". |
+| `blocked` | one dependency is not done, named as the subject. One refusal per dependency, so a force past one does not cover the next. Both gates ask it, and an override **carries** to the later one. |
 | `undeclared` | one dependency names a task the board does not hold, named as the subject. It is a kind of its own because the two call for different work: a `blocked` edge is waited for, and this one is a line to correct — it can never open, so reporting it as `blocked:BC-99` sent its reader to look up a task that does not exist. |
 | `violated` | `depend` alone: the edge being declared is broken the moment it exists, because this task has already begun and the task it would wait on is not done. Named as the subject. It is not `blocked`, and that is the point — see "Changing a task". |
-| `claimed` | somebody holds the claim, named as the subject. `start` alone. |
-| `unclaimed` | nobody is working on the task, so there is nothing to record a result against or to accept. `record` and `close` both ask it. |
-| `uncovered` | one acceptance criterion has no answer, named as the subject. `close` alone. |
-| `unadded` | the board holds no such task. |
+| `claimed` | somebody holds the claim, named as the subject. `start` alone, and an override of one claim is not an override of that actor's next one. |
+| `unclaimed` | nobody is working on the task, so there is nothing to record a result against or to accept. `record` and `close` both ask it, and an override does not carry: accepting work nobody did is its own judgment. |
+| `uncovered` | one acceptance criterion has no answer, named as the subject. `close` alone, and an override does not carry to a close made after a `retract`. |
+| `unadded` | the board holds no such task. Nothing coherent is being waived at either gate; it is forceable only because the start gate raises it. |
 
 `undeclared` and `unadded` are both reachable only through a log written by
 something other than these verbs, or by asking about an id that was never added:
@@ -734,8 +753,11 @@ and nothing reaches. Both are forceable and both lapse, like every other refusal
 names. There is no verb that revokes one and none is needed: write the criteria a
 forced `incomplete` stood in for, and the refusal and the override go together.
 Until then the task carries `!forced` on the board, and it carries it afterwards
-too — lapsing is a report, not a revocation. Nothing is ever removed from the
-log, so `history` still shows the override and its reason.
+too — lapsing is a report, not a revocation. What it reports is whether the
+*condition* still holds, which is not the same as whether the override still
+waives anything; `overrides that still stand` says both, a row at a time.
+Nothing is ever removed from the log, so `history` still shows the override and
+its reason.
 
 **A `--force` on a verb that was refused nothing is an error**, exit `2`. There
 would be nothing to override, and a flag that recorded nothing while the act
@@ -1363,11 +1385,16 @@ means it: the trailer is one line anybody can copy.
   gate refuses, either do the work or run the verb again with `--force <why>`.
 - **`--force <why>` waives everything the verb refuses at that moment, not one
   refusal.** Run the verb, read every refusal it printed, and only then decide:
-  the flag takes no list, so there is no narrowing it. It waives the fact rather
-  than the gate, so an override recorded by a `start` is one the `close` finds
-  covered — which means a forced `incomplete` leaves the task closable with no
-  results at all. On a verb that was refused nothing it is exit `2`. Do not set
-  `PITMASTER_FORCE`: it is not read, and that is deliberate.
+  the flag takes no list, so there is no narrowing it. On a verb that was refused
+  nothing it is exit `2`. Do not set `PITMASTER_FORCE`: it is not read, and that
+  is deliberate.
+- **Do not assume an override you recorded covers the next act.** Only a
+  dependency's does — `blocked` and `undeclared`, which are about another task.
+  Every other fact is about this task's own completeness and is asked again, so a
+  forced `start` on a task with no criteria still meets `incomplete` at the
+  close. `show --output text` writes `carries to every gate that asks` or `asked
+  again at every gate` against each override that stands; read that line rather
+  than inferring from the name.
 - Record each result when it happens, naming the tree it ran against, rather than
   assembling them at close time against trees that have since moved.
 - Parse `status --output yaml`, `show <id>` and `history <id> --output yaml`,

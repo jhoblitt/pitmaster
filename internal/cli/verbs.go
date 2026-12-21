@@ -82,13 +82,17 @@ already made.
 
 --force <why> waives every refusal standing at that moment and records each one
 by name, with that reason, as its own event in the log beside the start. The
-reason is the flag's value, so a force always carries one. An override covers
-the fact it names rather than the gate that raised it, so one recorded here is
-one the acceptance gate finds covered too wherever it asks the same question --
-whether a dependency is done, or whether anybody wrote down what finishing the
-task means. A --force on a start the gate refuses nothing about is an error:
-there would be nothing to override, and a flag that recorded nothing would read
-as an override the log holds.`,
+reason is the flag's value, so a force always carries one. A --force on a start
+the gate refuses nothing about is an error: there would be nothing to override,
+and a flag that recorded nothing would read as an override the log holds.
+
+Only a dependency's override reaches the acceptance gate. blocked and undeclared
+are about another task, which nothing done here changes, so a dependency forced
+past here is one the close finds covered. Every other fact is about this task's
+own completeness and is asked again: a start forced past "nobody wrote down what
+finishing this means" still meets that refusal at the close, because writing them
+is what was expected in between. The brief this prints says which each override
+is.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id := args[0]
@@ -191,8 +195,8 @@ otherwise.
 It refuses a task nobody is working on, as unclaimed. A result is recorded
 against work somebody is doing, which is the question close asks first, and two
 verbs that read the same file must not disagree about the claim they read it
-under. Start the task, or --force <why> past it -- and since that is the one
-question both verbs ask, an override recorded here is one close finds covered.
+under. Start the task, or --force <why> past it -- which waives recording an
+answer against unheld work and not accepting it, so the close asks again.
 
 Nothing else is refused. A result names a criterion the task declares, says
 something, and names a tree the repository holds if it names one at all;
@@ -282,9 +286,10 @@ not the acceptance but the exception.
 
 --force <why> waives every refusal standing at that moment -- a criterion
 nothing answers, a dependency that is not done, a task nobody holds -- and
-records each by name as its own event beside the acceptance. An override the
-task already carries is already covered, so a close after a forced start does
-not meet the same dependency twice.
+records each by name as its own event beside the acceptance. A dependency this
+task's start was forced past is already covered, so a close does not meet the
+same dependency twice; everything else this gate asks is its own judgment and is
+asked here whatever an earlier act waived.
 
 Nothing here judges an answer. exit: 0 is as acceptable to the gate as exit:
 1, and what checks the answers is a person reading them before closing.`,

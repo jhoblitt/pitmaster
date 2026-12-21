@@ -254,11 +254,11 @@ var _ = Describe("the gates", func() {
 				act("T-9", task.Closed)),
 		)
 
-		// The two verbs ask one question, so they raise one refusal under one
-		// name and an override of it covers both. Waiving it at the record and
-		// then meeting the identical sentence again at the close was the defect
-		// naming the fact removed.
-		It("waives the claim for the close as well, the question being one question", func() {
+		// Both verbs raise the one fact under one name, and each asks it:
+		// waiving "record a result against work nobody holds" is not waiving
+		// "accept work nobody did". One name for the question, one decision per
+		// act (gate.go, carries).
+		It("does not let its override accept the task as well", func() {
 			l, d := seeded(repo, withCriteria("T-9", "gc-column"))
 			waived, err := task.Record(l, d, "T-9", "an implementer", []task.Result{
 				{Criterion: "gc-column", Data: map[string]any{"exit": 0}},
@@ -268,8 +268,12 @@ var _ = Describe("the gates", func() {
 
 			recorded, err := task.FoldLog(l)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(recorded.Board().State("T-9").ForcedOver).To(Equal([]string{"unclaimed"}))
-			Expect(gateClose(l, recorded, "T-9", "an implementer", nil)).To(Succeed())
+			Expect(recorded.Board().State("T-9").ForcedOver).To(Equal([]string{"unclaimed"}),
+				"the override is on the record either way")
+
+			closeErr := gateClose(l, recorded, "T-9", "an implementer", nil)
+			Expect(closeErr).To(MatchError(task.ErrRefused))
+			Expect(closeErr).To(MatchError(ContainSubstring("(unclaimed)")))
 		})
 
 		It("lets the refusal lapse once somebody takes the task up", func() {
@@ -535,6 +539,89 @@ var _ = Describe("the gates", func() {
 			Expect(l.Tip()).To(Equal(before))
 		})
 
+		// THE PRINCIPLE, pinned per kind: a waiver carries when the fact is
+		// about something outside the task, and is asked again when it is about
+		// the task's own completeness. A table keyed on "is it the same fact"
+		// produced a task with no criteria reaching `done` in two commands.
+		DescribeTable("carries to a later act only where the fact is about another task",
+			func(name string, want bool) {
+				Expect(task.Carries(name)).To(Equal(want), "the override of %s", name)
+			},
+			Entry("a dependency that is not done", "blocked:V33", true),
+			Entry("a dependency naming no task", "undeclared:BC-99", true),
+			Entry("nobody wrote down what finishing this means", "incomplete", false),
+			Entry("nobody is working on it", "unclaimed", false),
+			Entry("somebody else holds the claim", "claimed:an implementer", false),
+			Entry("a criterion nothing answers", "uncovered:scripts", false),
+			Entry("an edge broken on arrival", "violated:V33", false),
+			Entry("a task the board does not hold", "unadded", false),
+			Entry("a name an older binary wrote", "start:blocked:V33", false),
+		)
+
+		// The hole the mechanical rule left, and the reason the principle is
+		// written down rather than the list: a task with no acceptance criteria
+		// reached `done` in two commands, with the start's own brief printing
+		// the acceptance gate's refusal of it and the close then accepting.
+		// Nothing else stands in the way either -- a task with no criteria
+		// raises no `uncovered` for anything to catch (owner, 2026-12-21).
+		It("does not let a forced start accept a task nothing defines acceptance for", func() {
+			l, d := seeded(repo, added("T-9", "no criteria"))
+			Expect(task.Start(l, d, "T-9", "an implementer", "the criteria are coming")).
+				Error().NotTo(HaveOccurred())
+
+			started, err := task.FoldLog(l)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(task.Unlapsed(started.Board(), "T-9")).To(Equal([]string{"incomplete"}),
+				"the condition it was taken over still holds, which is the audit answer")
+
+			closeErr := gateClose(l, started, "T-9", "an implementer", nil)
+			Expect(closeErr).To(MatchError(task.ErrRefused))
+			Expect(closeErr).To(MatchError(ContainSubstring("(incomplete)")))
+			Expect(started.Board().Status("T-9")).To(Equal(task.StatusInProgress))
+		})
+
+		// An override of one agent's stale claim is not an override of the next
+		// agent's live one, which is what RefusalClaimed is named for its
+		// claimant to say. Before the carry rule the first override covered the
+		// SAME actor's next claim, under the old names as well as the new.
+		It("does not let an override of one claim cover that actor's next one", func() {
+			l, d := seeded(repo, withCriteria("T-9", "c"), act("T-9", task.Started))
+			Expect(task.Start(l, d, "T-9", "the second", "the first agent died")).
+				Error().NotTo(HaveOccurred())
+
+			stolen, err := task.FoldLog(l)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(task.Start(l, stolen, "T-9", "specs", "the second agent died too")).
+				Error().NotTo(HaveOccurred())
+
+			back, err := task.FoldLog(l)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(back.Board().State("T-9").Claimant).To(Equal("specs"))
+			err = gateStart(l, back, "T-9", "the second")
+			Expect(err).To(MatchError(task.ErrRefused))
+			Expect(err).To(MatchError(ContainSubstring("(claimed:specs)")))
+		})
+
+		// An acceptance withdrawn and made again is a second judgment, and the
+		// expectation in between is that the criterion got an answer. Before the
+		// carry rule the first close's override covered the second.
+		It("does not let a forced acceptance cover the one after a withdrawal", func() {
+			l, d := seeded(repo, withCriteria("T-9", "scripts"), act("T-9", task.Started))
+			Expect(task.Close(l, d, "T-9", "the controller", nil, "the check is gone")).
+				Error().NotTo(HaveOccurred())
+
+			accepted, err := task.FoldLog(l)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(task.Retract(l, accepted, "T-9", "the controller", "it was wrong")).
+				Error().NotTo(HaveOccurred())
+
+			withdrawn, err := task.FoldLog(l)
+			Expect(err).NotTo(HaveOccurred())
+			closeErr := gateClose(l, withdrawn, "T-9", "the controller", nil)
+			Expect(closeErr).To(MatchError(task.ErrRefused))
+			Expect(closeErr).To(MatchError(ContainSubstring("(uncovered:scripts)")))
+		})
+
 		It("is no override at all when its reason is whitespace", func() {
 			l, d := seeded(repo, added("T-9", "no criteria"))
 			Expect(task.Start(l, d, "T-9", "an implementer", "   ")).Error().
@@ -639,6 +726,28 @@ var _ = Describe("the gates", func() {
 			Expect(def.Dependencies).To(Equal([]string{"V1"}))
 			Expect(after.Board().State("T-9").Forced).To(BeTrue(),
 				"the act looks exactly like a forced start on a blocked task")
+		})
+
+		// An edge removed and declared again is its own decision: the fact is
+		// about the act, so no override of it reaches a later one. This was the
+		// one widening nobody reported -- it was a choice made when the rule was
+		// mechanical, and the principle overturns it.
+		It("does not let an override of one edge cover the same edge declared again", func() {
+			l, d := seeded(repo, added("V1", "unfinished"),
+				withCriteria("T-9", "c"), act("T-9", task.Started))
+			Expect(task.Depend(l, d, "T-9", []string{"V1"}, "the controller", "",
+				"V1 was found to be a prerequisite late")).Error().NotTo(HaveOccurred())
+
+			declared, err := task.FoldLog(l)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(task.Define(l, declared,
+				task.UndependEvent("T-9", []string{"V1"}, "the controller", "dropped"))).To(Succeed())
+
+			dropped, err := task.FoldLog(l)
+			Expect(err).NotTo(HaveOccurred())
+			_, err = task.Depend(l, dropped, "T-9", []string{"V1"}, "the controller", "", "")
+			Expect(err).To(MatchError(task.ErrRefused))
+			Expect(err).To(MatchError(ContainSubstring("(violated:V1)")))
 		})
 
 		// Load-bearing: if violated and blocked were one fact, waiving the edge

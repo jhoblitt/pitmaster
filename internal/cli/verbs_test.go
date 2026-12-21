@@ -1244,15 +1244,47 @@ results:
 				"--force", "nothing is refused"),
 		)
 
-		// The fact is waived, not the gate that saw it, so the acceptance does
-		// not re-raise what the start was forced past. Under the old names it
-		// did, as `close:blocked:S0` against a forced `start:blocked:S0`.
+		// The brief said one thing and the close did another: a task with no
+		// criteria reached `done` in two commands, its own brief having printed
+		// the acceptance gate refusing `incomplete`. A reader had nothing in
+		// front of them saying which of the two lists the close would act on, so
+		// this asserts the marker as well as the refusal (owner, 2026-12-21).
+		It("does not let a forced start accept a task nothing defines acceptance for", func() {
+			got := invoke(args("start", "S0", "--force", "the criteria are being written")...)
+			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
+			Expect(got.stdout).To(ContainSubstring("incomplete  asked again at every gate"))
+			Expect(got.stdout).To(ContainSubstring(
+				"so there is nothing for the evidence to answer (incomplete)"))
+
+			accepted := invoke(args("close", "S0")...)
+			Expect(accepted.err).To(MatchError(task.ErrRefused))
+			Expect(accepted.code).To(Equal(1))
+			Expect(accepted.err.Error()).To(ContainSubstring("(incomplete)"))
+			Expect(boardOf().Totals.Done).To(BeZero(), "a task with no criteria reached done")
+		})
+
+		It("does not let a forced record accept the work as well", func() {
+			forced := invoke(args("record", "S1", "--attest", "suite=ran by hand",
+				"--force", "the run happened before the claim was given up")...)
+			Expect(forced.code).To(Equal(0), "error: %v", forced.err)
+
+			accepted := invoke(args("close", "S1", "--attest", "diff=the owner read it")...)
+			Expect(accepted.err).To(MatchError(task.ErrRefused))
+			Expect(accepted.err.Error()).To(ContainSubstring("(unclaimed)"))
+		})
+
+		// Only a dependency's override reaches a later act, and the brief says
+		// which of the two a row is: the fact is about ANOTHER task, so nothing
+		// done on this one changes it and a gate re-asking it would be the tool
+		// forgetting a decision. Under the old names the close re-raised it, as
+		// `close:blocked:S0` against a forced `start:blocked:S0`.
 		It("waives the fact, so the acceptance finds a forced dependency covered", func() {
 			Expect(invoke(args("depend", "S1", "--on", "S0")...).code).To(Equal(0))
 
 			got := invoke(args("start", "S1", "--force", "S0 is not landing this week")...)
 			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
 			Expect(got.stdout).To(ContainSubstring("(blocked:S0)"))
+			Expect(got.stdout).To(ContainSubstring("blocked:S0  carries to every gate that asks"))
 
 			accepted := invoke(args("close", "S1",
 				"--attest", "suite=ran by hand", "--attest", "diff=the owner read it")...)

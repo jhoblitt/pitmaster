@@ -162,17 +162,17 @@ predicate a retraction's dependents are read with: each of those has passed a
 gate the edge would now hold, and a task nobody has begun is simply held, which
 is what a dependency is for.
 
-Each answers with named refusals — `blocked:V33`, `incomplete`,
-`unclaimed`, `uncovered:scripts`, `violated:V33` — and the name is what an
-override records. **A refusal is named for the fact and not for the gate that
-saw it.** Two gates asking one question raise one refusal with one name, so
-waiving it once waives it at both: whether a dependency is done, whether
-anybody wrote down what finishing a task means, and whether anybody is working
-on it are each one condition, asked at more than one moment. The name used to
-begin with the verb somebody typed, which gave one fact two names and made
-waiving `start:blocked:D-1` leave `close:blocked:D-1` standing — two exceptions
-to type for one judgment, and a second one nobody expected. Each gate's own
-name is the one this section gives it, and that is the name a message uses.
+Each answers with named refusals — `blocked:V33`, `incomplete`, `unclaimed`,
+`uncovered:scripts`, `violated:V33` — and the name is what an override records.
+**A refusal is named for the fact and not for the gate that saw it.** Two gates
+asking one question raise one refusal with one name: whether a dependency is
+done, whether anybody wrote down what finishing a task means, and whether
+anybody is working on it are each one condition, asked at more than one moment.
+The name used to begin with the verb somebody typed, which gave one fact two
+names and made one judgment take two exceptions to record. Whether an override
+of a name reaches a later act is a separate question with its own answer — "What
+a waiver reaches", below. Each gate's own name is the one this section gives it,
+and that is the name a message uses.
 
 ## The escape hatch
 
@@ -202,26 +202,74 @@ come from any of the three. `PITMASTER_FORCE` exported in a shell would waive
 every gate in front of every later command with nothing on any command line
 saying so, which is the hatch becoming the route.
 
-**An override outlives the act that recorded it.** It waives the fact it names
-wherever that fact is raised again, so a dependency forced past at the start is
-one the acceptance finds covered. That is the point of naming the fact: an
-implementer who recorded an exception once does not meet the identical sentence
-again at the close. The plainest consequence is deliberate — a task started over
-an override of `incomplete` is closable with no results at all, there being
-nothing for the acceptance gate to check. One condition, waived once, with the
-reason in the log.
-
-**`violated` is the one override nothing standing covers.** It names a fact
-about the act of declaring an edge, which no reading of a board can raise: no
-board says which edge somebody is about to write. So `depend --force` waives
-`violated:<on>` and not the `blocked:<on>` the edge creates, and the acceptance
-still waits for the dependency — which is the whole reason for declaring one. If
-the two were one fact, a late-added dependency would gate nothing.
-
 **An override lapses on its own** once the gate stops raising the refusal it
 names. That is what keeps the hatch from becoming the route, and it is a report
 rather than a revocation: nothing is removed from the log, and a task whose state
-rests on an override carries `!forced` for ever.
+rests on an override carries `!forced` for ever. What lapsing reports is whether
+the **condition** still holds, which is the audit question; whether a waiver
+still reaches anything is the next section's.
+
+### What a waiver reaches
+
+A refusal having one name does not mean an override of it reaches every act that
+raises it. Whether it does turns on what the fact is **about**:
+
+> **A waiver carries when the fact is about something outside the task. It is
+> asked again when it is about the task's own completeness.**
+
+**A dependency is another task.** Nothing done on this task changes whether that
+one is done, so an acceptance gate that re-asked it would be the tool forgetting
+a decision somebody had already recorded with a reason. `blocked:<on>` and
+`undeclared:<on>` therefore carry: a dependency forced past at the start is one
+the acceptance finds covered, and an implementer does not meet the identical
+sentence twice.
+
+**Everything else is about this task**, and the expectation between one act and
+the next is that the task's own work moved. The acceptance gate's whole job is to
+check that it did. So `incomplete`, `unclaimed`, `claimed:<who>`,
+`uncovered:<criterion>`, `violated:<on>` and `unadded` are each asked again, and
+every act that meets one carries its own `--force`:
+
+- Waiving "I may begin before anybody wrote down what finishing this means" is
+  not waiving "accept this with nothing defining acceptance".
+- Waiving "record a result against work nobody holds" is not waiving "accept
+  work nobody did".
+- An override of one agent's stale claim is not an override of the next agent's
+  live one, which is what `claimed:<who>` naming its claimant is for.
+- An acceptance withdrawn and made again is a second judgment, and the
+  expectation in between is that the criterion got an answer.
+- An edge removed and declared again is its own decision.
+- `unadded` names a task that does not exist, so nothing coherent is being
+  waived at either gate. It is forceable only because the start gate raises it.
+
+**The principle is written down here rather than the list, because the
+mechanical version of it is what produced a hole.** Asking only "is it the same
+fact" made every duplicated name carry, and a task with **no acceptance criteria
+at all** then reached `done` in two commands — the start's own brief printing the
+acceptance gate's refusal of `incomplete`, and the close then accepting it.
+Nothing else stood in the way either: a task with no criteria raises no
+`uncovered` for anything to catch. A tool that contradicts what it has just
+printed is worse than one that refuses, and whoever touches this next needs the
+reason rather than the rows.
+
+**Which it is, is answered once, by the kind.** Never per verb: a waiver wider
+for one verb than for another is the same defect in a second place. The answers
+are total over the kinds and checked when the program loads, as the fold's tables
+are, for the fold's reason doubled — a kind nobody answered for would not be a
+status reported wrongly but a waiver silently wider than anybody decided.
+
+**Every reading that lists an override says which it is.** The brief writes
+`carries to every gate that asks` or `asked again at every gate` against each
+one, because a reader who cannot tell them apart is reading the list the way the
+hole was read: a name among the overrides that stand, the same name among a
+gate's refusals below it, and nothing saying which the next act will honour.
+
+**`violated` is additionally one that nothing standing could cover.** It names a
+fact about the act of declaring an edge, which no reading of a board can raise:
+no board says which edge somebody is about to write. So `depend --force` waives
+`violated:<on>` and not the `blocked:<on>` the edge creates, and the acceptance
+still waits for the dependency — which is the whole reason for declaring one. If
+the two were one fact, a late-added dependency would gate nothing.
 
 **Names recorded before the fact became the identity do not match.** A log
 holding `start:blocked:D-1` carries a name no gate raises any more, so that
@@ -818,9 +866,14 @@ because the verb existed and was removed; a reader of the only authority should
 not have to wonder.
 
 **A refusal's name beginning with the verb that raised it** —
-`start:blocked:D-1`, `close:blocked:D-1`. It made one fact two names, so waiving
-one left the other standing and one judgment took two exceptions to record. The
-asker is wording and belongs in the sentence, which is where it is.
+`start:blocked:D-1`, `close:blocked:D-1`. It made one fact two names, so one
+judgment took two exceptions to record. The asker is wording and belongs in the
+sentence, which is where it is.
+
+**One name meaning one waiver, reaching every act that raises it.** The
+mechanical reading of the rule above, and it left a hole: a task with no
+acceptance criteria at all reached `done` in two commands. What a waiver reaches
+is a question about the fact and not about the name ("What a waiver reaches").
 
 **One `forced` event carrying a list of the refusals it waived.** It would have
 made one event mean several things, and the list would have had to enter the

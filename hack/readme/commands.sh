@@ -217,6 +217,10 @@ ok 0 criteria typo --name fixed --text "the banner spells it right"
 ok 0 start typo
 ok 0 add rotate-key "rotate the signing key"
 ok 0 start rotate-key --force "a one-liner with no test to write"
+# The hole the mechanical carry rule left, now closed: `incomplete` is about the
+# task's own definition, so the acceptance gate asks it again whatever the start
+# was forced past.
+ok 1 close rotate-key
 
 # "Reading a task, and acting on what it says"
 ok 0 show typo --output text
@@ -399,6 +403,14 @@ ok 2 depend S2 --on V33 --force "V33 is done, so nothing is refused"
 ok 0 depend S2 --on S3 --force "S3 turned out to be a prerequisite after all"
 ok 1 close S2 --attest "runs=it runs"
 ok 0 close S2 --attest "runs=it runs" --force "S3 is not going to be done this quarter"
+
+# What a waiver reaches: only a dependency's override carries to a later act.
+# Every other fact is about the task's own completeness and is asked again, so
+# each act that meets one carries its own --force.
+ok 0 add S4 "nothing says what finishing it means"
+ok 0 start S4 --force "the criteria are being written"
+ok 1 close S4
+ok 0 close S4 --force "the task was cancelled; nothing ever defined finishing it"
 
 # The board and the record
 ok 0 status

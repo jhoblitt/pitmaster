@@ -206,15 +206,15 @@ func Selected(b Board, tags []Tag) []string {
 	}
 	out := make([]string, 0, len(ids))
 	for _, id := range ids {
-		if carries(b, id, tags) {
+		if holdsTags(b, id, tags) {
 			out = append(out, id)
 		}
 	}
 	return out
 }
 
-// carries reports whether a task holds every tag named, by key and by value.
-func carries(b Board, id string, tags []Tag) bool {
+// holdsTags reports whether a task holds every tag named, by key and by value.
+func holdsTags(b Board, id string, tags []Tag) bool {
 	def, _ := b.Def(id)
 	for _, t := range tags {
 		value, held := def.Tags[t.Key]
