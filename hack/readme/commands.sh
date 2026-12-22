@@ -127,7 +127,7 @@ ok 0 criteria db-schema --name rollback --text "the migration is reversible"
 ok 0 criteria db-backfill --name backfilled \
 	--text "every row has a version" \
 	--command "go test ./internal/store -run TestBackfill"
-ok 0 status
+ok 0 status --detail
 ok 1 start db-backfill
 ok 0 start db-schema
 
@@ -278,7 +278,7 @@ ok 3 status
 ok 3 add banner "the banner needs a second look"
 oksh 0 git -C ../log-branch reset -q --hard HEAD~1
 oksh 0 git worktree remove ../log-branch
-ok 0 status
+ok 0 status --detail
 
 ###############################################################################
 printf '\n############ Part B: every synopsis form ############\n'
@@ -427,12 +427,15 @@ ok 0 close S4 --force "the task was cancelled; nothing ever defined finishing it
 
 # The board and the record
 ok 0 status
+ok 0 status --detail
+ok 0 status --detail --tag unit=T
 ok 0 status --tag unit=T
 ok 0 status --tag unit=T --tag area=tooling
 ok 0 status --group-by area
 ok 0 status --group V --group T
 ok 0 status --output yaml
 ok 0 status --output yaml --tag unit=T
+ok 0 status --output yaml --detail
 ok 2 status --output yaml --group-by area
 ok 2 status --output yaml --group V
 ok 0 graph

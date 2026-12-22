@@ -401,20 +401,25 @@ var _ = Describe("the command tree", func() {
 		It("renders a group nothing carries the tag for, rather than losing it", func() {
 			got := invoke(args("status", "--group", "Q", "--group", "S")...)
 			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
-			Expect(got.stdout).To(ContainSubstring("(no tasks)"))
-			Expect(got.stdout).To(MatchRegexp(`(?m)^Q$`))
-			Expect(strings.Index(got.stdout, "\nQ\n")).To(BeNumerically("<", strings.Index(got.stdout, "\nS\n")),
+			Expect(got.stdout).To(MatchRegexp(`(?m)^  Q +[█▒░]+  0/0  no tasks$`))
+			Expect(strings.Index(got.stdout, "\n  Q ")).To(BeNumerically("<", strings.Index(got.stdout, "\n  S ")),
 				"the groups named are rendered in the order they were named")
+
+			detailed := invoke(args("status", "--detail", "--group", "Q", "--group", "S")...)
+			Expect(detailed.err).NotTo(HaveOccurred(), "stderr: %s", detailed.stderr)
+			Expect(detailed.stdout).To(ContainSubstring("\nQ\n  (no tasks)\n"), "it heads rows of its own as well")
+			Expect(strings.Index(detailed.stdout, "\nQ\n")).To(BeNumerically("<", strings.Index(detailed.stdout, "\nS\n")),
+				"and the rows keep the order the groups were named in")
 		})
 
 		It("groups by any tag the caller names", func() {
 			byUnit := invoke(args("status", "--group-by", "unit")...)
 			Expect(byUnit.err).NotTo(HaveOccurred(), "stderr: %s", byUnit.stderr)
-			Expect(byUnit.stdout).To(MatchRegexp(`(?m)^S$`))
+			Expect(byUnit.stdout).To(MatchRegexp(`(?m)^  S +[█▒░]`))
 
 			byArea := invoke(args("status", "--group-by", "area")...)
 			Expect(byArea.err).NotTo(HaveOccurred(), "stderr: %s", byArea.stderr)
-			Expect(byArea.stdout).To(ContainSubstring("(untagged)"),
+			Expect(byArea.stdout).To(MatchRegexp(`(?m)^  \(untagged\) +[█▒░]`),
 				"the seeded tasks carry no area tag")
 		})
 
@@ -451,7 +456,7 @@ var _ = Describe("the command tree", func() {
 			})
 
 			It("narrows the picture a person reads as well", func() {
-				got := invoke(args("status", "--tag", "unit=T")...)
+				got := invoke(args("status", "--detail", "--tag", "unit=T")...)
 				Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
 				Expect(got.stdout).To(ContainSubstring("T-9"))
 				Expect(got.stdout).NotTo(ContainSubstring("S1"))
@@ -569,7 +574,7 @@ var _ = Describe("the command tree", func() {
 				task.DependEvent("S1", []string{"S2"}, "a hand", "a cycle nobody could have written"),
 			)).To(Succeed())
 
-			got := invoke(args("status")...)
+			got := invoke(args("status", "--detail")...)
 			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
 			Expect(got.code).To(Equal(0))
 			view := boardOf()
@@ -590,6 +595,38 @@ var _ = Describe("the command tree", func() {
 			Expect(got.stdout).To(ContainSubstring("board  "))
 			Expect(got.stdout).To(ContainSubstring("░"), "the flood bar is a picture, not data")
 			Expect(got.stdout).NotTo(ContainSubstring("totals:"))
+		})
+
+		// The rows are the part of the board that grows with it, so they are
+		// asked for, and a bare status prints the summary.
+		It("prints the summary alone, and the rows under it with --detail", func() {
+			got := invoke(args("status")...)
+			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
+			Expect(got.stdout).To(MatchRegexp(`(?m)^  S +[█▒░]+  0/2`), "the bar for the one group")
+			Expect(got.stdout).NotTo(ContainSubstring("S1"), "a task is named in its row, and the summary has none")
+
+			detailed := invoke(args("status", "--detail")...)
+			Expect(detailed.err).NotTo(HaveOccurred(), "stderr: %s", detailed.stderr)
+			Expect(detailed.stdout).To(HavePrefix(got.stdout), "the summary is the same, and first")
+			Expect(detailed.stdout).To(MatchRegexp(`(?m)^S\n  ░ S1 +ready`))
+			Expect(detailed.stdout).To(MatchRegexp(`(?m)^  ░ S2 +blocked .* waits on S1$`))
+		})
+
+		It("reads --detail from the environment, as it reads any flag", func() {
+			GinkgoT().Setenv("PITMASTER_DETAIL", "true")
+
+			got := invoke(args("status")...)
+			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
+			Expect(got.stdout).To(MatchRegexp(`(?m)^  ░ S1 +ready`))
+		})
+
+		It("takes --detail beside --output yaml, which lists every task with or without it", func() {
+			plain := invoke(args("status", "--output", "yaml")...)
+			Expect(plain.stdout).To(ContainSubstring("id: S1"))
+
+			detailed := invoke(args("status", "--output", "yaml", "--detail")...)
+			Expect(detailed.err).NotTo(HaveOccurred(), "stderr: %s", detailed.stderr)
+			Expect(detailed.stdout).To(Equal(plain.stdout))
 		})
 
 		It("refuses a rendering this binary does not have", func() {
@@ -1536,7 +1573,7 @@ results:
 		It("renders the board and still exits non-zero, so the log stays legible", func() {
 			hand := handCommitOnLog()
 
-			got := invoke(args("status")...)
+			got := invoke(args("status", "--detail")...)
 			Expect(got.err).To(MatchError(task.ErrForeignCommit))
 			Expect(got.code).To(Equal(3), "error: %v", got.err)
 			Expect(got.stdout).To(ContainSubstring("S1"),
@@ -1622,7 +1659,7 @@ results:
 			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
 			Expect(got.stdout).To(ContainSubstring(git(repo, "rev-parse", task.BranchRef(task.DefaultBranch))))
 
-			after := invoke(append(append([]string{}, there...), "status")...)
+			after := invoke(append(append([]string{}, there...), "status", "--detail")...)
 			Expect(after.code).To(Equal(0))
 			Expect(after.stdout).To(ContainSubstring("S1"))
 		})
