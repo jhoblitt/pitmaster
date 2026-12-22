@@ -849,7 +849,7 @@ brief.`,
 				// derived rendering answers the same question honestly, with
 				// `defined: false`, so the diagnosis names it.
 				if !d.Board().Declares(id) {
-					return usagef("the board holds no task %s, so there is no definition to emit:"+
+					return rejectionf("the board holds no task %s, so there is no definition to emit:"+
 						" show without --spec reports what the log does hold about that id", task.Shown(id))
 				}
 				return task.WriteSpec(cmd.OutOrStdout(), d.Board(), id)

@@ -33,7 +33,7 @@ import (
 func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	r := newRootCmd(stdin, stdout, stderr)
 	r.cmd.SetArgs(args)
-	err := r.cmd.ExecuteContext(ctx)
+	reached, err := r.cmd.ExecuteContextC(ctx)
 	if err != nil && !r.parsed {
 		// cobra resolves the command and parses its flags before the root's
 		// PersistentPreRunE runs, so an error with that still unreached came
@@ -41,9 +41,26 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		// flag, a value pflag would not take, a missing argument. Cobra
 		// reports every one of those as a plain error, and this is the only
 		// thing that tells them from a failure a verb reported itself.
-		return usageError{err: err}
+		err = usageError{err: err}
+	}
+	// A call typed wrong is answered with how the command it reached is
+	// called, whoever found the mistake: cobra, or a verb checking what cobra
+	// cannot -- that add was given a title, that stop was given a reason.
+	if typedWrong(err) {
+		printUsage(reached)
 	}
 	return err
+}
+
+// printUsage writes how cmd is called to standard error, where a reader
+// looking for output will not mistake it for any, and a blank line after it,
+// because the error main prints next is otherwise the last line of a flag
+// table.
+//
+// cmd.Usage would write to standard output: cobra sends usage to the output
+// stream whenever one is set, and Run sets one.
+func printUsage(cmd *cobra.Command) {
+	fmt.Fprintln(cmd.ErrOrStderr(), cmd.UsageString())
 }
 
 // root is the command tree and the one thing Run has to know about its parse.
@@ -80,11 +97,8 @@ request -- 2 the call was malformed, 3 pitmaster could not carry it out.`,
 			r.parsed = true
 			return configure(cmd, v, stderr)
 		},
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			// A tree of verbs called with no verb is not a question. The
-			// usage goes to stderr, where a reader looking for output will
-			// not mistake it for any.
-			fmt.Fprint(cmd.ErrOrStderr(), cmd.UsageString())
+		RunE: func(*cobra.Command, []string) error {
+			// A tree of verbs called with no verb is not a question.
 			return usagef("pitmaster does nothing on its own: name a verb")
 		},
 	}

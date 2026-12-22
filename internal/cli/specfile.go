@@ -161,7 +161,7 @@ func readCriteria(src string, stdin io.Reader) ([]task.Criterion, error) {
 	}
 	list, listed := mappingKey(root, criteriaKey)
 	if !listed {
-		return nil, usagef("%s states no %s: list, and a criteria file is that list", src, criteriaKey)
+		return nil, rejectionf("%s states no %s: list, and a criteria file is that list", src, criteriaKey)
 	}
 	entries, err := sequence(list, src, criteriaKey, "criterion")
 	if err != nil {
@@ -209,7 +209,7 @@ func readResults(src string, stdin io.Reader) ([]task.Result, error) {
 	}
 	list, listed := mappingKey(root, resultsKey)
 	if !listed {
-		return nil, usagef("%s states no %s: list, and a results file is that list", src, resultsKey)
+		return nil, rejectionf("%s states no %s: list, and a results file is that list", src, resultsKey)
 	}
 	entries, err := sequence(list, src, resultsKey, "result")
 	if err != nil {
@@ -247,13 +247,13 @@ func readResult(n *yaml.Node, where string) (task.Result, error) {
 	}
 	var r task.Result
 	if err := n.Decode(&r); err != nil {
-		return task.Result{}, usagef("%s does not read: %s", where, unreadable(err))
+		return task.Result{}, rejectionf("%s does not read: %s", where, unreadable(err))
 	}
 	switch {
 	case strings.TrimSpace(r.Criterion) == "":
-		return task.Result{}, usagef("%s names no criterion, and a result answers one of the task's criteria by name", where)
+		return task.Result{}, rejectionf("%s names no criterion, and a result answers one of the task's criteria by name", where)
 	case len(r.Data) == 0:
-		return task.Result{}, usagef("%s carries no data: a result may say anything, and it may not say nothing", where)
+		return task.Result{}, rejectionf("%s carries no data: a result may say anything, and it may not say nothing", where)
 	}
 	return r, nil
 }
@@ -269,7 +269,7 @@ func statesNoTask(root *yaml.Node, src, states string) error {
 	if _, named := mappingKey(root, taskKey); !named {
 		return nil
 	}
-	return usagef("%s holds the key %s, and the task is the argument rather than a key of the file:"+
+	return rejectionf("%s holds the key %s, and the task is the argument rather than a key of the file:"+
 		" name it on the command line and state only %s: here", src, task.Shown(taskKey), states)
 }
 
@@ -325,24 +325,24 @@ func document(data []byte, src string) (*yaml.Node, error) {
 	var doc yaml.Node
 	if err := dec.Decode(&doc); err != nil {
 		if errors.Is(err, io.EOF) {
-			return nil, usagef("%s states nothing", src)
+			return nil, rejectionf("%s states nothing", src)
 		}
-		return nil, usagef("%s does not read as YAML: %s", src, unreadable(err))
+		return nil, rejectionf("%s does not read as YAML: %s", src, unreadable(err))
 	}
 	var next yaml.Node
 	switch err := dec.Decode(&next); {
 	case err == nil:
-		return nil, usagef("%s holds more than one YAML document, and only the first would be read: state a list under %s: instead",
+		return nil, rejectionf("%s holds more than one YAML document, and only the first would be read: state a list under %s: instead",
 			src, tasksKey)
 	case !errors.Is(err, io.EOF):
-		return nil, usagef("%s does not read as YAML: %s", src, unreadable(err))
+		return nil, rejectionf("%s does not read as YAML: %s", src, unreadable(err))
 	}
 	if doc.Kind != yaml.DocumentNode || len(doc.Content) != 1 {
-		return nil, usagef("%s states nothing", src)
+		return nil, rejectionf("%s states nothing", src)
 	}
 	root := doc.Content[0]
 	if root.Kind != yaml.MappingNode {
-		return nil, usagef("%s is a %s, and a file states its keys as a mapping", src, kindName(root))
+		return nil, rejectionf("%s is a %s, and a file states its keys as a mapping", src, kindName(root))
 	}
 	return root, nil
 }
@@ -353,10 +353,10 @@ func document(data []byte, src string) (*yaml.Node, error) {
 // file had been taken when it had not.
 func sequence(list *yaml.Node, src, key, noun string) ([]*yaml.Node, error) {
 	if list.Kind != yaml.SequenceNode {
-		return nil, usagef("%s: %s: holds a %s rather than a list of %ss", src, key, kindName(list), noun)
+		return nil, rejectionf("%s: %s: holds a %s rather than a list of %ss", src, key, kindName(list), noun)
 	}
 	if len(list.Content) == 0 {
-		return nil, usagef("%s: %s: holds no %s", src, key, noun)
+		return nil, rejectionf("%s: %s: holds no %s", src, key, noun)
 	}
 	return list.Content, nil
 }
@@ -378,13 +378,13 @@ func readTask(n *yaml.Node, where string) (task.Def, error) {
 	}
 	var def task.Def
 	if err := n.Decode(&def); err != nil {
-		return task.Def{}, usagef("%s does not read: %s", where, unreadable(err))
+		return task.Def{}, rejectionf("%s does not read: %s", where, unreadable(err))
 	}
 	if strings.TrimSpace(def.ID) == "" {
-		return task.Def{}, usagef("%s names no id, and a task goes on the board under one", where)
+		return task.Def{}, rejectionf("%s names no id, and a task goes on the board under one", where)
 	}
 	if strings.TrimSpace(def.Title) == "" {
-		return task.Def{}, usagef("%s (%s) states no title", where, task.Safe(def.ID))
+		return task.Def{}, rejectionf("%s (%s) states no title", where, task.Safe(def.ID))
 	}
 	return def, nil
 }
@@ -396,7 +396,7 @@ func readCriterion(n *yaml.Node, where string) (task.Criterion, error) {
 	}
 	var c task.Criterion
 	if err := n.Decode(&c); err != nil {
-		return task.Criterion{}, usagef("%s does not read: %s", where, unreadable(err))
+		return task.Criterion{}, rejectionf("%s does not read: %s", where, unreadable(err))
 	}
 	return c, nil
 }
@@ -409,17 +409,17 @@ func readCriterion(n *yaml.Node, where string) (task.Criterion, error) {
 // empty title, and the task goes on the board with a field nobody filled in.
 func knownKeys(n *yaml.Node, where string, known []string) error {
 	if n.Kind != yaml.MappingNode {
-		return usagef("%s is a %s, and it states its keys as a mapping", where, kindName(n))
+		return rejectionf("%s is a %s, and it states its keys as a mapping", where, kindName(n))
 	}
 	// A mapping's children alternate key, value; a key is a scalar in every
 	// shape this reads, a complex one being a question nothing here asks.
 	for i := 0; i+1 < len(n.Content); i += 2 {
 		key := n.Content[i]
 		if key.Kind != yaml.ScalarNode {
-			return usagef("%s holds a key on line %d that is not a name", where, key.Line)
+			return rejectionf("%s holds a key on line %d that is not a name", where, key.Line)
 		}
 		if !slices.Contains(known, key.Value) {
-			return usagef("%s holds the key %s on line %d, which is not one of %s",
+			return rejectionf("%s holds the key %s on line %d, which is not one of %s",
 				where, task.Shown(key.Value), key.Line, strings.Join(known, ", "))
 		}
 	}

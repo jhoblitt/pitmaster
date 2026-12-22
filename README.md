@@ -1136,6 +1136,14 @@ a *result* naming a criterion that does not exist is this `2`, while
 gate's. A caller that treats `1` and `3` alike will retry a refusal and give up
 on an outage.
 
+A call typed wrong is `2` as well, and prints the usage of the command it
+reached on standard error, ahead of the error: a verb or flag pitmaster does not
+have, a missing or surplus argument, a flag given no value or one nothing
+implements, a flag a verb cannot act without. A call typed right that states
+something pitmaster will not take — a file that does not read, an id the board
+already holds — prints the error alone, since the usage describes the command
+line and that is not what was wrong.
+
 ### Flags
 
 `--repo` is the repository (default `.`, which git resolves to the enclosing
