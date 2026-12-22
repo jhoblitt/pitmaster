@@ -116,6 +116,23 @@ func writeFixture(dir, name, body string) {
 	Expect(os.WriteFile(full, []byte(body), 0o600)).To(Succeed())
 }
 
+// listedVerbs is every verb the root's help lists, under either heading.
+func listedVerbs(help string) []string {
+	var verbs []string
+	listing := false
+	for line := range strings.SplitSeq(help, "\n") {
+		switch {
+		case line == "Working on a task:" || line == "The board and the record:":
+			listing = true
+		case strings.TrimSpace(line) == "":
+			listing = false
+		case listing:
+			verbs = append(verbs, strings.Fields(line)[0])
+		}
+	}
+	return verbs
+}
+
 // lastEvent is the newest event a repository's log holds about a task, which is
 // where a reason is recorded and the only place it is kept.
 func lastEvent(repo, id string) task.Event {
@@ -250,6 +267,67 @@ var _ = Describe("the command tree", func() {
 			Expect(got.code).To(Equal(2), "error: %v", got.err)
 			Expect(got.stderr).To(ContainSubstring("Usage:"))
 		})
+
+		// The usage asserted is the reached command's own line, because the
+		// tree's usage answers a caller who left the id off show with every
+		// verb there is and not with the one they named.
+		DescribeTable("prints how the command it reached is called when the call was typed wrong",
+			func(usage string, rest ...string) {
+				got := invoke(args(rest...)...)
+				Expect(got.code).To(Equal(2), "error: %v", got.err)
+				Expect(got.stderr).To(ContainSubstring(usage))
+				Expect(got.stdout).To(BeEmpty(), "usage is a diagnostic, not what a verb answered")
+			},
+			Entry("a verb given no task", "pitmaster show <id> [flags]", "show"),
+			Entry("a flag the verb does not have", "pitmaster status [flags]", "status", "--glitter"),
+			Entry("a verb this binary does not have", "pitmaster [command]", "frobnicate", "S1"),
+			// cobra passes the three below, and the verb is what finds them.
+			Entry("add given nothing, which parses because -f is its other form",
+				"pitmaster add <id> <title> [flags]", "add"),
+			Entry("a flag the verb cannot act without", "pitmaster stop <id> [flags]", "stop", "S1"),
+			Entry("a value the root refuses before the verb runs",
+				"pitmaster status [flags]", "--log-format", "yaml", "status"),
+		)
+
+		// The verbs are read out of the help rather than listed here, so one
+		// added later is asked without anybody remembering to name it.
+		It("prints a verb's own usage for every verb the help lists", func() {
+			help := invoke("--help")
+			Expect(help.err).NotTo(HaveOccurred())
+			verbs := listedVerbs(help.stdout)
+			Expect(verbs).To(ContainElements("add", "show", "status", "reconcile", "help", "completion"),
+				"the help was read for its verbs")
+
+			for _, verb := range verbs {
+				got := invoke(args(verb, "--glitter")...)
+				Expect(got.code).To(Equal(2), "%s: %v", verb, got.err)
+				Expect(got.stderr).To(ContainSubstring("Usage:\n  pitmaster "+verb+" "), "the %s verb", verb)
+			}
+		})
+
+		// The usage describes the command line. Where that was typed right,
+		// what is wrong is a file or the board, and the usage of a command
+		// that was called correctly answers neither.
+		DescribeTable("prints no usage when the call was typed right",
+			func(code int, call func() []string) {
+				got := invoke(args(call()...)...)
+				Expect(got.code).To(Equal(code), "error: %v", got.err)
+				Expect(got.stderr).NotTo(ContainSubstring("Usage:"))
+			},
+			Entry("and a gate refused it", 1, func() []string {
+				Expect(invoke(args("add", "S0", "no criteria")...).code).To(Equal(0))
+				return []string{"start", "S0"}
+			}),
+			Entry("and the file it names does not read", 2, func() []string {
+				dir := GinkgoT().TempDir()
+				writeFixture(dir, "tasks.yaml", "][\n")
+				return []string{"add", "-f", filepath.Join(dir, "tasks.yaml")}
+			}),
+			Entry("and the board already holds the id it states", 2, func() []string {
+				Expect(invoke(args("add", "S0", "once")...).code).To(Equal(0))
+				return []string{"add", "S0", "twice"}
+			}),
+		)
 
 		It("exits 0 on --help, which is a question and not a mistake", func() {
 			got := invoke("--help")

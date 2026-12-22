@@ -423,7 +423,7 @@ func settled(b task.Board, id string, asked []task.Criterion, whole bool) ([]tas
 		return asked, nil
 	}
 	if _, held := def.Criterion(asked[0].Name); held {
-		return nil, usagef("%s already declares a criterion called %s, and the answer to one is filed under its name: -f states the whole list, which is how one is rewritten",
+		return nil, rejectionf("%s already declares a criterion called %s, and the answer to one is filed under its name: -f states the whole list, which is how one is rewritten",
 			defined(b, id), task.Safe(asked[0].Name))
 	}
 	return append(slices.Clone(def.Criteria), asked...), nil

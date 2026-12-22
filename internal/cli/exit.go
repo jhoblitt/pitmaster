@@ -54,17 +54,46 @@ const (
 	ExitError = 3
 )
 
-// usageError marks an error as the caller's mistake rather than an answer.
-// It carries the error it wraps and adds nothing to the message: what a
-// usage error says is already in the sentence that reports it.
+// usageError marks an error as a mistake in the call as it was typed: a verb,
+// an argument, a flag, or a flag's value. Run answers one with the usage of
+// the command the call reached, since how that command is called is what the
+// caller got wrong. It carries the error it wraps and adds nothing to the
+// message: what a usage error says is already in the sentence that reports it.
 type usageError struct{ err error }
 
 func (e usageError) Error() string { return e.err.Error() }
 func (e usageError) Unwrap() error { return e.err }
 
-// usagef reports a malformed call.
+// usagef reports a call that was typed wrong.
 func usagef(format string, a ...any) error {
 	return usageError{err: fmt.Errorf(format, a...)}
+}
+
+// typedWrong reports whether err is a call that was typed wrong, wherever in
+// its chain that was said.
+func typedWrong(err error) bool {
+	var usage usageError
+	return errors.As(err, &usage)
+}
+
+// rejectedError marks an error as a call that was typed right and states
+// something pitmaster will not take: a file that does not read, a criterion
+// its task already declares. It exits as a usage error does and Run prints no
+// usage for it, because the usage describes the command line, and neither the
+// file nor the board is on it.
+//
+// It is this layer's counterpart of task.ErrRejected, and a marker of its own
+// for the reason refusedError is one: that sentinel's sentence -- "the board
+// will not take that" -- would be in front of an error about a file no board
+// has been shown.
+type rejectedError struct{ err error }
+
+func (e rejectedError) Error() string { return e.err.Error() }
+func (e rejectedError) Unwrap() error { return e.err }
+
+// rejectionf reports a call that states something pitmaster will not take.
+func rejectionf(format string, a ...any) error {
+	return rejectedError{err: fmt.Errorf(format, a...)}
 }
 
 // refusedError marks an error as the tool's considered no, for the two verbs
@@ -94,13 +123,14 @@ func refusalf(format string, a ...any) error {
 // would have to map by hand.
 func ExitCode(err error) int {
 	var (
-		usage   usageError
-		refused refusedError
+		usage    usageError
+		rejected rejectedError
+		refused  refusedError
 	)
 	switch {
 	case err == nil:
 		return ExitOK
-	case errors.As(err, &usage):
+	case errors.As(err, &usage), errors.As(err, &rejected):
 		return ExitUsage
 	case errors.As(err, &refused):
 		return ExitRefused
