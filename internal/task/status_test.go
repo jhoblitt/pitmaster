@@ -170,11 +170,55 @@ var _ = Describe("the board's rendering", func() {
 	})
 
 	Describe("the human rendering", func() {
-		It("names merged and unaccepted work outright, which is the point of the board", func() {
+		// The rows are the part of the board that grows with it, a row with
+		// every task, so the summary is what is written and the rows are asked
+		// for.
+		It("writes the summary alone unless the rows are asked for", func() {
 			out := rendered(board, task.RenderOpts{Output: task.OutputText})
-			Expect(out).To(ContainSubstring("merged and unaccepted (1)"))
-			Expect(out).To(ContainSubstring("S2"))
-			Expect(out).To(ContainSubstring("merged, unaccepted"))
+			Expect(out).To(HavePrefix("board  "))
+			Expect(out).To(MatchRegexp(`(?m)^  S +[█▒░]+  1/2`), "a bar for every group")
+			Expect(out).To(MatchRegexp(`(?m)^  T +[█▒░]+  0/1`))
+			Expect(out).To(ContainSubstring("█ accepted"), "the legend the bars are read by")
+
+			Expect(out).NotTo(MatchRegexp(`(?m)^T$`), "a group's heading is the start of its rows")
+			Expect(out).NotTo(ContainSubstring("under way"), "T-9's row carries its title")
+			Expect(out).NotTo(ContainSubstring("in_progress"), "a status is a column of the rows")
+		})
+
+		It("writes a row for every task, under its group, when the rows are asked for", func() {
+			out := rendered(board, task.RenderOpts{Output: task.OutputText, Detail: true})
+			Expect(out).To(MatchRegexp(`(?m)^  S +[█▒░]+  1/2`), "the summary is still above them")
+			Expect(out).To(MatchRegexp(`(?m)^S\n  █ S1 +done +the base$`))
+			Expect(out).To(MatchRegexp(`(?m)^T\n  ░ T-9 +in_progress +under way`))
+			for _, id := range board.IDs() {
+				Expect(out).To(MatchRegexp(`(?m)^  [█▒░] `+id+` `), "the row for %s", id)
+			}
+		})
+
+		It("ends the summary on its legend where nothing is merged and unaccepted", func() {
+			quiet := task.Fold([]task.Event{tagged("V33", "the prerequisite", map[string]string{"unit": "V"})})
+			out := rendered(quiet, task.RenderOpts{Output: task.OutputText})
+			Expect(out).To(HaveSuffix("░ not accepted\n"), "nothing follows the legend, a blank line included")
+		})
+
+		// The summary keeps this block, tasks though it lists. It is what a
+		// close is owed on, and written only with the rows it would sit above
+		// them, which on a long board is the part that scrolls away.
+		It("names merged and unaccepted work outright in the summary, which is the point of the board", func() {
+			out := rendered(board, task.RenderOpts{Output: task.OutputText})
+			Expect(out).To(ContainSubstring("merged and unaccepted (1)\n  S2  "))
+			Expect(out).NotTo(ContainSubstring("merged, unaccepted"), "which is S2's note in the rows")
+		})
+
+		It("says in a shipped task's row that it is merged and unaccepted", func() {
+			Expect(rendered(board, task.RenderOpts{Output: task.OutputText, Detail: true})).
+				To(ContainSubstring("merged, unaccepted"))
+		})
+
+		It("lists every task in the YAML whether or not the rows were asked for", func() {
+			without := rendered(board, task.RenderOpts{Output: task.OutputYAML})
+			Expect(without).To(ContainSubstring("id: T-9"))
+			Expect(rendered(board, task.RenderOpts{Output: task.OutputYAML, Detail: true})).To(Equal(without))
 		})
 
 		It("says what holds a blocked task", func() {
@@ -183,12 +227,12 @@ var _ = Describe("the board's rendering", func() {
 				tagged("T-9", "the dependent", map[string]string{"unit": "T"}),
 				task.DependEvent("T-9", []string{"V33"}, "specs", ""),
 			})
-			Expect(rendered(blocked, task.RenderOpts{Output: task.OutputText})).
+			Expect(rendered(blocked, task.RenderOpts{Output: task.OutputText, Detail: true})).
 				To(ContainSubstring("waits on V33"))
 		})
 
 		It("names the tasks no definition added", func() {
-			Expect(rendered(board, task.RenderOpts{Output: task.OutputText})).
+			Expect(rendered(board, task.RenderOpts{Output: task.OutputText, Detail: true})).
 				To(ContainSubstring("no definition"))
 		})
 
@@ -315,7 +359,7 @@ var _ = Describe("the board's rendering", func() {
 
 		It("neutralizes a value that would forge a line of the rendering", func() {
 			hostile := task.Fold([]task.Event{tagged("T-9", forged, map[string]string{"unit": "T"})})
-			out := rendered(hostile, task.RenderOpts{Output: task.OutputText})
+			out := rendered(hostile, task.RenderOpts{Output: task.OutputText, Detail: true})
 			Expect(out).NotTo(ContainSubstring("\x1b"))
 			Expect(out).To(ContainSubstring(`\x1b`))
 			headlines := 0
@@ -330,7 +374,7 @@ var _ = Describe("the board's rendering", func() {
 		It("bounds a value, so a kilobyte of it cannot bury the line it is on", func() {
 			long := strings.Repeat("x", 4096)
 			hostile := task.Fold([]task.Event{tagged("T-9", long, map[string]string{"unit": "T"})})
-			for line := range strings.SplitSeq(rendered(hostile, task.RenderOpts{Output: task.OutputText}), "\n") {
+			for line := range strings.SplitSeq(rendered(hostile, task.RenderOpts{Output: task.OutputText, Detail: true}), "\n") {
 				Expect(len(line)).To(BeNumerically("<", 400), "one line carried the whole title")
 			}
 		})

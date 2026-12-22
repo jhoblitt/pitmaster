@@ -461,7 +461,11 @@ notices.
 and each criterion's `obligation` — which `add` will not accept, so the output
 does not round-trip.
 `show --spec` emits the settable subset. `status` renders the board for a
-person, with `--output yaml` for a caller.
+person, with `--output yaml` for a caller. On its own it prints the summary —
+the bars, how fresh the board is, and the work that merged with nobody having
+accepted it — and `--detail` adds a row for every task: the rows are the part
+that grows with the board, and the summary is what a person runs it for. The
+YAML carries every task either way.
 
 **`history` is the one reading that is not folded.** Every other rendering
 answers where a task stands, which is what a gate decides against, and the fold

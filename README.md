@@ -124,8 +124,14 @@ $ pitmaster criteria db-backfill --name backfilled \
 added 1 criterion to db-backfill: backfilled
 ```
 
+`status` renders the board. On its own it prints the summary, which is
+everything above the `store` heading here, and `--detail` adds the board itself
+under it: a row for every task, beneath its group. The rows are asked for
+because they are the part that grows with the board, and on one this small they
+are the part worth reading.
+
 ```console
-$ pitmaster status
+$ pitmaster status --detail
 board  ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  0 of 2 accepted (0%), 0 merged and unaccepted, 0 in progress
 origin  no origin is configured, so this board has never left this copy
 sync    no shipment recorded
@@ -369,11 +375,6 @@ sync    no shipment recorded
   store  ██████████████████████████████  2/2
 
   █ accepted   ▒ shipped, not accepted   ░ not accepted
-
-store
-  █ db-backfill  done         existing rows get a version
-  █ db-schema    done         the events table gets a version column
-
 ```
 
 ### Publishing the board
@@ -1365,7 +1366,7 @@ reaching for anything:
 $ git -C ../log-branch reset -q --hard HEAD~1
 $ git worktree remove ../log-branch
 
-$ pitmaster status
+$ pitmaster status --detail
 board  ███████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  1 of 6 accepted (17%), 0 merged and unaccepted, 3 in progress
 origin  as this copy last heard, 18 events unpublished: push publishes them
 sync    no shipment recorded

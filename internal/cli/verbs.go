@@ -580,7 +580,7 @@ be taking it.`,
 func newStatusCmd(v *viper.Viper) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "status",
-		Short: "render the board: how fresh it is, the flood bar, every group, every task",
+		Short: "render the board: how fresh it is, the flood bar, every group, and with --detail every task",
 		Long: `status renders what the log says, and exits non-zero where it cannot read it.
 
 A missing log is not an empty board. An absent log and an empty log are
@@ -588,9 +588,17 @@ different facts, and a clean board printed for the first is the most
 convincing lie this tool could tell, so a log the repository does not hold is
 an error and nothing is printed.
 
-It renders for a person by default. The flood bar is a picture, not data, so
---output yaml is what a caller reads: every task the log holds, flat and in id
-order, with its own tags, the state the log says it is in and the counts.
+It renders for a person by default, and what it renders is the summary: the
+flood bar, how fresh the board is, a bar for every group, and the work that has
+merged with nobody having accepted it. --detail adds the board itself under
+that, a row for every task beneath its group. The rows are asked for because
+they are the part that grows with every task the board gains, and the summary
+is what this is run for.
+
+The flood bar is a picture, not data, so --output yaml is what a caller reads:
+every task the log holds, flat and in id order, with its own tags, the state
+the log says it is in and the counts. It carries every task whether or not
+--detail is given, a caller having asked for the tasks by asking for it.
 
 --tag <key>=<value> narrows the board to the tasks carrying that tag,
 repeatable and ANDed. It names which tasks are being asked about rather than
@@ -680,6 +688,7 @@ the branch rather than about any task on it.`,
 	flags.StringArray("tag", nil, "<key>=<value> a task must carry, repeatable and ANDed")
 	flags.String("group-by", task.DefaultGroup, "the tag key the board is grouped by (PITMASTER_GROUP_BY)")
 	flags.StringArray("group", nil, "a group to render, repeatable, in the order given")
+	flags.Bool("detail", false, "list every task under its group, below the summary (PITMASTER_DETAIL)")
 	return cmd
 }
 
@@ -697,6 +706,10 @@ the branch rather than about any task on it.`,
 // applies itself, while a selection is a different question -- which tasks
 // carry this -- whose answer a caller would otherwise reimplement, ANDing
 // included. Both renderings answer it.
+//
+// --detail is not in it either. It asks for the tasks, and the YAML holds
+// every one of them, so there it is a request already met rather than one
+// ignored.
 func boardOpts(cmd *cobra.Command, v *viper.Viper) (task.RenderOpts, error) {
 	out, err := output(v)
 	if err != nil {
@@ -718,6 +731,7 @@ func boardOpts(cmd *cobra.Command, v *viper.Viper) (task.RenderOpts, error) {
 		Tags:   task.TagsOf(tags),
 		Group:  strings.TrimSpace(v.GetString("group-by")),
 		Groups: v.GetStringSlice("group"),
+		Detail: v.GetBool("detail"),
 	}
 	if out == task.OutputYAML && (opts.Group != task.DefaultGroup || len(opts.Groups) > 0) {
 		return task.RenderOpts{}, usagef(

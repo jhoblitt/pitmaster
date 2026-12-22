@@ -58,6 +58,16 @@ type RenderOpts struct {
 	// either.
 	Groups []string
 
+	// Detail asks for the rows under the summary: every group's heading and a
+	// row for every task in it. Without it the text rendering is the summary
+	// alone.
+	//
+	// The rows are asked for because they are the part that grows with every
+	// task the board gains, and the summary is what a person runs this for. As
+	// with Group this shapes the picture only: the YAML is every task whatever
+	// this says, a caller of it having asked for the tasks by asking for it.
+	Detail bool
+
 	// Freshness is how current the board is: where this copy stands against the
 	// origin it last heard, and where sync's last shipment sits in the log
 	// (freshness.go).
@@ -82,6 +92,9 @@ type View struct {
 	Groups []Group
 
 	Totals Counts
+
+	// Detail is whether the rows are written under the summary (RenderOpts).
+	Detail bool
 
 	// Freshness is how current the board is, carried through unchanged: the
 	// grouping is a lens over the rows and says nothing about the log's own
@@ -238,7 +251,12 @@ func NewView(b Board, opts RenderOpts) View {
 		grouped[def.Tags[key]] = append(grouped[def.Tags[key]], id)
 	}
 
-	view := View{Group: key, Groups: make([]Group, 0, len(grouped)), Freshness: opts.Freshness}
+	view := View{
+		Group:     key,
+		Groups:    make([]Group, 0, len(grouped)),
+		Detail:    opts.Detail,
+		Freshness: opts.Freshness,
+	}
 	for _, name := range groupOrder(opts.Groups, grouped) {
 		members := grouped[name]
 		group := Group{Name: name, Tasks: make([]Row, 0, len(members))}
@@ -381,9 +399,13 @@ func glyphFor(s Status) string {
 // out what it means.
 const groupless = "(untagged)"
 
-// writeView renders the board for a person: the flood bar, how fresh the board
-// is, a row per group, a legend, the merged and unaccepted work gathered on its
-// own, and the board itself.
+// writeView renders the board for a person. The summary is always written:
+// the flood bar, how fresh the board is, a row per group, a legend, and the
+// merged and unaccepted work gathered on its own. The board itself, a row per
+// task, follows where the view asks for it (RenderOpts.Detail).
+//
+// Each part after the freshness report writes the blank line above it, so
+// that the summary ends on its last line whichever part that is.
 //
 // Everything goes through one bufio.Writer, whose first write error is sticky
 // and is what Flush reports, so a short write is reported once rather than
@@ -399,10 +421,13 @@ func writeView(w io.Writer, v View) error {
 	// vocabulary, and it read as a claim about a merge on every `draft`,
 	// `blocked`, `ready` and `in_progress` row, in a tool where a task may be
 	// accepted with no pull request at all.
-	fmt.Fprintf(out, "\n  %s accepted   %s shipped, not accepted   %s not accepted\n\n",
+	fmt.Fprintf(out, "\n  %s accepted   %s shipped, not accepted   %s not accepted\n",
 		glyphDone, glyphShipped, glyphOpen)
 	writeUnaccepted(out, v)
-	writeRows(out, v)
+	if v.Detail {
+		fmt.Fprintln(out)
+		writeRows(out, v)
+	}
 	return out.Flush()
 }
 
@@ -458,7 +483,11 @@ func writeGroupRows(out io.Writer, v View) {
 // writeUnaccepted gathers every merged, unaccepted task in one block. It is
 // the one thing on this board that nothing but a close will clear, and the
 // reason the board exists at all, so it is named here as well as counted in
-// the bar and listed in its group.
+// the bar and, among the rows, listed in its group.
+//
+// That is also why it is part of the summary, tasks though it lists: written
+// only with the rows it would sit above them, which on a long board is the
+// part that scrolls away.
 func writeUnaccepted(out io.Writer, v View) {
 	var rows []*Row
 	for row := range everyRow(v) {
@@ -469,7 +498,7 @@ func writeUnaccepted(out io.Writer, v View) {
 	if len(rows) == 0 {
 		return
 	}
-	fmt.Fprintf(out, "merged and unaccepted (%d)\n", len(rows))
+	fmt.Fprintf(out, "\nmerged and unaccepted (%d)\n", len(rows))
 	width := 0
 	for _, row := range rows {
 		width = max(width, len(Safe(row.ID)))
@@ -478,7 +507,6 @@ func writeUnaccepted(out io.Writer, v View) {
 		fmt.Fprintf(out, "  %-*s  %s\n", width, Safe(row.ID),
 			Safe(strings.TrimSpace(row.Claimant+"  "+row.Title)))
 	}
-	fmt.Fprintln(out)
 }
 
 // writeRows renders the board itself: every group and every task.
