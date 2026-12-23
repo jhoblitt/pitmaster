@@ -254,6 +254,17 @@ ok 0 undepend db-backfill --on db-schema
 ok 1 depend db-backfill --on db-schema
 ok 0 depend db-backfill --on db-schema --force "db-backfill was accepted before db-schema's judgment was withdrawn"
 
+# "Taking a task off the board". api-v0 is removed twice, with a restore between
+# them, so that what the guide's later sections show is a board with one task off
+# it and a history that says how it came to be.
+ok 0 add api-v0 "old clients still get the untyped error body" --tag unit=api
+ok 0 remove api-v0 --reason "no client reads it any more"
+ok 0 status
+ok 0 restore api-v0 --reason "one client still does"
+ok 0 remove api-v0 --reason "that client has moved off it"
+ok 0 history api-v0
+ok 1 remove api-errors --reason "the API is being replaced"
+
 # "Attesting what a command could have settled". The warning this prints goes to
 # standard error, which this harness folds into the log with everything else, so
 # the transcript the guide shows is compared with it like any other.
@@ -423,7 +434,41 @@ ok 0 close S2 --attest "runs=it runs" --force "S3 is not going to be done this q
 ok 0 add S4 "nothing says what finishing it means"
 ok 0 start S4 --force "the criteria are being written"
 ok 1 close S4
-ok 0 close S4 --force "the task was cancelled; nothing ever defined finishing it"
+ok 0 close S4 --force "it was finished before anybody defined finishing it"
+
+# Taking a task off the board and putting it back. Neither waives anything, so
+# neither takes a --force.
+ok 2 remove V33
+ok 1 remove V33 --reason "nobody needs it"
+ok 2 remove nosuch --reason "nobody needs it"
+ok 0 add S5 "the fifth script"
+ok 0 add S6 "the script that calls it"
+ok 0 depend S6 --on S5
+ok 0 start S5 --force "to see what it takes"
+ok 1 remove S5 --reason "nobody needs it"
+ok 0 stop S5 --reason "nobody needs it"
+ok 1 remove S5 --reason "nobody needs it"
+ok 0 remove S6 --reason "nobody needs it"
+ok 1 remove S6 --reason "nobody needs it"
+ok 0 remove S5 --reason "nobody needs it"
+ok 1 restore S6 --reason "somebody does"
+# What a removed task is can still be said. It takes no work, no --force reaches
+# it, and nothing may come to depend on it.
+ok 0 criteria S5 --name runs --text "it runs"
+ok 0 tag S5 unit=T
+ok 1 start S5
+ok 1 start S5 --force "one more look"
+ok 1 record S5 --attest "runs=it runs"
+ok 1 close S5 --attest "runs=it runs"
+ok 2 depend S3 --on S5
+ok 2 add S5 "a second fifth script"
+ok 0 show S5
+ok 0 show S5 --output text
+ok 0 history S5
+ok 2 restore S5
+ok 0 restore S5 --reason "somebody does"
+ok 1 restore S5 --reason "somebody does"
+ok 2 restore S5 --reason "somebody does" --force "why"
 
 # The board and the record
 ok 0 status
@@ -454,6 +499,8 @@ printf 'Bumps a dependency.\n\nTask: S1\n' > bot.md
 ok 0 check --body bot.md --author dependabot --pr owner/repo#8
 printf 'Adds a thing.\n\nTask: nosuch\n' > ghost.md
 ok 1 check --body ghost.md --pr owner/repo#9
+printf 'Adds a thing.\n\nTask: S6\n' > removed.md
+ok 1 check --body removed.md --pr owner/repo#10
 ok 2 sync --forge owner/repo
 ok 2 reconcile --forge owner/repo
 

@@ -90,7 +90,7 @@ Create the branch the log lives on — the only command that creates it:
 
 ```console
 $ pitmaster init
-created the log on pitmaster-state, at c0ce7400f96d70af602d650df21d8f719ece45dd
+created the log on pitmaster-state, at 7e9a742a83eb47e5e240b5b494c664a69facbf87
 ```
 
 Two tasks, the second waiting on the first:
@@ -391,8 +391,8 @@ $ git remote add origin ../board-remote.git
 
 $ pitmaster push
 refs/heads/pitmaster-state
-  local   b5faeec866fa995077a79f954fd803508e2af952
-  remote  b5faeec866fa995077a79f954fd803508e2af952
+  local   dd18744862e8d927d155ee88d30c3dff593919ca
+  remote  dd18744862e8d927d155ee88d30c3dff593919ca
 ```
 
 The board's `origin` line now reads differently: this copy has published, so
@@ -431,12 +431,12 @@ $ echo $?
 3
 
 $ pitmaster init
-pitmaster: creating the log on pitmaster-state: origin already publishes the log: this copy last heard refs/heads/pitmaster-state there at b5faeec866fa995077a79f954fd803508e2af952, and a log created here would share no commit with it: pitmaster pull takes the published one
+pitmaster: creating the log on pitmaster-state: origin already publishes the log: this copy last heard refs/heads/pitmaster-state there at dd18744862e8d927d155ee88d30c3dff593919ca, and a log created here would share no commit with it: pitmaster pull takes the published one
 $ echo $?
 1
 
 $ pitmaster pull
-took pitmaster-state from the remote, at b5faeec866fa995077a79f954fd803508e2af952
+took pitmaster-state from the remote, at dd18744862e8d927d155ee88d30c3dff593919ca
 
 $ pitmaster status
 board  ████████████████████████████████████████  2 of 2 accepted (100%), 0 merged and unaccepted, 0 in progress
@@ -470,7 +470,7 @@ Run again with nothing new to take, `pull` writes nothing:
 
 ```console
 $ pitmaster pull
-pitmaster-state is already what the remote holds, at b5faeec866fa995077a79f954fd803508e2af952
+pitmaster-state is already what the remote holds, at dd18744862e8d927d155ee88d30c3dff593919ca
 ```
 
 The rest of the walkthrough is back in the first repository, so go back to it
@@ -734,7 +734,7 @@ expectation between one act and the next is that its own work moved, and each ac
 that meets one carries its own `--force`. Every reading that lists an override
 says which it is.
 
-The kind is what it refused on, and there are nine. The `--force` column is the
+The kind is what it refused on, and there are ten. The `--force` column is the
 kind's own answer to whether an override may waive it at all, which is a
 different question from whether a waiver of it carries:
 
@@ -749,6 +749,7 @@ different question from whether a waiver of it carries:
 | `uncovered` | waives it | one acceptance criterion has no answer, named as the subject. `close` alone, and an override does not carry to a close made after a `retract`. |
 | `unadded` | **never** | the board holds no such task, so there is no judgment to take an exception to. No override reaches it: a `--force` that would waive it is refused, and the way past is `add` — the one act that makes a task exist. |
 | `accepted` | **never** | the task is already done, so there is nothing to start, to record a result against or to accept. `start`, `record` and `close` all ask it. The way past is `retract`, which withdraws the acceptance; before that each of them writes nothing, whatever flag is on it. |
+| `removed` | **never** | somebody took the task off the board, so nobody is going to do it and there is nothing to start, to record a result against or to accept. `start`, `record` and `close` all ask it. The way past is `restore`, which puts it back. |
 
 `undeclared` and `unadded` are both reachable only through a log written by
 something other than these verbs, or by asking about an id that was never added:
@@ -787,11 +788,12 @@ would be nothing to override, and a flag that recorded nothing while the act
 succeeded would read as an override the log holds. Run the verb, read what it
 refuses, and run it again with `--force <why>`.
 
-**A `--force` that would waive `unadded` or `accepted` is refused**, exit `1`,
-and it refuses the act whole: a force that may not record one of its exceptions
-records none of them, so a refusal the flag could have waived is left standing
-beside the one it could not. That is a refusal and not a usage error because the board's answer
-about the task is the one it gave before the flag was typed.
+**A `--force` that would waive `unadded`, `accepted` or `removed` is refused**,
+exit `1`, and it refuses the act whole: a force that may not record one of its
+exceptions records none of them, so a refusal the flag could have waived is left
+standing beside the one it could not. That is a refusal and not a usage error
+because the board's answer about the task is the one it gave before the flag was
+typed.
 
 **`--force` is read from the command line and nowhere else** — not from
 `PITMASTER_FORCE`, not from a `--config` file, unlike every other flag. An
@@ -944,10 +946,89 @@ dependency. If the two were one fact, a dependency added late would gate nothing
 
 Nothing is erased by any of this. The event that set the tag, and the criteria
 that were replaced, stay in the log and stay readable with `history`: what
-changed is what folding them now yields. There is no verb that deletes a task,
-renames one, or takes one off the board: an id, once added, is an id this board
-holds for ever, and a task that is not going to be done is one somebody closes
-with an attestation saying so, or leaves where it is.
+changed is what folding them now yields. There is no verb that deletes a task or
+renames one: an id, once added, is an id this log holds for ever.
+
+### Taking a task off the board
+
+A task nobody is going to do is neither finished nor unfinished work. Closing it
+would count it as accepted, and leaving it where it is counts against the board
+for as long as the board lasts. `remove` is for that task: it records that
+nobody will do it, and why, and takes it out of every count.
+
+```console
+$ pitmaster add api-v0 "old clients still get the untyped error body" --tag unit=api
+added api-v0: old clients still get the untyped error body
+
+$ pitmaster remove api-v0 --reason "no client reads it any more"
+removed api-v0 from the board: no client reads it any more
+
+$ pitmaster status
+board  ███████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  1 of 6 accepted (17%), 0 merged and unaccepted, 3 in progress
+origin   as this copy last heard, 19 events unpublished: push publishes them
+sync     no shipment recorded
+removed  1 task
+...
+```
+
+A removed task is in no total, no percentage, no bar and no group, and `graph`
+leaves it out. The `removed` line is there only when there are any, and
+`status --detail` lists them under it, each with its reason.
+
+**It is one more recorded event, and it erases nothing.** `show` still prints
+the task, `history` still prints everything that happened to it, and `restore`
+puts it back where its definition says, a draft here because nobody wrote it any
+criteria. Its tags, criteria, dependencies and recorded results are as they were:
+
+```console
+$ pitmaster restore api-v0 --reason "one client still does"
+restored api-v0 to the board: one client still does
+
+$ pitmaster remove api-v0 --reason "that client has moved off it"
+removed api-v0 from the board: that client has moved off it
+
+$ pitmaster history api-v0
+api-v0  4 events
+  added     dana  "old clients still get the untyped error body"  unit="api"
+  removed   dana  "no client reads it any more"
+  restored  dana  "one client still does"
+  removed   dana  "that client has moved off it"
+```
+
+**Only a task nobody has begun can be removed**, and only one that nothing on
+the board waits on. One in progress has a claim to give up first, with `stop`.
+One that was accepted is work that happened, and hiding it would make the totals
+wrong; `retract` is what withdraws an acceptance. One that something depends on
+would leave that task waiting for ever, so the refusal names every such task:
+
+```console
+$ pitmaster remove api-errors --reason "the API is being replaced"
+pitmaster: the gate refused: api-errors cannot be removed while these depend on it: api-docs; undepend drops the edge, or remove them first
+$ echo $?
+1
+```
+
+**A task whose work has merged stays on the board.** The merge happened, whatever
+the task's state is now, and nothing withdraws a merge as `retract` withdraws an
+acceptance, so nothing gets past this refusal. What is left to do with such a
+task is accept it: start it, and close it.
+
+`restore` asks about dependencies from the other end and is refused while
+something the task depends on is itself removed. So nothing on the board ever
+waits on a task that is not. Neither verb takes a `--force`: what gets past every
+refusal but the one for merged work is an act of its own.
+
+**A removed task takes no work**: `start`, `record` and `close` refuse it as
+`removed`, which no `--force` waives, and the way past is `restore`. The verbs
+that say what a task *is* — `tag`, `untag`, `criteria`, `depend` and
+`undepend` — still work on it. Nothing may come to depend on it, though, and
+its id is not free to `add` again: both are exit `2`.
+
+**A pitmaster older than these two verbs refuses a log that holds either**, exit
+`3`, and says to rebuild it. Its `status` and `history` print what they could
+read above that refusal, as they do for any log they cannot read whole, and there
+a removed task stands where it did before. A log that holds neither event reads
+as it always did.
 
 ### Attesting what a command could have settled
 
@@ -1051,6 +1132,12 @@ a state a task reaches only if its work merged, and skips entirely otherwise;
 obligation — a body naming no task passes with nothing reported, and a task may
 be completed with no pull request at all.
 
+**A trailer may name a task that was removed, and nothing breaks.** `sync`
+records no shipment for it and carries on with the rest. `check` and `reconcile`
+report it as they report a trailer naming a task the board does not hold,
+`absent`, and say that it was removed. Work that merged under a removed task is
+a reason to `restore` it, and the next `sync` then records the shipment.
+
 **A shipment is an event like any other.** It says that a pull request naming
 the task merged and that nobody has accepted the work yet, and it names the
 pull request, its merge commit and what attributed it. Its actor is
@@ -1110,6 +1197,7 @@ a task that merges nothing never enters it.
 | `in_progress` | somebody holds the claim |
 | `shipped` | the work merged and nobody has accepted it; `sync` alone records this, and only a task whose work merged is ever in it |
 | `done` | accepted against its criteria, until a `retract` takes it back out |
+| `removed` | nobody is going to do it, so it is counted nowhere, until a `restore` puts it back |
 | `unadded` | the board holds no such task |
 
 `show` on an id the board does not hold is not an error: it prints `state:
@@ -1123,14 +1211,14 @@ They are contract.
 | Code | Meaning |
 |---|---|
 | `0` | it did what it was asked |
-| `1` | refused: a gate said no, a reconciliation found two records disagreeing, a check failed a pull request, or `init` ran in a clone that already sees a board |
+| `1` | refused: a gate said no, a `retract`, `remove` or `restore` was asked of a task it does not apply to, a reconciliation found two records disagreeing, a check failed a pull request, or `init` ran in a clone that already sees a board |
 | `2` | the call was malformed, or the board will not take what it states |
 | `3` | pitmaster could not carry it out: no log on the branch, a commit on it pitmaster did not write, a ref that does not exist, git or gh failed |
 
 A gate's refusal is `1` and `--force` may waive it. A call stating something
 that is not so is `2`, which no override covers: a duplicate id, a dependency
-closing a cycle, a result naming a criterion its task does not declare, a result
-naming a tree the repository does not hold, an act on a task nothing added, and
+closing a cycle, a dependency on a removed task, a result naming a criterion its
+task does not declare, a result naming a tree the repository does not hold, an act on a task nothing added, and
 a `--force` with no reason or on a verb that was refused nothing. That last pair is worth keeping apart from the gate's own kinds —
 a *result* naming a criterion that does not exist is this `2`, while
 `undeclared` is a *dependency* naming a task that does not exist, which is the
@@ -1224,6 +1312,12 @@ tasks:
       area: server
       unit: api
     defined: true
+  - id: api-v0
+    title: old clients still get the untyped error body
+    state: removed
+    tags:
+      unit: api
+    defined: true
 totals:
   tasks: 2
   unadded: 0
@@ -1234,13 +1328,14 @@ totals:
   shipped: 0
   done: 0
   forced: 0
+  removed: 1
 freshness:
-  events: 29
+  events: 33
   origin:
     state: ahead
-    local: bc0dbf7963f572a9c49ff5e65456b5049831e6ab
-    last_heard: b5faeec866fa995077a79f954fd803508e2af952
-    unpublished: 18
+    local: e4ce9ef97f9fb1ded1c5b9fd6d9b4b55d668a505
+    last_heard: dd18744862e8d927d155ee88d30c3dff593919ca
+    unpublished: 22
     untaken: 0
   sync:
     shipments: 0
@@ -1251,7 +1346,9 @@ freshness:
 A task also carries `claimant` where somebody holds it, and `forced` with
 `forced_over` naming every refusal an override waived, lapsed ones included. Every count is written
 even when it is zero, so a reader never has to tell an absent count from a count
-of none.
+of none. A removed task is listed with the rest, since a caller looking for an id
+has to find it, and `totals.removed` is the one count it is in: `tasks` and every
+other total leave it out, so the list can be longer than `tasks` says.
 
 `freshness` is the two lines a person reads, as values a caller branches on
 rather than prose it would have to match — and a caller needs it more than a
@@ -1261,14 +1358,14 @@ else. `local` is the commit **this document's own `tasks` were folded from**,
 which is the tip at the moment of the read and not whatever the branch holds by
 the time you parse this — several agents append to one board, so the two are
 different questions and this is the one you can act on. `last_heard` is the
-commit this copy last heard origin's branch was at: `b5faeec…`, the tip `push`
-published eighteen events ago.
+commit this copy last heard origin's branch was at: `dd18744…`, the tip `push`
+published twenty-two events ago.
 
 `sync.last_at` is the position of the last shipment in the log, counting from
 one, and zero where there is no shipment — so a `last_at` of zero means "none"
 and never "the first event". `sync.last` names the task that shipment was
 against. `freshness.events` is how many events the read decoded, which for a
-whole log is its length; `totals.tasks` counts what `--tag` asked about, because
+whole log is its length; `totals` counts what `--tag` asked about, because
 how fresh the log is, is not a property of any task on it.
 
 `history --output yaml` is the events. Each carries the task, its `kind`, its
@@ -1286,17 +1383,17 @@ events:
     kind: added
     actor: dana
     title: rotate the signing key
-    event: 23ecd1337a85f79556519a301054c91991f1bdfb935b8d521021ab2d77d0322e
+    event: 2a30d0a464bc66ff415fcff13766cd9467d02eaff717ee3bf170cca47ed609e6
   - task: rotate-key
     kind: forced
     actor: dana
     reason: a one-liner with no test to write
     overrides: incomplete
-    event: c380fd16239d1f4618de857df31d752ad256d54694bcb4cb71fdd6e72540aa1b
+    event: 0d850326656bb87c667d36aad49250c0c9657d8b6bed334d84f88e90e5f6c047
   - task: rotate-key
     kind: started
     actor: dana
-    event: 992f4b9820ca69febd8d9d563d2bce15e0ac02f5cfb3b2ab5801df8ab3f0ad40
+    event: ff3f2c2caa075f1c4c36cfc90bfb4b1ee894972120c69c637c88a94be2db172e
 ```
 
 With no id it is `events:` alone, every task's in one list, and each entry names
@@ -1332,7 +1429,7 @@ below is cut for length.)
 ```console
 $ git worktree add ../log-branch pitmaster-state
 Preparing worktree (checking out 'pitmaster-state')
-HEAD is now at df54d30 pitmaster: depended db-backfill
+HEAD is now at e4ce9ef pitmaster: recorded db-schema
 $ git -C ../log-branch commit -q --allow-empty -m "tidy the log"
 $ pitmaster status
 board  ███████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  1 of 6 accepted (17%), 0 merged and unaccepted, 3 in progress
@@ -1347,8 +1444,8 @@ which event the hand-made commit failed to record:
 
 ```console
 $ pitmaster add banner "the banner needs a second look"
-pitmaster: the log on refs/heads/pitmaster-state in . is not whole: the log holds a commit pitmaster did not write: commit 488d86e91d66c877400a262c5f5e2bc3ebc4fbd9 on refs/heads/pitmaster-state: it carries no Pitmaster-Event trailer, and every commit pitmaster writes carries one
-commit 488d86e91d66c877400a262c5f5e2bc3ebc4fbd9 appended no event the log holds
+pitmaster: the log on refs/heads/pitmaster-state in . is not whole: the log holds a commit pitmaster did not write: commit 6c961bcaeb99a3856dc53022b5e55844343f06eb on refs/heads/pitmaster-state: it carries no Pitmaster-Event trailer, and every commit pitmaster writes carries one
+commit 6c961bcaeb99a3856dc53022b5e55844343f06eb appended no event the log holds
 --force does not cover this and no flag waives it: reset the branch, and the remote's copy of it, to the last commit whose trailer is whole -- git log --format='%H %(trailers:key=Pitmaster-Event,valueonly=true)' <branch> is where to look -- and then run the verb that records what the hand-made commit was reaching for, so that pitmaster writes it
 $ echo $?
 3
@@ -1368,8 +1465,10 @@ $ git worktree remove ../log-branch
 
 $ pitmaster status --detail
 board  ███████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  1 of 6 accepted (17%), 0 merged and unaccepted, 3 in progress
-origin  as this copy last heard, 18 events unpublished: push publishes them
-sync    no shipment recorded
+origin   as this copy last heard, 22 events unpublished: push publishes them
+sync     no shipment recorded
+removed  1 task
+  api-v0  old clients still get the untyped error body  that client has moved off it
 
   (untagged)  ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  0/2  +2 in progress
   api         ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  0/2
@@ -1395,10 +1494,11 @@ That is the board the whole walkthrough built: six tasks, one accepted, one
 back in progress after its judgment was withdrawn, one held by a dependency,
 one handed to a second actor, and two marked `!forced` — `rotate-key`, started
 over the criteria nobody wrote, and `db-backfill`, which was made to wait on
-unfinished work after it had already been accepted.
+unfinished work after it had already been accepted. The seventh task the
+walkthrough added is the one it removed, and it is in none of those counts.
 
 Its `origin` line is the point of that line, demonstrated on the guide's own
-board: eighteen events have been recorded since `push` ran, and nothing has
+board: twenty-two events have been recorded since `push` ran, and nothing has
 published one of them. Anybody reading the clone from the section above sees a
 two-task board that looks complete. `pitmaster push` is the only thing that
 changes that, and the line is the only thing that says it is owed.
@@ -1457,9 +1557,15 @@ means it: the trailer is one line anybody can copy.
   before deciding a refusal is a bug.
 - A result is recorded against work somebody is doing: `record` and `close` both
   refuse a task nobody has started as `unclaimed`, and one already done as
-  `accepted`, which no `--force` waives.
+  `accepted` or taken off the board as `removed`, which no `--force` waives.
   Start it first — a task that is `shipped` included, which is how merged work
   comes to be accepted.
+- **A task nobody is going to do is removed, not closed.** `close` counts it as
+  accepted work; `remove <id> --reason <why>` takes it out of the totals and
+  keeps its history. That is a decision about the plan rather than about the
+  work, so do not make it for a task you were handed and cannot finish: `stop`
+  gives that one back. In `status --output yaml` a removed task is still in
+  `tasks`, with `state: removed`.
 - In a fresh clone, `pull` before reading the board. `init` there is refused,
   exit `1`, once the clone has heard of a published board; one published since
   its last fetch it cannot see, and an `init` then forks the log for good.

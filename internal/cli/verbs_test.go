@@ -254,13 +254,25 @@ var _ = Describe("the command tree", func() {
 				"force", "S1", "--reason", "r", "--overrides", "incomplete"),
 			Entry("a stop that records no reason", "stop", "S1"),
 			Entry("a retraction that records no reason", "retract", "S1"),
+			Entry("a removal that records no reason", "remove", "S2"),
+			Entry("a removal whose reason is blank", "remove", "S2", "--reason", "  "),
+			Entry("a removal of a task the board does not hold", "remove", "S9", "--reason", "r"),
+			Entry("a removal of two tasks", "remove", "S1", "S2", "--reason", "r"),
+			Entry("a restore that records no reason", "restore", "S2"),
+			Entry("a restore whose reason is blank", "restore", "S2", "--reason", "  "),
+			Entry("a restore of a task the board does not hold", "restore", "S9", "--reason", "r"),
 		)
 
-		It("exits 2 when a verb that writes an event is told no actor", func() {
-			got := invoke("--repo", repo, "--log-level", "error", "add", "V42", "a title")
-			Expect(got.code).To(Equal(2), "error: %v", got.err)
-			Expect(got.err.Error()).To(ContainSubstring("--actor"))
-		})
+		DescribeTable("exits 2 when a verb that writes an event is told no actor",
+			func(rest ...string) {
+				got := invoke(append([]string{"--repo", repo, "--log-level", "error"}, rest...)...)
+				Expect(got.code).To(Equal(2), "error: %v", got.err)
+				Expect(got.err.Error()).To(ContainSubstring("--actor"))
+			},
+			Entry("add", "add", "V42", "a title"),
+			Entry("remove", "remove", "S2", "--reason", "r"),
+			Entry("restore", "restore", "S2", "--reason", "r"),
+		)
 
 		It("exits 2, not 0, when it is given no verb at all", func() {
 			got := invoke(args()...)
@@ -350,7 +362,7 @@ var _ = Describe("the command tree", func() {
 			got := invoke("--help")
 			board := strings.Index(got.stdout, "The board and the record:")
 			for _, verb := range []string{
-				"add", "start", "stop", "record", "close", "retract", "show",
+				"add", "start", "stop", "record", "close", "retract", "remove", "restore", "show",
 				"history", "depend", "undepend", "criteria", "tag", "untag",
 				"init", "status", "push", "pull", "sync", "check", "reconcile", "help", "completion",
 			} {
@@ -489,6 +501,24 @@ var _ = Describe("the command tree", func() {
 		// of it is the current one. Only `push` publishes, so a board written
 		// here stays here until somebody remembers -- which is the state the
 		// fixture, with no origin at all, is in.
+		It("counts a removed task on a line of its own, and says why under --detail", func() {
+			Expect(invoke(args("remove", "S2", "--reason", "S3 does it")...).code).To(Equal(0))
+
+			got := invoke(args("status")...)
+			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
+			Expect(got.stdout).To(ContainSubstring("0 of 1 accepted"))
+			Expect(got.stdout).To(ContainSubstring("\nremoved  1 task\n\n"))
+
+			got = invoke(args("status", "--detail")...)
+			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
+			Expect(got.stdout).To(MatchRegexp(`(?m)^removed  1 task\n  S2  .+  S3 does it$`))
+
+			listing := boardOf()
+			Expect(listing.Totals.Tasks).To(Equal(1))
+			Expect(listing.Totals.Removed).To(Equal(1))
+			Expect(listing.Tasks).To(ContainElement(And(HaveField("ID", "S2"), HaveField("State", task.StatusRemoved))))
+		})
+
 		Describe("how fresh it is", func() {
 			// published gives the fixture an origin and publishes the log to
 			// it, which is the only way a copy comes to have heard anything.
@@ -1369,6 +1399,76 @@ results:
 		})
 	})
 
+	Describe("remove and restore", func() {
+		It("takes a task off the board and puts it back, recording who and why each time", func() {
+			got := invoke(args("remove", "s2", "--reason", "S3 does it")...)
+			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
+			Expect(got.stdout).To(Equal("removed S2 from the board: S3 does it\n"))
+			Expect(lastEvent(repo, "S2")).To(And(
+				HaveField("Kind", task.Removed), HaveField("Actor", "the specs"), HaveField("Reason", "S3 does it")))
+
+			got = invoke(args("restore", "s2", "--reason", "S3 does not")...)
+			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
+			Expect(got.stdout).To(Equal("restored S2 to the board: S3 does not\n"))
+			Expect(lastEvent(repo, "S2")).To(And(
+				HaveField("Kind", task.Restored), HaveField("Actor", "the specs"), HaveField("Reason", "S3 does not")))
+			Expect(boardOf().Totals).To(And(HaveField("Blocked", 1), HaveField("Removed", 0)))
+		})
+
+		It("exits 1 where the board holds the task up, saying what does and what gets past it", func() {
+			held := invoke(args("remove", "S1", "--reason", "r")...)
+			Expect(held.code).To(Equal(1), "error: %v", held.err)
+			Expect(held.err).To(MatchError(ContainSubstring("while these depend on it: S2; undepend drops the edge")))
+
+			live := invoke(args("restore", "S1", "--reason", "r")...)
+			Expect(live.code).To(Equal(1), "error: %v", live.err)
+			Expect(live.err).To(MatchError(ContainSubstring("was not removed")))
+
+			Expect(invoke(args("start", "S1")...).code).To(Equal(0))
+			begun := invoke(args("remove", "S1", "--reason", "r")...)
+			Expect(begun.code).To(Equal(1), "error: %v", begun.err)
+			Expect(begun.err).To(MatchError(ContainSubstring("held by the specs")))
+		})
+
+		// The brief is what somebody handed the id reads first, so it says who
+		// to ask before it says that nothing may be started.
+		It("is said in the brief, with who did it and why, and gone from it after a restore", func() {
+			Expect(invoke(args("remove", "S2", "--reason", "S3 does it")...).code).To(Equal(0))
+			got := invoke(args("show", "S2", "--output", "text")...)
+			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
+			Expect(got.stdout).To(HavePrefix("S2  removed\n"))
+			Expect(got.stdout).To(ContainSubstring("\n  removed   by \"the specs\": \"S3 does it\"\n"))
+			Expect(got.stdout).To(ContainSubstring(
+				"so there is nothing to start (removed)\n    no --force waives it: the way past is restore"))
+
+			Expect(invoke(args("restore", "S2", "--reason", "r")...).code).To(Equal(0))
+			Expect(invoke(args("show", "S2", "--output", "text")...).stdout).NotTo(ContainSubstring("removed"))
+		})
+
+		It("leaves the verbs that say what a task is working on it, and the ones that name it refused", func() {
+			Expect(invoke(args("remove", "S2", "--reason", "S3 does it")...).code).To(Equal(0))
+			Expect(invoke(args("add", "S3", "the one that does")...).code).To(Equal(0))
+			for _, call := range [][]string{
+				{"tag", "S2", "area=docs"},
+				{"untag", "S2", "area"},
+				{"criteria", "S2", "--name", "extra", "--text", "one more"},
+				{"undepend", "S2", "--on", "S1"},
+				{"depend", "S2", "--on", "S1"},
+			} {
+				got := invoke(args(call...)...)
+				Expect(got.code).To(Equal(0), "%v: %v", call, got.err)
+			}
+			for _, call := range [][]string{
+				{"depend", "S3", "--on", "S2"},
+				{"add", "S2", "a second one"},
+			} {
+				got := invoke(args(call...)...)
+				Expect(got.code).To(Equal(2), "%v: %v", call, got.err)
+				Expect(got.err).To(MatchError(ContainSubstring("restore is what puts it back on the board")), "%v", call)
+			}
+		})
+	})
+
 	Describe("--force", func() {
 		BeforeEach(func() {
 			Expect(invoke(args("add", "S0", "no criteria")...).code).To(Equal(0))
@@ -1410,6 +1510,8 @@ results:
 			Entry("add", "add", "S9", "a title", "--force", "why"),
 			Entry("stop", "stop", "S1", "--reason", "r", "--force", "why"),
 			Entry("retract", "retract", "S1", "--force", "why"),
+			Entry("remove", "remove", "S2", "--reason", "r", "--force", "why"),
+			Entry("restore", "restore", "S2", "--reason", "r", "--force", "why"),
 			Entry("undepend", "undepend", "S1", "--on", "S0", "--force", "why"),
 			Entry("criteria", "criteria", "S0", "--name", "c", "--text", "t", "--force", "why"),
 		)
