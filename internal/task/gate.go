@@ -29,9 +29,9 @@ import (
 // it turns on what the fact is about rather than on the name (carries).
 //
 // Whether a refusal may be waived AT ALL is a third question about the same
-// kind, and two refusals answer no: a task the board does not hold, and one
-// already accepted. Neither leaves an act for an exception to let through
-// (forceable).
+// kind, and three refusals answer no: a task the board does not hold, one
+// already accepted, and one taken off the board. None of them leaves an act for
+// an exception to let through (forceable).
 
 // ErrRefused reports a gate that would not act. It is the exit-code contract's
 // refusal, as against a usage error, so a caller can tell the two apart
@@ -98,6 +98,16 @@ const (
 	// withdrawn, so no --force waives it (forceable). What the two have in
 	// common, that nobody holds the task, is what Unlapsed goes on reporting.
 	RefusalAccepted RefusalKind = "accepted"
+
+	// RefusalRemoved reports a start, a record or a close of a task that was
+	// taken off the board. Somebody decided nobody will do it, so work on it is
+	// work no total would ever count, and the way to do it after all is to say
+	// so with a restore.
+	//
+	// No --force waives it (forceable). It is raised in place of
+	// RefusalUnclaimed for RefusalAccepted's reason: a task nobody holds is
+	// started, and a start is refused here too.
+	RefusalRemoved RefusalKind = "removed"
 
 	// RefusalIncomplete reports a task whose definition says nothing about
 	// what finishing it means. A task with no acceptance criteria is refused a
@@ -186,7 +196,7 @@ const (
 // the source; a kind added there and left out here is caught when the package
 // loads, because the one table keyed by kind has to answer for every one.
 var refusalKinds = []RefusalKind{
-	RefusalUnadded, RefusalAccepted, RefusalIncomplete, RefusalBlocked, RefusalViolated,
+	RefusalUnadded, RefusalAccepted, RefusalRemoved, RefusalIncomplete, RefusalBlocked, RefusalViolated,
 	RefusalUndeclared, RefusalClaimed, RefusalUnclaimed, RefusalUncovered,
 }
 
@@ -259,6 +269,9 @@ var carries = map[RefusalKind]bool{
 	// The task is already accepted, and no --force waives that either, so there
 	// is no override of it to carry.
 	RefusalAccepted: false,
+
+	// The task was taken off the board, which no --force waives either.
+	RefusalRemoved: false,
 }
 
 // forceability is what --force may do about a refusal of one kind.
@@ -284,13 +297,15 @@ type forceability struct {
 //
 // THE PRINCIPLE: an override is an exception somebody means, and it lets
 // through an act a gate is holding up. So there has to be a judgment to take it
-// to, and an act for it to let through. Two facts leave one of those missing.
+// to, and an act for it to let through. Three facts leave one of those missing.
 // `unadded` says the board holds no such task, so there is no judgment about it
 // and no state for an exception to stand on. `accepted` says the task is done,
 // so there is no act: accepting it again changes nothing, and work on it is
 // over until the acceptance is withdrawn, which is retract's act and carries its
 // own reason. It is the reason Retract gives for its own refusal, met from the
-// other side.
+// other side. `removed` says the task was taken off the board: an exception
+// would put a claim on it that no total counts and no reader sees, and saying it
+// is to be done after all is restore's act, which carries its own reason too.
 //
 // Forcing `unadded` wrote the board a row for a task nobody added -- claimed, counted
 // in the totals, no title, `forced_over: [unadded, incomplete]` -- and a later
@@ -312,9 +327,10 @@ type forceability struct {
 // reason doubled again: a kind nobody answered for would be a gate quietly
 // waivable rather than a status reported wrongly.
 var forceable = map[RefusalKind]forceability{
-	// Each of these holds up an act on a task the board holds and nobody has
-	// accepted, so each is a judgment an override can except. What a waiver of one REACHES afterwards
-	// is the separate question (carries).
+	// Each of these holds up an act on a task the board holds, that nobody has
+	// accepted and nobody has removed, so each is a judgment an override can
+	// except. What a waiver of one REACHES afterwards is the separate question
+	// (carries).
 	RefusalIncomplete: {waivable: true},
 	RefusalBlocked:    {waivable: true},
 	RefusalUndeclared: {waivable: true},
@@ -329,6 +345,10 @@ var forceable = map[RefusalKind]forceability{
 
 	// The acceptance stands, so there is no act for an exception to let through.
 	RefusalAccepted: {instead: "the way past is retract, which is what withdraws an acceptance"},
+
+	// The task is off the board, so there is no work for an exception to let
+	// through.
+	RefusalRemoved: {instead: "the way past is restore, which is what puts a task back on the board"},
 }
 
 func init() {
@@ -410,7 +430,7 @@ func (r Refusal) Name() string {
 
 // Unwaivable is the one sentence that says no --force reaches this refusal, and
 // what gets past it instead. It is empty for every refusal a --force waives,
-// which is all but two of them (forceable).
+// which is all but three of them (forceable).
 //
 // It is said wherever such a refusal is printed, for the reason every reading of
 // an override says how far that override reaches: a reader is told to copy the
@@ -489,19 +509,23 @@ func (f Folded) Board() Board { return f.board }
 // at once: an implementer meeting three of them needs all three in front of it
 // rather than one per round trip, and used to have to name one per invocation.
 // What it waives is what is standing in front of THIS act; what a waiver reaches
-// afterwards is carries. A start of a task the board does not hold, and of one
-// already accepted, is refused with or without the flag (forceable).
+// afterwards is carries. A start of a task the board does not hold, of one
+// already accepted, and of one that was removed is refused with or without the
+// flag (forceable).
 // The order runs from the reasons a reader can do nothing about to the ones
-// they can: that the task is not on the board or is already done, that nobody
-// said what finishing it means, what it waits for, and who holds it.
+// they can: that the task is not on the board, is already done or was removed,
+// that nobody said what finishing it means, what it waits for, and who holds it.
 func StartRefusals(b Board, id string) []Refusal {
 	var out []Refusal
 	if !b.Declares(id) {
 		out = append(out, Refusal{Kind: RefusalUnadded, Msg: fmt.Sprintf(
 			"the board holds no task %s, so there is nothing to start", id)})
 	}
-	if b.Status(id) == StatusDone {
+	switch b.Status(id) {
+	case StatusDone:
 		out = append(out, alreadyAccepted(id, "start"))
+	case StatusRemoved:
+		out = append(out, wasRemoved(id, "start"))
 	}
 	if def, _ := b.Def(id); len(def.Criteria) == 0 {
 		out = append(out, Refusal{Kind: RefusalIncomplete, Msg: id +
@@ -531,9 +555,9 @@ func StartRefusals(b Board, id string) []Refusal {
 // log and nothing in the act answers. Pass none to ask what the board alone
 // says, which is what Unlapsed and a report do.
 //
-// A task already accepted is refused as that and not as unclaimed, and the rest
-// of the list is still asked: Unlapsed reads it to say which of the overrides an
-// acceptance was made over still hold.
+// A task already accepted is refused as that and not as unclaimed, as is a
+// removed one, and the rest of the list is still asked: Unlapsed reads it to say
+// which of the overrides an acceptance was made over still hold.
 //
 // `uncovered` is one --force waives: the way past a criterion nobody answered is
 // an answer, which the log keeps and a reader can weigh, and the hatch is there
@@ -553,6 +577,8 @@ func CloseRefusals(b Board, id string, recording []Result) []Refusal {
 	case StatusInProgress:
 	case StatusDone:
 		out = append(out, alreadyAccepted(id, "accept"))
+	case StatusRemoved:
+		out = append(out, wasRemoved(id, "accept"))
 	default:
 		out = append(out, Refusal{Kind: RefusalUnclaimed, Msg: fmt.Sprintf(
 			"%s is %s and nobody is working on it, so there is no work to accept", id, statusName(status))})
@@ -583,11 +609,18 @@ func alreadyAccepted(id, act string) Refusal {
 		"%s is already accepted, so there is nothing to %s", id, act)}
 }
 
+// wasRemoved is the refusal the same three raise about a task taken off the
+// board.
+func wasRemoved(id, act string) Refusal {
+	return Refusal{Kind: RefusalRemoved, Msg: fmt.Sprintf(
+		"%s was removed from the board, so there is nothing to %s", id, act)}
+}
+
 // RecordRefusals is every reason a result may not be recorded against a task:
 // whether there is work in progress to record it against. It is the acceptance
 // gate's first question asked at the earlier moment, and it is the whole of the
-// list: a task already accepted is refused as that, and any other nobody is
-// working on as unclaimed.
+// list: a task already accepted is refused as that, a removed one as that, and
+// any other nobody is working on as unclaimed.
 //
 // Nothing else record could ask belongs here. A dependency that is not done, a
 // criterion nobody has written, an answer that contradicts yesterday's: none of
@@ -598,10 +631,11 @@ func alreadyAccepted(id, act string) Refusal {
 //
 // The refusal is the one the acceptance gate raises, under the one name both
 // verbs' question has: whether anybody is working on the task is one fact
-// (RefusalUnclaimed), and so is whether it is accepted (RefusalAccepted). One
-// name is not one waiver -- unclaimed does not carry, because accepting work
-// nobody did is a judgment of its own (carries) -- and the name is what keeps
-// the two verbs agreeing about what a claim IS.
+// (RefusalUnclaimed), and so are whether it is accepted (RefusalAccepted) and
+// whether it was removed (RefusalRemoved). One name is not one waiver --
+// unclaimed does not carry, because accepting work nobody did is a judgment of
+// its own (carries) -- and the name is what keeps the two verbs agreeing about
+// what a claim IS.
 func RecordRefusals(b Board, id string) []Refusal {
 	var out []Refusal
 	// The status and not a claimant on the state, as in CloseRefusals: the
@@ -611,6 +645,8 @@ func RecordRefusals(b Board, id string) []Refusal {
 	case StatusInProgress:
 	case StatusDone:
 		out = append(out, alreadyAccepted(id, "record a result against"))
+	case StatusRemoved:
+		out = append(out, wasRemoved(id, "record a result against"))
 	default:
 		out = append(out, Refusal{Kind: RefusalUnclaimed, Msg: fmt.Sprintf(
 			"%s is %s and nobody is working on it, so there is no work to record a result against", id, statusName(status))})
@@ -1039,7 +1075,7 @@ func begun(s Status) bool {
 	switch s {
 	case StatusInProgress, StatusShipped, StatusDone:
 		return true
-	case statusUnadded, StatusDraft, StatusBlocked, StatusReady:
+	case statusUnadded, StatusDraft, StatusBlocked, StatusReady, StatusRemoved:
 		return false
 	default:
 		return false
@@ -1081,6 +1117,102 @@ func Retract(l *Log, d Folded, id, actor, reason string) (Retraction, error) {
 		return Retraction{}, err
 	}
 	return Retraction{Task: id, Dependents: StartedDependents(d.board, id)}, nil
+}
+
+// Remove takes a task off the board, because nobody is going to do it.
+//
+// The task and everything recorded about it stay in the log. What the event
+// changes is that the task is counted nowhere, that nothing may be started,
+// recorded or accepted on it, and that nothing may come to depend on it, until
+// a Restore says otherwise.
+//
+// Only a task nobody has begun can be removed. One somebody holds has a claim to
+// give up first, which is Stop's act. One that has been accepted is work that
+// happened, and taking it off the board would hide it from every total that is
+// there to count it. One that a live task depends on would leave that task
+// waiting for ever on something nobody will finish, so every such task is named.
+//
+// Work that has merged happened too, and nothing gets past that refusal: Retract
+// withdraws an acceptance, and no act withdraws a merge. It is asked of the
+// shipments the log holds (State.Merged) and not of the status, which a start
+// moves off StatusShipped. It is asked ahead of the claim and the acceptance,
+// whose messages name an act that would not help here.
+//
+// As with Retract's, none of these refusals has a name and no force reaches
+// them. There is no gate to get past: each says that what the event would record
+// is not so.
+func Remove(l *Log, d Folded, id, actor, reason string) error {
+	if strings.TrimSpace(reason) == "" {
+		return errors.New("removing a task records why nobody will do it, and no reason was given")
+	}
+	return moved(l, d, Event{Task: id, Kind: Removed, Actor: actor, Reason: reason}, func() string {
+		state, status := d.board.State(id), d.board.Status(id)
+		switch {
+		case status == StatusRemoved:
+			return Safe(id) + " is already removed"
+		case state.Merged:
+			return fmt.Sprintf("%s is %s, and removing it would hide work that has merged from every total: no verb takes merged work off the board",
+				Safe(id), status)
+		case status == StatusInProgress:
+			return fmt.Sprintf("%s is %s and held by %s, so there is work under way: stop gives up the claim, and then it can be removed",
+				Safe(id), status, claimantName(state.Claimant))
+		case status == StatusDone:
+			return fmt.Sprintf("%s is %s, and removing it would hide accepted work from every total: withdrawing an acceptance is the retract verb",
+				Safe(id), status)
+		}
+		waiting := slices.DeleteFunc(d.board.Dependents(id), func(dependent string) bool {
+			return d.board.Status(dependent) == StatusRemoved
+		})
+		if len(waiting) == 0 {
+			return ""
+		}
+		return fmt.Sprintf("%s cannot be removed while these depend on it: %s; undepend drops the edge, or remove them first",
+			Safe(id), strings.Join(waiting, ", "))
+	})
+}
+
+// Restore puts a removed task back on the board, where its definition says: a
+// draft, blocked or ready. What it is and the results recorded against it are as
+// they were, the removal having changed neither.
+//
+// It is refused while a task it depends on is removed, naming every one, which
+// is the other half of what Remove asks about its dependents: whichever of the
+// two moves, no live task is left depending on a removed one.
+func Restore(l *Log, d Folded, id, actor, reason string) error {
+	if strings.TrimSpace(reason) == "" {
+		return errors.New("restoring a task records why somebody will do it after all, and no reason was given")
+	}
+	return moved(l, d, Event{Task: id, Kind: Restored, Actor: actor, Reason: reason}, func() string {
+		if status := d.board.Status(id); status != StatusRemoved {
+			return fmt.Sprintf("%s is %s and was not removed, so there is nothing to restore", Safe(id), statusName(status))
+		}
+		def, _ := d.board.Def(id)
+		gone := slices.DeleteFunc(def.Dependencies, func(on string) bool {
+			return d.board.Status(on) != StatusRemoved
+		})
+		if len(gone) == 0 {
+			return ""
+		}
+		return fmt.Sprintf("%s cannot be restored while it depends on these, which are removed: %s; restore them first, or undepend drops the edge",
+			Safe(id), strings.Join(spellings(d.board, gone), ", "))
+	})
+}
+
+// moved is what taking a task off the board and putting it back share: the call
+// itself is checked first, so a malformed one is not reported as a refusal; then
+// why says what stands in the way, empty where nothing does; and the event is
+// appended at the tip the board was read at.
+func moved(l *Log, d Folded, e Event, why func() string) error {
+	if err := named(e.Task, e.Actor); err != nil {
+		return err
+	}
+	if err := d.board.Validate([]Event{e}); err != nil {
+		return err
+	}
+	if no := why(); no != "" {
+		return fmt.Errorf("%w: %s", ErrRefused, no)
+	}
+	return l.AppendAt(d.tip, e)
 }
 
 // Depend declares that a task waits on the ones it names, refusing an edge
@@ -1154,10 +1286,11 @@ func Unlapsed(b Board, id string) []string {
 		return nil
 	}
 	raised := slices.Concat(StartRefusals(b, id), RecordRefusals(b, id), CloseRefusals(b, id, nil))
-	// Nobody is working on a done task either, and the gates say so as accepted.
-	// The condition an unclaimed override was taken over has not changed, so an
-	// acceptance of work nobody held goes on being reported.
-	if b.Status(id) == StatusDone {
+	// Nobody is working on a done task or a removed one either, and the gates
+	// say so as accepted and as removed. The condition an unclaimed override was
+	// taken over has not changed, so an acceptance of work nobody held goes on
+	// being reported.
+	if status := b.Status(id); status == StatusDone || status == StatusRemoved {
 		raised = append(raised, Refusal{Kind: RefusalUnclaimed})
 	}
 	var standing []string

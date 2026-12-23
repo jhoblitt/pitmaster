@@ -98,6 +98,12 @@ type State struct {
 	// that was made against something else.
 	CriteriaPin string
 
+	// Merged reports that the log holds a Shipped event for the task, whatever
+	// has happened to it since. Status does not say so for long: a start takes a
+	// shipped task out of StatusShipped. Nothing clears it, because nothing
+	// un-ships (reconcile.go, Sync).
+	Merged bool
+
 	// Removal is what the latest Removed event says, and empty once a Restored
 	// one has answered it. It speaks for a task whose Status is StatusRemoved.
 	Removal Removal
@@ -272,11 +278,13 @@ func (f *folding) record(e *Event) {
 		if e.Overrides != "" && !slices.Contains(f.state.ForcedOver, e.Overrides) {
 			f.state.ForcedOver = append(f.state.ForcedOver, e.Overrides)
 		}
+	case Shipped:
+		f.state.Merged = true
 	case Removed:
 		f.state.Removal = Removal{Actor: e.Actor, Reason: e.Reason}
 	case Restored:
 		f.state.Removal = Removal{}
-	case Added, Depended, Undepended, CriteriaSet, Tagged, Untagged, Stopped, Recorded, Shipped, Retracted:
+	case Added, Depended, Undepended, CriteriaSet, Tagged, Untagged, Stopped, Recorded, Retracted:
 		// These carry nothing about where the task stands beyond the status
 		// the table decides and the definition the other table writes.
 	}
