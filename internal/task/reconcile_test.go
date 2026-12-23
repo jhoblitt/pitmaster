@@ -661,6 +661,27 @@ var _ = Describe("Sync", func() {
 		Expect(lk.asked).To(Equal([]string{"V22"}))
 	})
 
+	It("records nothing for a removed task and goes on to the next, and records it once it is restored", func() {
+		register(l, "V22")
+		register(l, "V23")
+		recAppend(l, removed("V22", "nobody will do it"))
+		lk.byTask["V22"] = []task.PR{recPR(669)}
+		lk.byTask["V23"] = []task.PR{recPR(670)}
+
+		appended, err := task.Sync(l, lk, recSince)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(appended).To(HaveLen(1))
+		Expect(appended[0].Task).To(Equal("V23"))
+		Expect(lk.asked).To(Equal([]string{"V23"}))
+		Expect(stateOf(l, "V22").Status).To(Equal(task.StatusRemoved))
+
+		recAppend(l, restored("V22"))
+		appended, err = task.Sync(l, lk, recSince)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(appended).To(HaveLen(1))
+		Expect(stateOf(l, "V22").Status).To(Equal(task.StatusShipped))
+	})
+
 	It("is an error, with nothing written, when the lookup cannot answer", func() {
 		register(l, "V22")
 		lk.err = errors.New("the forge said no")
@@ -705,6 +726,13 @@ var _ = Describe("Reconcile", func() {
 			lk.misnamed = []task.Misnamed{{PR: recPR(800), Named: []string{"F41x"}}}
 			f := recOne(recReconcile(recRecords(), lk), task.FindingAbsent)
 			Expect(f.Msg).To(ContainSubstring("F41x"))
+		})
+
+		It("says which of them were removed, a removed task being on no board either", func() {
+			lk.misnamed = []task.Misnamed{{PR: recPR(800), Named: []string{"s13", "V99"}}}
+			f := recOne(recReconcile(recRecords(removed("S13", "r")), lk), task.FindingAbsent)
+			Expect(f.Level()).To(Equal(task.SeverityError))
+			Expect(f.Msg).To(ContainSubstring(`names "s13", "V99", and no task of that name is on this board, "s13" having been removed from it`))
 		})
 
 		It("names the repository a pull request merged in, so three repositories' numbers cannot be confused", func() {
@@ -757,6 +785,23 @@ var _ = Describe("Reconcile", func() {
 			Expect(recReconcile(task.Records{}, lk)).To(HaveLen(1))
 			Expect(lk.unknown).To(Equal(0))
 			Expect(lk.asked).To(BeEmpty())
+		})
+	})
+
+	Describe("a removed task", func() {
+		// The override is one a live task is reported for: the record was made
+		// against work nobody held, and nobody holds it still.
+		It("is not one there is anything to report about", func() {
+			over := task.Event{Task: "S13", Kind: task.Forced, Actor: "specs", Overrides: "unclaimed", Reason: "r"}
+			Expect(recKinds(recReconcile(recRecords(over), lk))).To(Equal([]task.FindingKind{task.FindingForced}))
+			Expect(recReconcile(recRecords(over, removed("S13", "r")), lk)).To(BeEmpty())
+		})
+
+		It("leaves nothing to check where every task is one, which is an error as an empty board is", func() {
+			findings := recReconcile(recRecords(removed("V22", "r"), removed("V23", "r"), removed("S13", "r")), lk)
+			Expect(recKinds(findings)).To(Equal([]task.FindingKind{task.FindingVacuous}))
+			Expect(findings[0].Msg).To(ContainSubstring("every task this log holds was removed"))
+			Expect(task.ExitCode(findings)).To(Equal(1))
 		})
 	})
 
@@ -872,6 +917,19 @@ var _ = Describe("Reconcile", func() {
 				CriteriaPin: task.CriteriaPin("V22", checked()),
 			}
 			Expect(recOf(recReconcile(recRecords(retracted(again)...), lk), task.FindingDependent)).To(BeEmpty())
+		})
+
+		// The removal takes the edge away and the restore brings the task back
+		// with nobody having judged it again, so an edge declared once more
+		// meets the same withdrawn judgment.
+		It("goes on reporting it when the task has been removed and restored since", func() {
+			back := retracted(
+				task.UndependEvent("V23", []string{"V22"}, "the owner", ""),
+				task.Event{Task: "V22", Kind: task.Stopped, Actor: "the owner", Reason: "the plan changed"},
+				removed("V22", "the plan changed"), restored("V22"),
+				task.DependEvent("V23", []string{"V22"}, "the owner", ""),
+			)
+			Expect(recOne(recReconcile(recRecords(back...), lk), task.FindingDependent).Task).To(Equal("V23"))
 		})
 
 		It("reports nothing about a claim given up, which no dependent was released by", func() {

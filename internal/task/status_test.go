@@ -2,6 +2,7 @@ package task_test
 
 import (
 	"bytes"
+	"slices"
 	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -166,6 +167,105 @@ var _ = Describe("the board's rendering", func() {
 			Expect(c.Unadded).To(Equal(1))
 			Expect(c.Draft+c.Blocked+c.Ready+c.InProgress+c.Shipped+c.Done+c.Unadded).
 				To(Equal(c.Tasks), "a board that loses a task is the failure the design refuses")
+		})
+	})
+
+	Describe("the tasks taken off the board", func() {
+		var (
+			with, without []task.Event
+			fresh         task.Freshness
+		)
+
+		BeforeEach(func() {
+			without = []task.Event{
+				tagged("S1", "the base", map[string]string{"unit": "S"}),
+				act("S1", task.Started), act("S1", task.Closed),
+				tagged("T-9", "under way", map[string]string{"unit": "T"}),
+				act("T-9", task.Started),
+			}
+			with = append(slices.Clone(without),
+				tagged("T-10", "the retired-shard check", map[string]string{"unit": "T"}),
+				tagged("V22", "the only task of its unit", map[string]string{"unit": "V", "area": "docs"}),
+				task.Event{Task: "T-10", Kind: task.Forced, Actor: "specs", Overrides: "unclaimed", Reason: "r"},
+				removed("T-10", "no shard was ever retired"), removed("V22", "V23 does it\x1b[2K"),
+			)
+			fresh = task.Freshness{Origin: task.Origin{State: task.OriginInStep}}
+		})
+
+		It("are in no total, no percentage, no bar and no group, and are counted on a line of their own", func() {
+			Expect(rendered(task.Fold(with), task.RenderOpts{Output: task.OutputText, Freshness: fresh})).To(Equal(
+				`board  ████████████████████░░░░░░░░░░░░░░░░░░░░  1 of 2 accepted (50%), 0 merged and unaccepted, 1 in progress
+origin   in step, as this copy last heard
+sync     no shipment recorded
+removed  2 tasks
+
+  S  ██████████████████████████████  1/1
+  T  ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  0/1  +1 in progress
+
+  █ accepted   ▒ shipped, not accepted   ░ not accepted
+`))
+		})
+
+		It("are listed under that line with why, where the rows are asked for", func() {
+			out := rendered(task.Fold(with), task.RenderOpts{Output: task.OutputText, Detail: true, Freshness: fresh})
+			Expect(out).To(ContainSubstring(`
+removed  2 tasks
+  T-10  the retired-shard check    no shard was ever retired
+  V22   the only task of its unit  V23 does it\x1b[2K
+
+  S  `))
+			Expect(out).To(HaveSuffix(`
+S
+  █ S1   done         the base
+
+T
+  ░ T-9  in_progress  under way  specs
+
+`), "and in no group's rows")
+		})
+
+		// What the board says with none removed is what it said before anything
+		// could be, down to the width of the labels.
+		It("add nothing to a board that has none", func() {
+			Expect(rendered(task.Fold(without), task.RenderOpts{Output: task.OutputText, Detail: true, Freshness: fresh})).To(Equal(
+				`board  ████████████████████░░░░░░░░░░░░░░░░░░░░  1 of 2 accepted (50%), 0 merged and unaccepted, 1 in progress
+origin  in step, as this copy last heard
+sync    no shipment recorded
+
+  S  ██████████████████████████████  1/1
+  T  ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  0/1  +1 in progress
+
+  █ accepted   ▒ shipped, not accepted   ░ not accepted
+
+S
+  █ S1   done         the base
+
+T
+  ░ T-9  in_progress  under way  specs
+
+`))
+		})
+
+		It("are narrowed with the rest by the tags a caller names", func() {
+			narrowed := task.NewView(task.Fold(with), task.RenderOpts{
+				Output: task.OutputText, Tags: []task.Tag{{Key: "unit", Value: "V"}},
+			})
+			Expect(narrowed.Removed).To(Equal([]task.RemovedRow{
+				{ID: "V22", Title: "the only task of its unit", Reason: "V23 does it\x1b[2K"},
+			}))
+			Expect(narrowed.Groups).To(BeEmpty())
+			Expect(narrowed.Totals).To(Equal(task.Counts{Removed: 1}))
+
+			Expect(rendered(task.Fold(with), task.RenderOpts{
+				Output: task.OutputText, Tags: []task.Tag{{Key: "unit", Value: "S"}},
+			})).NotTo(ContainSubstring("removed"))
+		})
+
+		It("are counted apart from every other total, the overrides included", func() {
+			want := task.NewView(task.Fold(without), task.RenderOpts{Output: task.OutputText}).Totals
+			Expect(want.Removed).To(BeZero())
+			want.Removed = 2
+			Expect(task.NewView(task.Fold(with), task.RenderOpts{Output: task.OutputText}).Totals).To(Equal(want))
 		})
 	})
 

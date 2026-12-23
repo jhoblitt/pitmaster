@@ -34,7 +34,9 @@ task is simply a pull request, and sync has nothing to record for one.
 
 Only tasks the log already holds events for are looked up. A merged pull
 request naming a task nobody registered is not a registration this verb may
-invent; it is what reconcile reports as naming a task on no board.`,
+invent; it is what reconcile reports as naming a task on no board. One naming a
+removed task is the same: nothing is recorded for it, and the run goes on. A
+sync after a restore records it.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			l, d, err := opened(v)
@@ -87,10 +89,11 @@ func newReconcileCmd(v *viper.Viper) *cobra.Command {
 
 It reports DISAGREEMENT and never absence. A merged pull request whose trailer
 names a task on no board is an error, because the body asserts a task the
-board says does not exist -- a mistyped id, usually. As warnings it reports the
-questions for a human: work merged and unaccepted, criteria that moved since
-the acceptance pinned them, an override that has not lapsed, a withdrawn
-judgment somebody had already built on.
+board says does not exist -- a mistyped id, usually, or a task that was removed,
+which the message says. As warnings it reports the questions for a human: work
+merged and unaccepted, criteria that moved since the acceptance pinned them, an
+override that has not lapsed, a withdrawn judgment somebody had already built
+on.
 
 What it does NOT report, and will not:
 
@@ -105,8 +108,8 @@ What it does NOT report, and will not:
     release note, not a claim.
 
 It exits 1 where any finding is at or above error severity, and also where the
-log holds no task at all: finding nothing to check is not finding nothing
-wrong.
+log holds no task at all or only removed ones: finding nothing to check is not
+finding nothing wrong.
 
 It reads only: it writes no event, and the shipments it reasons about are
 sync's to record.`,
@@ -192,7 +195,8 @@ The judgment: a trailer that is there parses, every task it names is on the
 board, each one's claim is live, and each one's prerequisites have reached
 their release. A shipment or an acceptance satisfies the claim test as well as
 a live claim does, since a follow-up naming a task that finished before the
-log existed must pass.
+log existed must pass. A removed task is not on the board, and the finding says
+it was removed.
 
 Task: none plan passes, the category saying what the merge was instead, since
 the word alone says nothing about it; parentheses are for a category that holds

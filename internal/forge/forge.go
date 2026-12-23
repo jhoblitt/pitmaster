@@ -91,9 +91,10 @@ type Options struct {
 	// did not exist yet.
 	Since time.Time
 
-	// Known are the ids the board holds: every id a definition declares and
-	// every id the log has registered. A trailer naming an id that is not one
-	// of these names a task nothing on the board holds.
+	// Known are the ids on the board: every id a definition declares and every
+	// id the log has registered, but the ones the log has removed. A trailer
+	// naming an id that is not one of these names a task that is not on the
+	// board.
 	//
 	// Both halves, because the two readers disagree otherwise. task.Sync looks
 	// up the tasks the LOG holds events for, so a lookup knowing only the

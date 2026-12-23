@@ -85,7 +85,9 @@ changes nothing and feeding the same one again is a duplicate-id error rather
 than an update. An update is depend, undepend, criteria, tag or untag.
 
 Ids are compared case-insensitively: a board that holds T-9 may not also hold
-t-9, and the spelling given here is the one everything echoes back.`,
+t-9, and the spelling given here is the one everything echoes back. A removed
+task is still a task the board holds, so its id is not free either: restore is
+what brings it back.`,
 		Args: cobra.MaximumNArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			who, err := actor(v)
@@ -198,7 +200,8 @@ may start -- not merged, not shipped, done. The id must be one the board
 already holds, because an edge to an id nothing declares holds the task for
 ever with nothing naming what is missing, and an edge that would close a cycle
 is refused where it is written rather than reported later by something that
-reads the graph.
+reads the graph. An edge onto a removed task is refused too, nobody being about
+to finish it: restore it first.
 
 --on is repeatable, and every edge it names is written in one act: either all
 of them or none. It is repeated rather than given as one comma-separated

@@ -123,6 +123,14 @@ defined: true
 `))
 		})
 
+		It("reports a removed task as removed, and the rest of it as it was", func() {
+			events := []task.Event{withCriteria("V22", "c")}
+			live := shown(task.Fold(events), "V22")
+			Expect(live).To(ContainSubstring("state: ready\n"))
+			Expect(shown(task.Fold(append(events, removed("V22", "nobody will do it"))), "V22")).
+				To(Equal(strings.Replace(live, "state: ready", "state: removed", 1)))
+		})
+
 		It("answers about the task the id names, whatever case it was typed in", func() {
 			Expect(shown(board, "t-9")).To(Equal(shown(board, "T-9")),
 				"the defined spelling is what is echoed back")
@@ -333,6 +341,49 @@ defined: true
 			Expect(l.Totals.Draft+l.Totals.Blocked+l.Totals.Ready+l.Totals.InProgress+
 				l.Totals.Shipped+l.Totals.Done+l.Totals.Unadded).To(Equal(l.Totals.Tasks),
 				"a board that loses a task is the failure the design refuses")
+		})
+
+		It("writes every count, the ones of nothing included", func() {
+			Expect(listed(task.Fold(nil))).To(ContainSubstring(`totals:
+  tasks: 0
+  unadded: 0
+  draft: 0
+  blocked: 0
+  ready: 0
+  in_progress: 0
+  shipped: 0
+  done: 0
+  forced: 0
+  removed: 0
+`))
+		})
+
+		It("lists a removed task as one, and counts it in a total the others leave out", func() {
+			out := listed(task.Fold([]task.Event{
+				withCriteria("T-9", "c"), withCriteria("V22", "c"), removed("V22", "nobody will do it"),
+			}))
+			Expect(out).To(ContainSubstring("  - id: V22\n    title: V22\n    state: removed\n    defined: true\n"))
+			Expect(out).To(ContainSubstring(`totals:
+  tasks: 1
+  unadded: 0
+  draft: 0
+  blocked: 0
+  ready: 1
+  in_progress: 0
+  shipped: 0
+  done: 0
+  forced: 0
+  removed: 1
+`))
+		})
+
+		It("counts a forced task once it is removed under removed alone", func() {
+			var l task.Listing
+			Expect(yaml.Unmarshal([]byte(listed(task.Fold([]task.Event{
+				withCriteria("T-9", "c"), act("T-9", task.Forced),
+				withCriteria("V22", "c"), act("V22", task.Forced), removed("V22", "nobody will do it"),
+			}))), &l)).To(Succeed())
+			Expect(l.Totals).To(Equal(task.Counts{Tasks: 1, Ready: 1, Forced: 1, Removed: 1}))
 		})
 
 		It("carries no bar, no legend and no picture", func() {

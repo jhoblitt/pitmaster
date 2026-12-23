@@ -407,16 +407,18 @@ func WriteSpec(w io.Writer, b Board, id string) error {
 // one fact that disagree the first time --group-by names something else.
 type Listing struct {
 	// Tasks are every task the log holds, in id order, the ones no definition
-	// added included. Losing state quietly is the failure this design refuses
-	// everywhere, so a task with events and no definition is a row here with
-	// `defined: false` rather than a row that is not there.
+	// added and the ones taken off the board included. Losing state quietly is
+	// the failure this design refuses everywhere, so a task with events and no
+	// definition is a row here with `defined: false`, and a removed one a row
+	// with `state: removed`, rather than a row that is not there.
 	Tasks []Row `yaml:"tasks"`
 
 	// Totals are the counts, which a caller could add up itself and should not
 	// have to. They are a total function of the frozen status set (status.go,
 	// Counts.add, which panics rather than leaving one uncounted), so a caller
 	// that reads them cannot miscount a status it has not heard of, and one that
-	// counted the rows by hand would.
+	// counted the rows by hand would -- the removed ones among them, which are
+	// in `removed` and in no other count.
 	Totals Counts `yaml:"totals"`
 
 	// Freshness is how current the board is, and a caller needs it more than a

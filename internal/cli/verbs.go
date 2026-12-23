@@ -77,10 +77,10 @@ func newStartCmd(v *viper.Viper) *cobra.Command {
 		Short: "start a task, and print its brief",
 		Long: `start records that this actor has taken up a task.
 
-The gate refuses a task the board does not hold, one already accepted, one
-nobody has written criteria for, one whose dependencies are not done, and one
-somebody else is already working on. Every refusal it raised is printed with the name an
-override records it under.
+The gate refuses a task the board does not hold, one already accepted, one that
+was removed, one nobody has written criteria for, one whose dependencies are not
+done, and one somebody else is already working on. Every refusal it raised is
+printed with the name an override records it under.
 
 A start that lands prints the task's brief, which is what show prints: a
 re-dispatched implementer is never locked out of a brief by the claim it
@@ -92,11 +92,13 @@ reason is the flag's value, so a force always carries one. A --force on a start
 the gate refuses nothing about is an error: there would be nothing to override,
 and a flag that recorded nothing would read as an override the log holds.
 
-It does not waive unadded or accepted, and a start of either task is refused
-with the flag exactly as it is without it. A task the board does not hold is not
-a judgment anybody can take an exception to, and the way past is add -- the one
-act that makes a task exist. A task already accepted has no work to take up, and
-the way past is retract, which is what withdraws an acceptance.
+It does not waive unadded, accepted or removed, and a start of such a task is
+refused with the flag exactly as it is without it. A task the board does not
+hold is not a judgment anybody can take an exception to, and the way past is add
+-- the one act that makes a task exist. A task already accepted has no work to
+take up, and the way past is retract, which is what withdraws an acceptance. A
+removed one is work nobody is to do, and the way past is restore, which says
+somebody will.
 
 Only a dependency's override reaches the acceptance gate. blocked and undeclared
 are about another task, which nothing done here changes, so a dependency forced
@@ -212,7 +214,8 @@ answer against unheld work and not accepting it, so the close asks again.
 
 It refuses a task already accepted, as accepted, and no --force waives that: a
 result recorded there would replace an answer the acceptance was judged on.
-retract withdraws the acceptance, and the task takes results again after it.
+retract withdraws the acceptance, and the task takes results again after it. A
+removed task is refused the same way, as removed, and restore is the way past.
 
 Nothing else is refused. A result names a criterion the task declares, says
 something, and names a tree the repository holds if it names one at all;
@@ -309,7 +312,9 @@ asked here whatever an earlier act waived.
 
 It does not waive accepted. A task already done has nothing left to accept, so a
 second close is refused with or without the flag and writes nothing: retract is
-what withdraws an acceptance, and the task can be closed again after it.
+what withdraws an acceptance, and the task can be closed again after it. Nor
+does it waive removed: restore puts the task back on the board, where it can be
+started and closed.
 
 Nothing here judges an answer. exit: 0 is as acceptable to the gate as exit:
 1, and what checks the answers is a person reading them before closing.`,
@@ -576,6 +581,103 @@ be taking it.`,
 	return cmd
 }
 
+// newRemoveCmd takes a task off the board.
+func newRemoveCmd(v *viper.Viper) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "remove <id>",
+		Short: "take a task nobody will do off the board, keeping its history",
+		Long: `remove records that nobody is going to do a task.
+
+The task leaves the totals, the percentage, the bars and the groups, where it
+would otherwise count as unfinished for ever, and status says how many were
+removed. Nothing is erased: what the task is and everything that happened to it
+stay in the log, where show and history read them, and restore puts it back.
+
+It is for a task nobody has begun. It is refused, exit 1, for one that
+
+  - is in progress: stop gives up the claim first;
+  - has been accepted, that being work that happened, which taking it off the
+    board would hide. retract is what withdraws an acceptance;
+  - has had work merge, whatever its state is now. That happened too, nothing
+    withdraws it, and the task stays on the board;
+  - is removed already;
+  - something on the board depends on, naming every such task: they would wait
+    on it for ever. undepend drops the edge, or remove them first.
+
+There is no --force here. Merged work has no way off the board, and what gets
+past any of the others is an act of its own.
+
+A removed task takes no start, no result and no close, and nothing may come to
+depend on it. The verbs that say what a task is -- depend, undepend, criteria,
+tag and untag -- still work on it.`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			id := args[0]
+			who, err := actor(v)
+			if err != nil {
+				return err
+			}
+			why, err := required(v, "reason", "removing a task records why nobody will do it")
+			if err != nil {
+				return err
+			}
+			l, d, err := opened(v)
+			if err != nil {
+				return err
+			}
+			if err := task.Remove(l, d, id, who, why); err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "removed %s from the board: %s\n", defined(d.Board(), id), why)
+			return nil
+		},
+	}
+	cmd.Flags().String("reason", "", "why nobody will do the task (PITMASTER_REASON)")
+	return cmd
+}
+
+// newRestoreCmd puts a removed task back on the board.
+func newRestoreCmd(v *viper.Viper) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "restore <id>",
+		Short: "put a removed task back on the board",
+		Long: `restore undoes a remove, as its own recorded act.
+
+The task goes back where its definition says: a draft where nobody has written
+criteria, blocked where something it depends on is not done, and ready
+otherwise. Its title, tags, criteria and dependencies, and every result recorded
+against it, are as they were.
+
+It is refused, exit 1, for a task that was not removed, and for one that depends
+on a task still removed, naming every such task: it would wait on them for ever.
+Restore those first, or drop the edge with undepend, which works on a removed
+task.`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			id := args[0]
+			who, err := actor(v)
+			if err != nil {
+				return err
+			}
+			why, err := required(v, "reason", "restoring a task records why somebody will do it after all")
+			if err != nil {
+				return err
+			}
+			l, d, err := opened(v)
+			if err != nil {
+				return err
+			}
+			if err := task.Restore(l, d, id, who, why); err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "restored %s to the board: %s\n", defined(d.Board(), id), why)
+			return nil
+		},
+	}
+	cmd.Flags().String("reason", "", "why somebody will do the task after all (PITMASTER_REASON)")
+	return cmd
+}
+
 // newStatusCmd renders the board.
 func newStatusCmd(v *viper.Viper) *cobra.Command {
 	cmd := &cobra.Command{
@@ -595,10 +697,16 @@ that, a row for every task beneath its group. The rows are asked for because
 they are the part that grows with every task the board gains, and the summary
 is what this is run for.
 
+A removed task is in no count, no percentage, no bar and no group. Where any
+were removed a line of the summary says how many, and --detail lists them under
+it with the reason each was removed for.
+
 The flood bar is a picture, not data, so --output yaml is what a caller reads:
 every task the log holds, flat and in id order, with its own tags, the state
 the log says it is in and the counts. It carries every task whether or not
---detail is given, a caller having asked for the tasks by asking for it.
+--detail is given, a caller having asked for the tasks by asking for it. A
+removed task is there too, as state: removed, and is counted in totals.removed
+and in no other total.
 
 --tag <key>=<value> narrows the board to the tasks carrying that tag,
 repeatable and ANDed. It names which tasks are being asked about rather than
@@ -757,7 +865,8 @@ a renderer does in a second.
 
 The graph comes from the log, like every other reading. Nothing parses
 anything, and nothing in the repository's files is consulted: the edges are the
-dependencies depend and undepend wrote.
+dependencies depend and undepend wrote. A removed task is left out, and the
+edges it holds with it.
 
 --language is mermaid, the default, or dot. It is a language and not a
 rendering, which is why this verb has no --output: yaml and text are two
@@ -1069,7 +1178,7 @@ the branch the verbs were already told about.`,
 // another flag.
 func addForceFlag(cmd *cobra.Command) {
 	cmd.Flags().String("force", "",
-		"waive what this verb refuses, recording each refusal by name and this as the reason; nothing waives unadded or accepted")
+		"waive what this verb refuses, recording each refusal by name and this as the reason; nothing waives unadded, accepted or removed")
 }
 
 // forced reads the override the call carries.

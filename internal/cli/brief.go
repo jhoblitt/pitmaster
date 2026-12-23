@@ -21,12 +21,13 @@ import (
 //
 // Every value here comes out of the log, which is a branch people push to. The
 // free-form ones -- a title, a claimant, a criterion's text and its command, a
-// tag's value -- go through task.Whole before they reach the terminal, never a
-// bare %s (task/status.go, THE RULE). Whole rather than Shown because this is
-// the rendering somebody decides what to do next from: a title cut at the bound
-// is half a statement and a command cut at it cannot be run. The gate lines
-// below keep the bound, each being one sentence of a list, and the name an
-// override records sits after the value there, where a cut cannot reach it.
+// tag's value, why a task was removed -- go through task.Whole before they reach
+// the terminal, never a bare %s (task/status.go, THE RULE). Whole rather than
+// Shown because this is the rendering somebody decides what to do next from: a
+// title cut at the bound is half a statement and a command cut at it cannot be
+// run. The gate lines below keep the bound, each being one sentence of a list,
+// and the name an override records sits after the value there, where a cut cannot
+// reach it.
 //
 // The constrained ones -- an id, a criterion's name, a tag's key, a refusal's
 // name -- print as they stand, because the decoder refuses an event carrying
@@ -53,6 +54,9 @@ func writeBrief(w io.Writer, b task.Board, id string) {
 	}
 	if st.Claimant != "" {
 		fmt.Fprintf(w, "  claimant  %s\n", task.Whole(st.Claimant))
+	}
+	if st.Status == task.StatusRemoved {
+		fmt.Fprintf(w, "  removed   by %s: %s\n", task.Whole(st.Removal.Actor), task.Whole(st.Removal.Reason))
 	}
 
 	writeCriteria(w, b, named, def, declared)
@@ -219,9 +223,9 @@ func reach(name string) string {
 // and each with the name an override records it under.
 //
 // A NAME THAT IS NOT TO BE COPIED SAYS SO HERE. A reader is told to put the
-// name in the parentheses on a --force, and no override reaches `unadded` or
-// `accepted`, so the line that offers the name carries the note and the act that
-// does get past it (task/gate.go, Refusal.Unwaivable). Leaving it to
+// name in the parentheses on a --force, and no override reaches `unadded`,
+// `accepted` or `removed`, so the line that offers the name carries the note and
+// the act that does get past it (task/gate.go, Refusal.Unwaivable). Leaving it to
 // the refusal a force then meets would be the reading the carry hole was read
 // with: a name among a gate's refusals, and nothing beside it saying what the
 // next act does about a force naming it.

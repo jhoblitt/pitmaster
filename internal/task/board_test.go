@@ -76,7 +76,57 @@ var _ = Describe("the board", func() {
 			Entry("untag", task.UntagEvent("T-9", []string{"unit"}, "specs", ""), "untag"),
 			Entry("record", act("T-9", task.Recorded), "record"),
 			Entry("close", act("T-9", task.Closed), "close"),
+			Entry("remove", removed("T-9", "r"), "remove"),
+			Entry("restore", restored("T-9"), "restore"),
 		)
+
+		Describe("a removed task", func() {
+			var b task.Board
+
+			BeforeEach(func() {
+				b = task.Fold([]task.Event{
+					tagged("V22", "removed", map[string]string{"unit": "V"}),
+					withCriteria("V23", "c"),
+					task.DependEvent("V22", []string{"V23"}, "specs", ""),
+					removed("V22", "nobody will do it"),
+				})
+			})
+
+			// The id is typed in the other case, so each refusal has to name the
+			// task by the spelling the board holds.
+			DescribeTable("takes no edge onto it, and its id is not free",
+				func(e task.Event, named string) {
+					err := b.Validate([]task.Event{e})
+					Expect(err).To(MatchError(task.ErrRejected))
+					Expect(err).To(MatchError(ContainSubstring(named)))
+					Expect(err).To(MatchError(ContainSubstring("restore is what puts it back on the board")))
+				},
+				Entry("an edge from a task that exists",
+					task.DependEvent("V23", []string{"v22"}, "specs", ""), "V22, which was removed"),
+				Entry("an edge from a task being added",
+					task.AddEvent(task.Def{ID: "T-9", Title: "t", Dependencies: []string{"v22"}}, "specs", ""),
+					"V22, which was removed"),
+				Entry("a second task under its id", added("v22", "again"), "already holds V22, which was removed"),
+			)
+
+			DescribeTable("still takes every change to what it is",
+				func(e task.Event) {
+					Expect(b.Validate([]task.Event{e})).To(Succeed())
+				},
+				Entry("tag", task.TagEvent("V22", map[string]string{"area": "docs"}, "specs", "")),
+				Entry("untag", task.UntagEvent("V22", []string{"unit"}, "specs", "")),
+				Entry("criteria", task.CriteriaEvent("V22", []task.Criterion{{Name: "d", Text: "t"}}, "specs", "")),
+				Entry("undepend", task.UndependEvent("V22", []string{"V23"}, "specs", "")),
+			)
+
+			It("is judged within a batch as the events before it would leave it", func() {
+				edge := task.DependEvent("V23", []string{"V22"}, "specs", "")
+				undone := task.UndependEvent("V22", []string{"V23"}, "specs", "")
+				Expect(b.Validate([]task.Event{undone, restored("V22"), edge})).To(Succeed())
+				Expect(b.Validate([]task.Event{undone, restored("V22"), removed("V22", "r"), edge})).
+					To(MatchError(ContainSubstring("which was removed")))
+			})
+		})
 
 		It("refuses changing the criteria an acceptance was pinned to", func() {
 			b := task.Fold([]task.Event{
@@ -179,6 +229,22 @@ var _ = Describe("the board", func() {
 			Expect(b.Loop("BC-26")).To(Equal([]string{"BC-26", "BC-27", "BC-26"}))
 		})
 
+		// The removed two hold each other as well, and BC-26 names them first:
+		// a walk that went through them would report their loop as BC-26's.
+		It("names no removed task in the loop", func() {
+			b := task.Fold([]task.Event{
+				withCriteria("BC-1", "c"), withCriteria("BC-2", "c"),
+				task.DependEvent("BC-1", []string{"BC-2"}, "a hand", ""),
+				task.DependEvent("BC-2", []string{"BC-1"}, "a hand", ""),
+				removed("BC-1", "r"), removed("BC-2", "r"),
+				withCriteria("BC-26", "c"), withCriteria("BC-27", "c"),
+				task.DependEvent("BC-26", []string{"BC-1", "BC-27"}, "a hand", ""),
+				task.DependEvent("BC-27", []string{"BC-26"}, "a hand", ""),
+			})
+			Expect(b.Cycles()).To(Equal([]string{"BC-26", "BC-27"}))
+			Expect(b.Loop("BC-26")).To(Equal([]string{"BC-26", "BC-27", "BC-26"}))
+		})
+
 		It("refuses to start either of them, the refusal naming what it waits on", func() {
 			Expect(refusalNames(task.StartRefusals(cyclic(), "BC-26"))).
 				To(Equal([]string{"blocked:BC-27"}))
@@ -200,6 +266,18 @@ var _ = Describe("the board", func() {
 			Expect(b.Status(fmt.Sprintf("S%d", depth-1))).To(Equal(task.StatusBlocked),
 				"S0 carries criteria and nothing holds it, but nothing has accepted it either")
 			Expect(b.Status("S0")).To(Equal(task.StatusReady))
+		})
+	})
+
+	Describe("the tasks taken off it", func() {
+		It("are every task the log holds, parted into what is on the board and what is not", func() {
+			b := task.Fold([]task.Event{
+				added("T-9", "stays"), added("V22", "goes"), added("V23", "goes and comes back"),
+				removed("V22", "r"), removed("V23", "r"), restored("V23"), act("GHOST", task.Started),
+			})
+			Expect(b.IDs()).To(Equal([]string{"GHOST", "T-9", "V22", "V23"}))
+			Expect(b.OnBoard()).To(Equal([]string{"GHOST", "T-9", "V23"}))
+			Expect(b.Removed()).To(Equal([]string{"V22"}))
 		})
 	})
 

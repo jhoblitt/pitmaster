@@ -137,6 +137,16 @@ var _ = Describe("the verbs that read the forge", func() {
 			Expect(again.stdout).To(ContainSubstring("nothing new has merged"))
 		})
 
+		It("records nothing for a removed task, and is no failure", func() {
+			Expect(invoke(args("remove", "S2", "--reason", "r")...).code).To(Equal(0))
+			stubGH(mergedPR(42, "2026-12-05T10:00:00Z", "", "a change\n\nTask: S2\n"))
+
+			got := invoke(append(forgeArgs(), "sync")...)
+			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
+			Expect(got.stdout).To(ContainSubstring("nothing new has merged"))
+			Expect(lastEvent(repo, "S2").Kind).To(Equal(task.Removed))
+		})
+
 		It("exits 2 where no boundary bounds it", func() {
 			got := invoke(args("sync", "--forge", "jhoblitt/rgw-go")...)
 			Expect(got.code).To(Equal(2), "error: %v", got.err)
@@ -274,6 +284,18 @@ var _ = Describe("the verbs that read the forge", func() {
 			Expect(got.code).To(Equal(1), "error: %v", got.err)
 			Expect(got.stdout).To(ContainSubstring("absent"))
 			Expect(got.stdout).To(ContainSubstring("V99"))
+			Expect(got.stdout).To(ContainSubstring("jhoblitt/rgw-go#77"))
+		})
+
+		It("reports a merge naming only a removed task as it reports one on no board, saying it was removed", func() {
+			stubGH(mergedPR(77, "2026-12-05T10:00:00Z", "", "a change\n\nTask: S2\n"))
+			Expect(invoke(append(forgeArgs(), "reconcile")...).code).To(Equal(0), "while S2 is on the board")
+			Expect(invoke(args("remove", "S2", "--reason", "r")...).code).To(Equal(0))
+
+			got := invoke(append(forgeArgs(), "reconcile")...)
+			Expect(got.code).To(Equal(1), "error: %v", got.err)
+			Expect(got.stdout).To(ContainSubstring("absent"))
+			Expect(got.stdout).To(ContainSubstring(`"S2" having been removed from it`))
 			Expect(got.stdout).To(ContainSubstring("jhoblitt/rgw-go#77"))
 		})
 
@@ -435,6 +457,15 @@ var _ = Describe("the verbs that read the forge", func() {
 			got := invoke(args("check", "--body", body("a follow-up\n\nTask: S1\n"))...)
 			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
 			Expect(got.code).To(Equal(0))
+		})
+
+		It("exits 1 on a body naming a removed task, saying it was removed", func() {
+			Expect(invoke(args("remove", "S2", "--reason", "r")...).code).To(Equal(0))
+
+			got := invoke(args("check", "--body", body("a change\n\nTask: S2\n"))...)
+			Expect(got.code).To(Equal(1), "error: %v", got.err)
+			Expect(got.stdout).To(ContainSubstring("absent"))
+			Expect(got.stdout).To(ContainSubstring("S2 was removed"))
 		})
 
 		It("exits 2 where it was given no body to read", func() {

@@ -88,6 +88,14 @@ the encoding does not change an event's identity, and not including the
 schema version, so that a version 1 event keeps its id when read by a version
 2 binary.
 
+**Versioned by kind.** An event is written at the oldest schema version that
+holds its kind, and a binary refuses an event newer than it understands. So a
+board that uses a new kind is refused, with a message saying to rebuild, by a
+binary that would otherwise have to guess what the kind did to the status; and a
+board that does not is read by every binary that read it before. Stamping every
+event with the newest version would lock an older copy out of a log that holds
+nothing it cannot read.
+
 **Ordered by position in the log, never by time.** An event carries no
 timestamp field. Clocks disagree, and a log that sorts by them reorders
 itself when one is wrong.
@@ -128,9 +136,10 @@ Status is derived by folding the log in order. The fold is a total function of
 (status, event kind): every pair is listed, and an unlisted pair is a
 programming error that panics at startup rather than a silent default.
 
-Statuses are `draft`, `blocked`, `ready`, `in_progress`, `shipped` and `done`.
-`shipped` is work that merged but that nobody has accepted — the state the
-first consumer's measurement proved must exist.
+Statuses are `draft`, `blocked`, `ready`, `in_progress`, `shipped`, `done` and
+`removed`. `shipped` is work that merged but that nobody has accepted — the state
+the first consumer's measurement proved must exist. `removed` is a task nobody is
+going to do — "Taking a task off the board", below.
 
 **The fail-safe direction is explicit.** Where pitmaster cannot tell whether a
 task may start, it holds the task. The cost of holding a task that was
@@ -157,6 +166,12 @@ start rather than under whoever did it. It is not
 `unclaimed`, although nobody is working on a done task either: that one is
 answered by starting the task, and this one is not.
 
+**A task taken off the board is refused by the same three**, as `removed`.
+Somebody decided that nobody will do it, so work on it contradicts that decision
+rather than waiting on anything, and it is `restore` that withdraws the decision.
+It is not `accepted`, whose way past is another verb, and it is not `unadded`:
+the board knows what the task is.
+
 **A result is recorded against work somebody is doing.** `record` asks that
 first question at the earlier moment, so the two verbs differ only in what they
 do when the last criterion is answered and not in whether a claim was required.
@@ -172,7 +187,8 @@ gate the edge would now hold, and a task nobody has begun is simply held, which
 is what a dependency is for.
 
 Each answers with named refusals — `blocked:V33`, `incomplete`, `unclaimed`,
-`accepted`, `uncovered:scripts`, `violated:V33` — and the name is what an override records.
+`accepted`, `removed`, `uncovered:scripts`, `violated:V33` — and the name is what
+an override records.
 **A refusal is named for the fact and not for the gate that saw it.** Two gates
 asking one question raise one refusal with one name: whether a dependency is
 done, whether anybody wrote down what finishing a task means, and whether
@@ -186,7 +202,7 @@ and that is the name a message uses.
 ## The escape hatch
 
 **`--force <reason>` on the verb whose gate it waives.** It waives every refusal
-standing in front of that act at that moment — bar the two nothing waives, below
+standing in front of that act at that moment — bar the three nothing waives, below
 — records each of them by name as an event of its own, and appends them with the
 act under one compare-and-swap. The exception and the act it permitted land
 together or not at all.
@@ -206,10 +222,11 @@ that carry no override at all.
 nothing to override, and a flag that recorded nothing while the act succeeded
 would read as an override the log holds.
 
-**A `--force` that would waive `unadded` or `accepted` is refused.** An override
-is an exception somebody means, and it lets through an act a gate is holding up.
-So there has to be a judgment to take it to and an act for it to let through, and
-each of these two leaves one of those missing. The refusal names the way past.
+**A `--force` that would waive `unadded`, `accepted` or `removed` is refused.** An
+override is an exception somebody means, and it lets through an act a gate is
+holding up. So there has to be a judgment to take it to and an act for it to let
+through, and each of these three leaves one of those missing. The refusal names
+the way past.
 
 `unadded` says the board holds no such task, so there is no judgment about it, no
 state for an exception to stand on, and nothing coherent to except. The way past
@@ -221,6 +238,12 @@ of overrides and a second acceptance over one nobody withdrew; a result recorded
 against it would leave the task accepted on an answer nobody judged. The way past
 is `retract`, which withdraws the acceptance under a reason of its own, and after
 which the task is worked and closed like any other.
+
+`removed` says the task is off the board, so there is no act to let through
+either: a start would claim work somebody recorded nobody will do, on a task no
+total counts, and the log would carry an exception beside the decision it
+contradicts with nothing withdrawing it. The way past is `restore`, which
+withdraws the removal under a reason of its own.
 
 Waiving `unadded` wrote the board a row for a task nobody added — claimed, counted in
 the totals, no title, `forced_over: [unadded, incomplete]` — which a later `add`
@@ -288,8 +311,8 @@ that meets one carries its own `--force`:
   expectation in between is that the criterion got an answer.
 - An edge removed and declared again is its own decision.
 
-`unadded` and `accepted` are not on that list, and not on the other one either: no
-`--force` waives them at all, so there is no waiver to ask how far it reaches
+`unadded`, `accepted` and `removed` are not on that list, and not on the other one
+either: no `--force` waives them at all, so there is no waiver to ask how far it reaches
 ("The escape hatch"). A name an older log recorded over `unadded` therefore carries
 nothing, which is the honest answer — there is no act on a task that does not
 exist for it to cover.
@@ -333,10 +356,57 @@ the fail-safe one — a gate refuses where it used to allow. The schema version
 does not move, because the event's shape does not change; such a name still
 decodes and still prints.
 
+## Taking a task off the board
+
+Plans change, and a task nobody is going to do is neither finished nor
+unfinished work. Closing it counts it as accepted, which is the one thing this
+tool exists not to say falsely, and leaving it counts it against the board for as
+long as the board lasts. So `remove` records that nobody will do it, and why, and
+`restore` withdraws that, each as one event with an actor and a reason.
+
+**It erases nothing.** The log is append-only, and a removal is one more event in
+it: the task, its results and its history all read as they did. What a removal
+changes is what is counted. The task is in no total, no percentage, no bar and no
+group, `graph` draws neither it nor an edge to it, and nothing may be started,
+recorded or accepted on it. `status` says how many were removed, and `--detail`
+says which and why, because a total that shrank with nothing on the board saying
+so would be the silent answer this design keeps refusing to give.
+
+**Only work nobody has begun can be removed.** A task in progress has a claim
+that `stop` gives up first. One that was accepted happened, and taking it out of
+the totals would hide it; an acceptance somebody no longer stands behind is
+`retract`'s. One whose work merged happened too, and it has no way off the board
+at all, because nothing un-ships. That is asked of the shipments in the log and
+not of the task's status, which a later start moves on from `shipped` while the
+merge stays as true as it was. None of these is a gate's refusal, so none has a
+name and no `--force` reaches one, as with what `retract` refuses: each says that
+what the event would record is not so.
+
+**No live task depends on a removed one.** `remove` is refused while something on
+the board depends on the task, `restore` while something the task depends on is
+removed, and `depend` and `add` refuse an edge onto a removed task as a malformed
+definition. Together the four keep it true whichever end moves. The other choice,
+letting the removal release the dependents, would make "nobody will do this" read
+as "this is done" to every task that was waiting on it, and that is a decision for
+whoever drops the edge.
+
+**What the task is can still be said.** `tag`, `untag`, `criteria`, `depend` and
+`undepend` work on a removed task as on any other, because a definition does not
+depend on where a task stands, and because dropping an edge is one of the two ways
+past `restore`'s own refusal.
+
+**The fold answers for more than the verbs write.** It is total over every pair,
+so a log written by something else may hold a removal of a task in progress or
+done, and it folds to `removed`. The claimant goes with it, and so does the pin
+on the criteria an acceptance was made against. A `restore` puts a task back
+where its definition says, which is a task nobody holds and nobody has judged, so
+either one kept would come back as an account of work that status denies.
+
 ## The verbs
 
 Working on a task: `add`, `start`, `stop`, `record`, `close`, `retract`,
-`show`, `history`, `depend`, `undepend`, `criteria`, `tag`, `untag`.
+`remove`, `restore`, `show`, `history`, `depend`, `undepend`, `criteria`, `tag`,
+`untag`.
 
 The board and the record: `init`, `status`, `graph`, `push`, `pull`, `sync`,
 `reconcile`, `check`.
@@ -348,12 +418,12 @@ so.
 
 `add`, `depend`, `undepend`, `criteria`, `tag` and `untag` write what a task
 is. Each refuses what it cannot accept: a dependency on a task no definition
-declares, a cycle, a duplicate id, a criterion on a task that does not exist.
-None of those is forceable, because what is wrong with a definition is not
-something an override should be able to wave through. `depend` is the one of
-them that also asks a gate, and the two questions are different: that the edge
-names a task the board holds is what the edge IS, and that it arrives on work
-already begun is where the task stands.
+declares or on one that was removed, a cycle, a duplicate id, a criterion on a
+task that does not exist. None of those is forceable, because what is wrong with
+a definition is not something an override should be able to wave through. `depend`
+is the one of them that also asks a gate, and the two questions are different:
+that the edge names a task the board holds is what the edge IS, and that it
+arrives on work already begun is where the task stands.
 
 **Every verb that acts on a task names it as a positional argument**, and `-f`
 supplies the rest. So `record T-9 -f results.yaml` and `close T-9 -f
@@ -408,15 +478,19 @@ to a command this tool removed.
 
 **A disagreement is not an error.** `reconcile` compares the log against the
 forge and reports where two sources disagree about the world: a merged pull
-request whose trailer names a task the board does not hold, a task recorded
-shipped, work merged and never accepted. None of that is malformed; it is two
-records of reality differing, and it wants a person rather than a fix.
+request whose trailer names a task the board does not hold or one that was
+removed, a task recorded shipped, work merged and never accepted. None of that is
+malformed; it is two records of reality differing, and it wants a person rather
+than a fix.
 
 **A pull request need not be task work.** Most changes to a repository are not
 anybody's scheduled task — a typo fix, a dependency bump, somebody's one-off —
 and reporting them is a tax on all unrelated work. A pull request that names no
 task produces nothing at all. Where a trailer *is* present, the task it names
-must be one the board holds and must have been started.
+must be one the board holds and must have been started. One that was removed is
+reported as one the board does not hold is, and says so. `sync` records nothing
+for it and carries on: a trailer is written by whoever opened the pull request,
+and no trailer may stop the shipments behind it from being recorded.
 
 **A task need not merge anything.** Reconfiguring a repository's settings or
 updating kernel command-line flags completes without a pull request, and
@@ -465,7 +539,8 @@ person, with `--output yaml` for a caller. On its own it prints the summary —
 the bars, how fresh the board is, and the work that merged with nobody having
 accepted it — and `--detail` adds a row for every task: the rows are the part
 that grows with the board, and the summary is what a person runs it for. The
-YAML carries every task either way.
+YAML carries every task either way, one that was removed included, whose state
+says so and which `totals` counts under `removed` alone.
 
 **`history` is the one reading that is not folded.** Every other rendering
 answers where a task stands, which is what a gate decides against, and the fold
@@ -1033,6 +1108,11 @@ to hand, and it would break the constraint that no network is required to read
 state. The tracking ref costs nothing and is true about a different thing, which
 the report says on the line.
 
+**Deleting a task from the log.** Every commit on the branch appends one event and
+names it, and every id hashes the tip it was appended at, so taking an event out
+rewrites every one after it, in every copy. It would also lose the one thing worth
+keeping about a task nobody did, which is why.
+
 **Printing the freshness only when the copy has drifted.** The absence of a line
 would have to be read as "in step", which is the assumption the report exists to
 remove, and a line nobody has seen is a line nobody can read the day it appears.
@@ -1057,7 +1137,7 @@ that refused and a tool that could not look.
 | Code | Meaning |
 | --- | --- |
 | 0 | It did the thing. |
-| 1 | It refused: a gate, a reconciliation that found two records disagreeing, a check that failed a pull request, an `init` where the clone already sees a board. |
+| 1 | It refused: a gate, a retraction, removal or restore of a task it does not apply to, a reconciliation that found two records disagreeing, a check that failed a pull request, an `init` where the clone already sees a board. |
 | 2 | The call was malformed. |
 | 3 | pitmaster could not carry it out — no log, no repository, a ref it cannot read. |
 

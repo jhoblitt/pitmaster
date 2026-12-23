@@ -477,6 +477,158 @@ var _ = Describe("the gates", func() {
 		})
 	})
 
+	Describe("taking a task off the board", func() {
+		DescribeTable("removes a task nobody has begun, and restores it to where its definition says",
+			func(status task.Status, events ...task.Event) {
+				l, d := seeded(repo, events...)
+				Expect(d.Board().Status("T-9")).To(Equal(status))
+				before, _ := d.Board().Def("T-9")
+				Expect(task.Remove(l, d, "T-9", "the controller", "nobody will do it")).To(Succeed())
+
+				gone, err := task.FoldLog(l)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(gone.Board().Status("T-9")).To(Equal(task.StatusRemoved))
+				Expect(gone.Board().State("T-9").Removal).To(Equal(
+					task.Removal{Actor: "the controller", Reason: "nobody will do it"}))
+				Expect(task.Restore(l, gone, "T-9", "the controller", "wanted after all")).To(Succeed())
+
+				back, err := task.FoldLog(l)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(back.Board().Status("T-9")).To(Equal(status))
+				after, _ := back.Board().Def("T-9")
+				Expect(after).To(Equal(before))
+			},
+			Entry("a draft", task.StatusDraft, added("T-9", "no criteria")),
+			Entry("a blocked task", task.StatusBlocked, withCriteria("V33", "c"), withCriteria("T-9", "c"),
+				task.DependEvent("T-9", []string{"V33"}, "specs", "")),
+			Entry("a ready task", task.StatusReady, withCriteria("T-9", "c")),
+			Entry("a task whose claim was given up", task.StatusReady,
+				withCriteria("T-9", "c"), act("T-9", task.Started), act("T-9", task.Stopped)),
+		)
+
+		// Merged work happened whatever has been done with the task since, and a
+		// status that has moved on from shipped does not say so.
+		DescribeTable("refuses a task whose work has merged, wherever it stands now",
+			func(status task.Status, events ...task.Event) {
+				l, d := seeded(repo, append([]task.Event{withCriteria("T-9", "c")}, events...)...)
+				Expect(d.Board().Status("T-9")).To(Equal(status))
+				err := task.Remove(l, d, "T-9", "the controller", "nobody will do it")
+				Expect(err).To(MatchError(task.ErrRefused))
+				Expect(err).To(MatchError(ContainSubstring("T-9 is " + string(status) +
+					", and removing it would hide work that has merged from every total: no verb takes merged work off the board")))
+				Expect(l.Read()).To(HaveLen(len(events)+1), "a refused removal was recorded")
+			},
+			Entry("shipped", task.StatusShipped, act("T-9", task.Shipped)),
+			Entry("shipped under a claim", task.StatusShipped, act("T-9", task.Started), act("T-9", task.Shipped)),
+			Entry("started since", task.StatusInProgress, act("T-9", task.Shipped), act("T-9", task.Started)),
+			Entry("started and given up since", task.StatusReady,
+				act("T-9", task.Shipped), act("T-9", task.Started), act("T-9", task.Stopped)),
+			Entry("accepted since", task.StatusDone,
+				act("T-9", task.Shipped), act("T-9", task.Started), act("T-9", task.Closed)),
+			Entry("removed by a log something else wrote, and restored", task.StatusReady,
+				act("T-9", task.Shipped), removed("T-9", "r"), restored("T-9")),
+		)
+
+		DescribeTable("refuses a task that has begun or is off the board, naming what gets past it",
+			func(want string, events ...task.Event) {
+				l, d := seeded(repo, events...)
+				err := task.Remove(l, d, "T-9", "the controller", "nobody will do it")
+				Expect(err).To(MatchError(task.ErrRefused))
+				Expect(err).To(MatchError(ContainSubstring(want)))
+				Expect(l.Read()).To(HaveLen(len(events)), "a refused removal was recorded")
+			},
+			Entry("in progress", "T-9 is in_progress and held by an implementer, so there is work under way: stop gives up the claim",
+				withCriteria("T-9", "c"), task.Event{Task: "T-9", Kind: task.Started, Actor: "an implementer"}),
+			Entry("accepted", "withdrawing an acceptance is the retract verb",
+				withCriteria("T-9", "c"), act("T-9", task.Started), act("T-9", task.Closed)),
+			Entry("removed", "T-9 is already removed",
+				withCriteria("T-9", "c"), removed("T-9", "r")),
+		)
+
+		It("refuses a task live ones depend on, naming each of them and none that is removed", func() {
+			l, d := seeded(repo,
+				withCriteria("V33", "c"), withCriteria("T-6", "c"),
+				withCriteria("T-7", "c"), withCriteria("T-8", "c"), withCriteria("T-9", "c"),
+				task.DependEvent("T-6", []string{"V33"}, "specs", ""),
+				task.DependEvent("T-7", []string{"V33"}, "specs", ""),
+				task.DependEvent("T-8", []string{"V33"}, "specs", ""),
+				task.DependEvent("T-9", []string{"V33"}, "specs", ""),
+				act("T-6", task.Started), act("T-6", task.Closed),
+				removed("T-8", "r"),
+			)
+			Expect(d.Board().Status("T-6")).To(Equal(task.StatusDone))
+			err := task.Remove(l, d, "V33", "the controller", "nobody will do it")
+			Expect(err).To(MatchError(task.ErrRefused))
+			Expect(err).To(MatchError(ContainSubstring("while these depend on it: T-6, T-7, T-9; undepend drops the edge")))
+
+			Expect(l.AppendAt(l.Tip(), task.UndependEvent("T-6", []string{"V33"}, "specs", ""))).To(Succeed())
+			for _, id := range []string{"T-7", "T-9"} {
+				Expect(l.AppendAt(l.Tip(), removed(id, "r"))).To(Succeed())
+			}
+			now, err := task.FoldLog(l)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(task.Remove(l, now, "V33", "the controller", "nobody will do it")).To(Succeed(),
+				"what is left depending on it is removed")
+		})
+
+		It("refuses to restore a task while one it depends on is removed, naming each", func() {
+			l, d := seeded(repo,
+				withCriteria("V31", "c"), withCriteria("V32", "c"), withCriteria("V33", "c"), withCriteria("T-9", "c"),
+				task.DependEvent("T-9", []string{"V31", "V32", "v33"}, "specs", ""),
+				removed("T-9", "r"), removed("V31", "r"), removed("V33", "r"),
+			)
+			err := task.Restore(l, d, "T-9", "the controller", "wanted after all")
+			Expect(err).To(MatchError(task.ErrRefused))
+			Expect(err).To(MatchError(ContainSubstring("which are removed: V31, V33; restore them first, or undepend")))
+
+			Expect(l.AppendAt(l.Tip(), restored("V31"))).To(Succeed())
+			dropped, err := task.FoldLog(l)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(task.Define(l, dropped, task.UndependEvent("T-9", []string{"V33"}, "specs", ""))).To(Succeed(),
+				"undepend works on a removed task")
+			now, err := task.FoldLog(l)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(task.Restore(l, now, "T-9", "the controller", "wanted after all")).To(Succeed())
+		})
+
+		DescribeTable("refuses to restore a task that was not removed",
+			func(status task.Status, events ...task.Event) {
+				l, d := seeded(repo, events...)
+				err := task.Restore(l, d, "T-9", "the controller", "wanted after all")
+				Expect(err).To(MatchError(task.ErrRefused))
+				Expect(err).To(MatchError(ContainSubstring("T-9 is " + string(status) + " and was not removed")))
+				Expect(l.Read()).To(HaveLen(len(events)), "a refused restore was recorded")
+			},
+			Entry("a draft", task.StatusDraft, added("T-9", "no criteria")),
+			Entry("a blocked task", task.StatusBlocked, withCriteria("V33", "c"), withCriteria("T-9", "c"),
+				task.DependEvent("T-9", []string{"V33"}, "specs", "")),
+			Entry("a ready task", task.StatusReady, withCriteria("T-9", "c")),
+			Entry("a task somebody holds", task.StatusInProgress, withCriteria("T-9", "c"), act("T-9", task.Started)),
+			Entry("merged work", task.StatusShipped, withCriteria("T-9", "c"), act("T-9", task.Shipped)),
+			Entry("accepted work", task.StatusDone, withCriteria("T-9", "c"), act("T-9", task.Closed)),
+		)
+
+		DescribeTable("takes a call that names a task the board holds, an actor and a reason",
+			func(call func(l *task.Log, d task.Folded, id, actor, reason string) error) {
+				l, d := seeded(repo, withCriteria("T-9", "c"))
+				unheld := call(l, d, "GHOST", "specs", "r")
+				Expect(unheld).To(MatchError(task.ErrRejected))
+				Expect(unheld).To(MatchError(ContainSubstring("the board holds no task GHOST")))
+				Expect(call(l, d, "T-9", "specs", " \t")).To(MatchError(ContainSubstring("no reason was given")))
+				Expect(call(l, d, "T-9", " ", "r")).To(MatchError(ContainSubstring("no actor was given")))
+				Expect(l.Read()).To(HaveLen(1))
+			},
+			Entry("remove", task.Remove),
+			Entry("restore", task.Restore),
+		)
+
+		It("loses to a start that landed since the board was read", func() {
+			l, d := seeded(repo, withCriteria("T-9", "c"))
+			Expect(gateStart(openLog(repo, task.BranchRef(task.DefaultBranch)), d, "T-9", "an implementer")).To(Succeed())
+			Expect(task.Remove(l, d, "T-9", "the controller", "nobody will do it")).To(MatchError(task.ErrLostRace))
+		})
+	})
+
 	Describe("the escape hatch", func() {
 		It("waives the act's refusals and records each one, in one compare-and-swap", func() {
 			l, d := seeded(repo, added("T-9", "no criteria"))
@@ -574,6 +726,8 @@ var _ = Describe("the gates", func() {
 				"no --force waives it: the way past is add, which is the one act that makes a task exist"),
 			Entry("a task already accepted", task.Refusal{Kind: "accepted"},
 				"no --force waives it: the way past is retract, which is what withdraws an acceptance"),
+			Entry("a removed task", task.Refusal{Kind: "removed"},
+				"no --force waives it: the way past is restore, which is what puts a task back on the board"),
 		)
 
 		// THE DEFECT: `start <id> --force <why>` on an id the board did not hold
@@ -677,6 +831,50 @@ var _ = Describe("the gates", func() {
 			}),
 		)
 
+		DescribeTable("reaches no act on a removed task, and writes nothing at all",
+			func(act func(*task.Log, task.Folded, task.Force) error) {
+				l, d := seeded(repo, withCriteria("T-9", "c"), removed("T-9", "nobody will do it"))
+				before := l.Tip()
+				for _, force := range []task.Force{"", "I want it"} {
+					err := act(l, d, force)
+					Expect(err).To(MatchError(task.ErrRefused), "with --force %q", string(force))
+					Expect(err).To(MatchError(ContainSubstring("(removed)")))
+					Expect(err).NotTo(MatchError(ContainSubstring("(unclaimed)")))
+					Expect(err).To(MatchError(ContainSubstring("no --force waives it: the way past is restore")))
+				}
+				Expect(plumb(repo, "", "rev-parse", task.BranchRef(task.DefaultBranch))).To(Equal(before))
+			},
+			Entry("close", func(l *task.Log, d task.Folded, force task.Force) error {
+				_, err := task.Close(l, d, "T-9", "somebody", []task.Result{
+					{Criterion: "c", Data: map[string]any{"exit": 0}},
+				}, force)
+				return err
+			}),
+			Entry("start", func(l *task.Log, d task.Folded, force task.Force) error {
+				_, err := task.Start(l, d, "T-9", "somebody", force)
+				return err
+			}),
+			Entry("record", func(l *task.Log, d task.Folded, force task.Force) error {
+				_, err := task.Record(l, d, "T-9", "somebody", []task.Result{
+					{Criterion: "c", Data: map[string]any{"exit": 0}},
+				}, force)
+				return err
+			}),
+		)
+
+		It("still reports the override a removed task's result was recorded over", func() {
+			l, d := seeded(repo, withCriteria("T-9", "c"))
+			_, err := task.Record(l, d, "T-9", "specs", []task.Result{
+				{Criterion: "c", Data: map[string]any{"exit": 0}},
+			}, "it was run before anybody claimed it")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(l.AppendAt(l.Tip(), removed("T-9", "r"))).To(Succeed())
+
+			gone, err := task.FoldLog(l)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(task.Unlapsed(gone.Board(), "T-9")).To(Equal([]string{"unclaimed"}))
+		})
+
 		It("lets a task be closed again once its acceptance is withdrawn", func() {
 			l, d := seeded(repo, acceptedWith("T-9", "c")...)
 			_, err := task.Retract(l, d, "T-9", "specs", "the evidence was wrong")
@@ -716,6 +914,7 @@ var _ = Describe("the gates", func() {
 			Entry("an edge broken on arrival", "violated:V33", false),
 			Entry("a task the board does not hold", "unadded", false),
 			Entry("a task already accepted", "accepted", false),
+			Entry("a removed task", "removed", false),
 			Entry("a name an older binary wrote", "start:blocked:V33", false),
 		)
 

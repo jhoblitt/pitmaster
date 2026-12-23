@@ -75,6 +75,15 @@ var _ = Describe("the history", func() {
 	// What `show` leaves out on purpose, this prints: the data is the evidence,
 	// and the verb that exists to show the evidence is the one that shows it
 	// (yaml.go, Obligation.Tree).
+	It("reports a removal and a restore as any act, each with its actor and its reason", func() {
+		events := []task.Event{added("T-9", "t"), removed("T-9", "nobody will do it"), restored("T-9")}
+		out := chronicled(events, "T-9")
+		Expect(out).To(MatchRegexp(`(?m)^  removed +the controller  "nobody will do it"$`))
+		Expect(out).To(MatchRegexp(`(?m)^  restored +the controller  "wanted after all"$`))
+		Expect(documented(events, "T-9")).To(ContainSubstring("kind: removed\n"))
+		Expect(documented(events, "T-9")).To(ContainSubstring("kind: restored\n"))
+	})
+
 	It("prints a result's data, which show does not", func() {
 		events := []task.Event{
 			withCriteria("T-9", "gc-column"),

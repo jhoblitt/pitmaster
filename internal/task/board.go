@@ -43,6 +43,17 @@ func (b Board) IDs() []string {
 	return out
 }
 
+// OnBoard is IDs without the removed tasks: what there is to do, to report on
+// and to draw.
+func (b Board) OnBoard() []string {
+	return slices.DeleteFunc(b.IDs(), func(id string) bool { return b.Status(id) == StatusRemoved })
+}
+
+// Removed is the tasks taken off the board, in IDs' order.
+func (b Board) Removed() []string {
+	return slices.DeleteFunc(b.IDs(), func(id string) bool { return b.Status(id) != StatusRemoved })
+}
+
 // Has reports whether the log holds any event for the task, defined or not.
 func (b Board) Has(id string) bool {
 	_, held := b.tasks[NormalizeID(id)]
@@ -200,7 +211,9 @@ func (b Board) Cycles() []string {
 // successors are the tasks one task's dependencies name, in order and only
 // those the board holds a definition for. An edge to an id nothing declares is
 // unresolved and named by a refusal of its own; it cannot be part of a loop
-// either, having no edges to come back along.
+// either, having no edges to come back along. An edge to a removed task is left
+// out for the walk that decided who sits in a loop: resolve reads the status of
+// such a task and never its edges.
 func (b Board) successors(id string) []string {
 	f, held := b.tasks[NormalizeID(id)]
 	if !held {
@@ -208,7 +221,7 @@ func (b Board) successors(id string) []string {
 	}
 	var out []string
 	for _, on := range f.def.Dependencies {
-		if b.Declares(on) {
+		if b.Declares(on) && b.Status(on) != StatusRemoved {
 			out = append(out, on)
 		}
 	}
@@ -371,13 +384,18 @@ func (b Board) Validate(events []Event) error {
 // scratch copy, so that validating a batch cannot change the board it was
 // judged against.
 func (b Board) working() *working {
-	w := &working{defs: make(map[string]Def, len(b.tasks)), accepted: make(map[string]bool, len(b.tasks))}
+	w := &working{
+		defs:     make(map[string]Def, len(b.tasks)),
+		accepted: make(map[string]bool, len(b.tasks)),
+		removed:  make(map[string]bool),
+	}
 	for key, f := range b.tasks {
 		if !f.declared {
 			continue
 		}
 		w.defs[key] = f.def.clone()
-		w.accepted[key] = b.Status(f.def.ID) == StatusDone
+		w.accepted[key] = f.status == StatusDone
+		w.removed[key] = f.status == StatusRemoved
 	}
 	return w
 }
@@ -387,10 +405,12 @@ func (b Board) working() *working {
 type working struct {
 	defs map[string]Def
 
-	// accepted is the tasks whose acceptance stands, which is the one piece of
-	// status a definition rule reads: criteria may not change under a judgment
-	// already made against them.
+	// accepted is the tasks whose acceptance stands, and removed the tasks
+	// taken off the board. They are the two pieces of status a definition rule
+	// reads: criteria may not change under a judgment already made against them,
+	// and no edge may be declared onto a task nobody is going to do.
 	accepted map[string]bool
+	removed  map[string]bool
 
 	// touched is every task an event in the batch changed the edges of, which
 	// is where a cycle could have been closed.
@@ -419,6 +439,13 @@ func (w *working) admit(e *Event) error {
 		return w.untag(e)
 	case Recorded, Closed:
 		return w.results(e)
+	case Removed, Restored:
+		def, err := w.defined(e)
+		if err != nil {
+			return err
+		}
+		w.removed[NormalizeID(def.ID)] = e.Kind == Removed
+		return nil
 	case Started, Stopped, Shipped, Retracted, Forced:
 		// Where a task stands is the gates' question. Nothing about one of
 		// these is a statement about what a task is.
@@ -441,6 +468,10 @@ func (w *working) add(e *Event) error {
 		return err
 	}
 	if held, taken := w.defs[NormalizeID(def.ID)]; taken {
+		if w.removed[NormalizeID(def.ID)] {
+			return fmt.Errorf("the board already holds %s, which was removed, so adding %s would be a second task with one id: %s",
+				held.ID, def.ID, putBack)
+		}
 		// Case-insensitively: `t-9` and `T-9` are one task, and a board may not
 		// hold both. The spelling already on the board is named, because the
 		// difference between the two is the whole of what somebody has to see.
@@ -611,17 +642,32 @@ func (w *working) defined(e *Event) (Def, error) {
 	return def, nil
 }
 
-// declared refuses an edge to an id no definition declares.
+// putBack is the way back for a removed task, said wherever a call is refused
+// because it names one.
+const putBack = "restore is what puts it back on the board"
+
+// declared refuses an edge to an id no definition declares, and one onto a
+// removed task.
 //
 // Such an edge is safe in the sense that nothing is wrongly released -- an
 // unresolved dependency holds its task for ever -- and that is exactly the
 // problem: `BC-99` typed for `BC-9` would be accepted in silence and the task
 // blocked for ever with nothing naming the id that is missing. Safe and
 // undiagnosable is not a state this design settles for.
+//
+// An edge onto a removed task would hold its task the same way, nobody being
+// about to finish what it names. Refusing it here and refusing the removal of a
+// task something live depends on are the two halves of one rule: no live task
+// depends on a removed one (gate.go, Remove, Restore).
 func (w *working) declared(id, on string) error {
-	if _, ok := w.defs[NormalizeID(on)]; !ok {
+	held, ok := w.defs[NormalizeID(on)]
+	if !ok {
 		return fmt.Errorf("%s would depend on %s, which no definition declares: a dependency names a task the board holds",
 			id, on)
+	}
+	if w.removed[NormalizeID(on)] {
+		return fmt.Errorf("%s would depend on %s, which was removed, so nothing would ever finish it: %s",
+			id, held.ID, putBack)
 	}
 	return nil
 }

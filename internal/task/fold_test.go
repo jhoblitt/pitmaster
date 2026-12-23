@@ -23,6 +23,15 @@ func withCriteria(id string, names ...string) task.Event {
 	return task.AddEvent(task.Def{ID: id, Title: id, Criteria: criteria}, "specs", "")
 }
 
+// removed is a task taken off the board, and restored the same task put back.
+func removed(id, reason string) task.Event {
+	return task.Event{Task: id, Kind: task.Removed, Actor: "the controller", Reason: reason}
+}
+
+func restored(id string) task.Event {
+	return task.Event{Task: id, Kind: task.Restored, Actor: "the controller", Reason: "wanted after all"}
+}
+
 // act is one event about a task that carries nothing but its kind.
 func act(id string, kind task.EventKind) task.Event {
 	return task.Event{Task: id, Kind: kind, Actor: "specs"}
@@ -196,6 +205,117 @@ var _ = Describe("the fold", func() {
 		It("holds a task whose criteria are gone, rather than reporting it ready", func() {
 			b := task.Fold([]task.Event{added("T-9", "nobody said what finishing it means")})
 			Expect(b.Status("T-9")).To(Equal(task.StatusDraft))
+		})
+	})
+
+	Describe("a removal", func() {
+		// The remove verb refuses the last three, and the fold is not the gate:
+		// a log that holds such a removal says the task was removed. Whoever
+		// held it holds it no longer and no judgment stands, because a restore
+		// puts it back as a task nobody has begun.
+		DescribeTable("takes a task off the board whatever it met, and a restore asks its definition",
+			func(before, after task.Status, events ...task.Event) {
+				held := task.Fold(events)
+				Expect(held.Status("T-9")).To(Equal(before), "the status the removal is to meet")
+
+				gone := task.Fold(append(events, removed("T-9", "nobody will do it")))
+				Expect(gone.Status("T-9")).To(Equal(task.StatusRemoved))
+				Expect(gone.State("T-9").Claimant).To(BeEmpty())
+				Expect(gone.State("T-9").CriteriaPin).To(BeEmpty())
+				Expect(gone.State("T-9").Removal).To(Equal(
+					task.Removal{Actor: "the controller", Reason: "nobody will do it"}))
+
+				back := task.Fold(append(events, removed("T-9", "nobody will do it"), restored("T-9")))
+				Expect(back.Status("T-9")).To(Equal(after))
+				Expect(back.State("T-9").Claimant).To(BeEmpty())
+				Expect(back.State("T-9").CriteriaPin).To(BeEmpty())
+				Expect(back.State("T-9").Removal).To(Equal(task.Removal{}))
+			},
+			Entry("a draft", task.StatusDraft, task.StatusDraft, added("T-9", "no criteria")),
+			Entry("a blocked task", task.StatusBlocked, task.StatusBlocked,
+				withCriteria("V33", "c"), withCriteria("T-9", "c"),
+				task.DependEvent("T-9", []string{"V33"}, "specs", "")),
+			Entry("a ready task", task.StatusReady, task.StatusReady, withCriteria("T-9", "c")),
+			// The fold stores ready here and draft above, where Board.Status
+			// is what calls the task ready.
+			Entry("a task whose claim was given up", task.StatusReady, task.StatusReady,
+				withCriteria("T-9", "c"), act("T-9", task.Started), act("T-9", task.Stopped)),
+			Entry("a task somebody holds", task.StatusInProgress, task.StatusReady,
+				withCriteria("T-9", "c"), act("T-9", task.Started)),
+			Entry("merged work", task.StatusShipped, task.StatusReady,
+				withCriteria("T-9", "c"), act("T-9", task.Started), act("T-9", task.Shipped)),
+			Entry("accepted work", task.StatusDone, task.StatusReady,
+				withCriteria("T-9", "c"), act("T-9", task.Started),
+				task.Event{Task: "T-9", Kind: task.Closed, Actor: "specs", CriteriaPin: "abc"}),
+		)
+
+		It("invents no status for a task nothing added", func() {
+			ghost := task.Fold([]task.Event{removed("T-9", "a mistyped id")})
+			Expect(ghost.Status("T-9")).To(BeEmpty())
+			Expect(task.Fold([]task.Event{removed("T-9", "a mistyped id"), restored("T-9")}).Status("T-9")).To(BeEmpty())
+		})
+
+		DescribeTable("is undone by a restore and by no other event",
+			func(e task.Event) {
+				b := task.Fold([]task.Event{withCriteria("T-9", "c"), removed("T-9", "nobody will do it"), e})
+				Expect(b.Status("T-9")).To(Equal(task.StatusRemoved))
+				Expect(b.State("T-9").Claimant).To(BeEmpty(), "a claim on a removed task")
+				Expect(b.State("T-9").CriteriaPin).To(BeEmpty(), "a judgment of a removed task")
+			},
+			Entry("added", withCriteria("T-9", "c")),
+			Entry("depended", task.DependEvent("T-9", []string{"V33"}, "specs", "")),
+			Entry("undepended", task.UndependEvent("T-9", []string{"V33"}, "specs", "")),
+			Entry("criteria_set", task.CriteriaEvent("T-9", []task.Criterion{{Name: "d", Text: "t"}}, "specs", "")),
+			Entry("tagged", task.TagEvent("T-9", map[string]string{"unit": "T"}, "specs", "")),
+			Entry("untagged", task.UntagEvent("T-9", []string{"unit"}, "specs", "")),
+			Entry("started", act("T-9", task.Started)),
+			Entry("stopped", act("T-9", task.Stopped)),
+			Entry("recorded", act("T-9", task.Recorded)),
+			Entry("closed", task.Event{Task: "T-9", Kind: task.Closed, Actor: "specs", CriteriaPin: "abc"}),
+			Entry("shipped", act("T-9", task.Shipped)),
+			Entry("retracted", act("T-9", task.Retracted)),
+			Entry("forced", act("T-9", task.Forced)),
+			Entry("removed again", act("T-9", task.Removed)),
+		)
+
+		DescribeTable("leaves a task nobody removed where it stands when one is restored",
+			func(want task.Status, events ...task.Event) {
+				b := task.Fold(append(events, restored("T-9")))
+				Expect(b.Status("T-9")).To(Equal(want))
+			},
+			Entry("a draft", task.StatusDraft, added("T-9", "no criteria")),
+			Entry("a blocked task", task.StatusBlocked,
+				withCriteria("T-9", "c"), task.DependEvent("T-9", []string{"V33"}, "specs", "")),
+			Entry("a ready task", task.StatusReady, withCriteria("T-9", "c")),
+			Entry("a task somebody holds", task.StatusInProgress, withCriteria("T-9", "c"), act("T-9", task.Started)),
+			Entry("merged work", task.StatusShipped, withCriteria("T-9", "c"), act("T-9", task.Shipped)),
+			Entry("accepted work", task.StatusDone, withCriteria("T-9", "c"), act("T-9", task.Closed)),
+		)
+
+		It("keeps the definition and the results through both", func() {
+			whole := []task.Event{
+				withCriteria("V33", "c"),
+				task.AddEvent(task.Def{
+					ID: "T-9", Title: "the retired-shard check", Tags: map[string]string{"unit": "T"},
+					Dependencies: []string{"V33"},
+					Criteria:     []task.Criterion{{Name: "scripts", Text: "they run"}},
+				}, "specs", ""),
+				{Task: "T-9", Kind: task.Recorded, Actor: "specs", Results: []task.Result{
+					{Criterion: "scripts", Data: map[string]any{"exit": 0}},
+				}},
+			}
+			before, _ := task.Fold(whole).Def("T-9")
+			for name, b := range map[string]task.Board{
+				"removed":  task.Fold(append(whole, removed("T-9", "nobody will do it"))),
+				"restored": task.Fold(append(whole, removed("T-9", "nobody will do it"), restored("T-9"))),
+			} {
+				def, declared := b.Def("T-9")
+				Expect(declared).To(BeTrue(), name)
+				Expect(def).To(Equal(before), name)
+				answer, answered := b.Answer("T-9", "scripts")
+				Expect(answered).To(BeTrue(), name)
+				Expect(answer.Data).To(HaveKeyWithValue("exit", 0), name)
+			}
 		})
 	})
 

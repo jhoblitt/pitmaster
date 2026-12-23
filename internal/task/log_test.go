@@ -214,7 +214,7 @@ var _ = Describe("the event log on a branch", func() {
 				Expect(e.Parent).To(Equal(tips[i]), "event %d was appended at %s", i, tips[i])
 			}
 			Expect(task.Fold(events).State("S1")).To(Equal(task.State{
-				Status: task.StatusShipped, Claimant: "specs",
+				Status: task.StatusShipped, Claimant: "specs", Merged: true,
 			}))
 		})
 

@@ -116,6 +116,15 @@ var _ = Describe("the pull-request check", func() {
 		Expect(found.Level()).To(Equal(task.SeverityError))
 	})
 
+	It("fails a trailer naming a removed task as one on no board, and says it was removed", func() {
+		found := chkOne(chkCheck(chkBody("Task: V22"), "jhoblitt", chkBoard(removed("V22", "r"))))
+		Expect(found.Kind).To(Equal(task.FindingAbsent))
+		Expect(found.Task).To(Equal("V22"))
+		Expect(found.Level()).To(Equal(task.SeverityError))
+		Expect(found.Msg).To(ContainSubstring("V22 was removed"))
+		Expect(found.Msg).To(ContainSubstring("restore"))
+	})
+
 	It("fails a task nobody has started, naming the status the board reports", func() {
 		found := chkOne(chkCheck(chkBody("Task: V22"), "jhoblitt", chkBoard()))
 		Expect(found.Kind).To(Equal(task.FindingUnclaimed))
