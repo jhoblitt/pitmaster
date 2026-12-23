@@ -116,8 +116,8 @@ func boundary(v *viper.Viper) (string, error) {
 
 // lookup is the forge-backed PRLookup the verbs that ask the forge share.
 //
-// The ids the board holds go in. A trailer naming an id the board does not
-// hold is the one thing the lookup reports about a body
+// The ids on the board go in. A trailer naming an id that is not on it, a
+// removed task's among them, is the one thing the lookup reports about a body
 // (forge.MergedNamingUnknown).
 //
 // The concrete type comes back rather than the interface: the lookup answers
@@ -136,7 +136,7 @@ func lookup(ctx context.Context, v *viper.Viper, b task.Board, since string) (*f
 	l, err := forge.New(forge.Options{
 		Repos: repos,
 		Since: at,
-		Known: b.IDs(),
+		Known: b.OnBoard(),
 		Run:   forge.GH(ctx),
 	})
 	if err != nil {

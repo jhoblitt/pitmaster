@@ -616,7 +616,11 @@ const SyncActor = "pitmaster sync"
 // Only the tasks the log holds events for are looked up. A merged pull request
 // naming a task nobody registered is not a registration this verb may invent
 // -- the fold reports no status for such a task (fold.go, Status) -- and it is
-// not lost either: it is what MergedNamingUnknown answers for.
+// not lost either: it is what MergedNamingUnknown answers for. Neither is a
+// removed task looked up. A shipment says work the board is waiting to accept
+// has merged, and the board is not waiting for this; what merged under its name
+// is recorded by the first sync after a restore, the pull request being as
+// merged then as it is now.
 //
 // The events returned are the ones appended, which on an error is what was
 // appended before it. There is no rollback: every one of them is in the log.
@@ -659,9 +663,13 @@ func Sync(l *Log, prs PRLookup, since string) ([]Event, error) {
 		}
 	}
 
+	board := Fold(events)
 	var appended []Event
 	for _, key := range slices.Sorted(maps.Keys(recorded)) {
 		id := spelled[key]
+		if board.Status(id) == StatusRemoved {
+			continue
+		}
 		merged, lookupErr := prs.MergedFor(id)
 		if lookupErr != nil {
 			return appended, fmt.Errorf("reading the merged pull requests of %s: %w", id, lookupErr)
@@ -834,19 +842,20 @@ type Records struct {
 // list read as complete is the silent pass this check exists to prevent.
 func Reconcile(r Records, prs PRLookup) ([]Finding, error) {
 	board := Fold(r.Events)
-	ids := board.IDs()
+	ids := board.OnBoard()
 	// Nothing to check is the first answer, and the only one. A board with no
 	// tasks on it has nothing to disagree with anybody about, and reporting it
-	// clean is how a check that cannot fail gets written.
+	// clean is how a check that cannot fail gets written. One whose every task
+	// was removed is such a board.
 	if len(ids) == 0 {
-		return []Finding{vacuity()}, nil
+		return []Finding{vacuity(len(board.Removed()) > 0)}, nil
 	}
 
 	misnamed, err := prs.MergedNamingUnknown()
 	if err != nil {
 		return nil, fmt.Errorf("reading the merged pull requests that name a task this board does not hold: %w", err)
 	}
-	findings := reconcileMisnamed(misnamed)
+	findings := reconcileMisnamed(board, misnamed)
 
 	history := historyOf(r.Events)
 	for _, id := range ids {
@@ -856,10 +865,13 @@ func Reconcile(r Records, prs PRLookup) ([]Finding, error) {
 }
 
 // vacuity is the one finding a reconciliation with nothing to check reports.
-func vacuity() Finding {
-	return report(FindingVacuous, "", "",
-		"this log holds no task at all, so this reconciliation checked nothing;"+
-			" finding nothing to check is not finding nothing wrong")
+func vacuity(removed bool) Finding {
+	holds := "this log holds no task at all"
+	if removed {
+		holds = "every task this log holds was removed"
+	}
+	return report(FindingVacuous, "", "", holds+", so this reconciliation checked nothing;"+
+		" finding nothing to check is not finding nothing wrong")
 }
 
 // reconcileMisnamed reports the merged pull requests whose trailers named a
@@ -874,11 +886,24 @@ func vacuity() Finding {
 // A mistyped id is the ordinary cause, and it costs twice -- the trailer
 // records nothing, and the shipment the author meant to record was never
 // written.
-func reconcileMisnamed(misnamed []Misnamed) []Finding {
+//
+// A removed task is the other cause, and the message says so: the id is right,
+// and what the reader has to decide is whether the task was removed by mistake
+// or the work was done in spite of it.
+func reconcileMisnamed(b Board, misnamed []Misnamed) []Finding {
 	slices.SortFunc(misnamed, func(a, b Misnamed) int { return comparePR(a.PR, b.PR) })
 	findings := make([]Finding, 0, len(misnamed))
 	for i := range misnamed {
 		m := &misnamed[i]
+		removed := slices.DeleteFunc(slices.Clone(m.Named), func(id string) bool {
+			return b.Status(id) != StatusRemoved
+		})
+		if len(removed) > 0 {
+			findings = append(findings, report(FindingAbsent, "", m.PR.String(), fmt.Sprintf(
+				"%s names %s, and no task of that name is on this board, %s having been removed from it, so the trailer records nothing and sync writes no shipment for it",
+				m.PR, trailerNames(m.Named), trailerNames(removed))))
+			continue
+		}
 		findings = append(findings, report(FindingAbsent, "", m.PR.String(), fmt.Sprintf(
 			"%s names %s, and no task of that name is on this board, so the trailer records nothing and the shipment it meant was never written",
 			m.PR, trailerNames(m.Named))))
@@ -995,7 +1020,7 @@ func historyOf(events []Event) map[string]judgment {
 			if e.Overrides != "" {
 				h.forced[e.Overrides] = e.Reason
 			}
-		case Added, Depended, Undepended, CriteriaSet, Tagged, Untagged, Started, Stopped, Recorded:
+		case Added, Depended, Undepended, CriteriaSet, Tagged, Untagged, Started, Stopped, Recorded, Removed, Restored:
 			// These say nothing about a judgment.
 		}
 		out[key] = h

@@ -318,6 +318,10 @@ func taskFindings(b Board, id, loc string) []Finding {
 		return []Finding{report(FindingAbsent, id, loc, "no task "+id+
 			" is on this board, so naming it records nothing")}
 	}
+	if b.Status(id) == StatusRemoved {
+		return []Finding{report(FindingAbsent, id, loc, id+
+			" was removed, so naming it records nothing: "+putBack)}
+	}
 
 	// The board's status and not the fold's: the fold leaves a task at draft
 	// whatever its dependencies and its criteria say, and a message calling a
