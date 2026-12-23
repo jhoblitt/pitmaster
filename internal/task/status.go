@@ -91,6 +91,10 @@ type View struct {
 
 	Groups []Group
 
+	// Removed are the tasks taken off the board, in id order. They are in no
+	// group, because a group is work to do.
+	Removed []RemovedRow
+
 	Totals Counts
 
 	// Detail is whether the rows are written under the summary (RenderOpts).
@@ -113,6 +117,16 @@ type Group struct {
 	Tasks []Row
 
 	Counts Counts
+}
+
+// RemovedRow is one removed task as the text rendering lists it.
+type RemovedRow struct {
+	ID    string
+	Title string
+
+	// Reason is why nobody is going to do the task, in the words of whoever
+	// removed it.
+	Reason string
 }
 
 // Row is one task's line on the board, and one task of the YAML listing.
@@ -165,6 +179,11 @@ type Row struct {
 // tell an absent count from a count of none. One field per status rather than
 // a map: the stored statuses are frozen (fold.go), and a named field is what a
 // consumer of the YAML writes against.
+//
+// Removed is the one count outside the others. A removed task is work nobody is
+// going to do, so it is not one of Tasks and a percentage of Tasks is a
+// percentage of the work there is. Nor is it in Forced, which counts tasks out
+// of that same total.
 type Counts struct {
 	Tasks      int `yaml:"tasks"`
 	Unadded    int `yaml:"unadded"`
@@ -175,6 +194,7 @@ type Counts struct {
 	Shipped    int `yaml:"shipped"`
 	Done       int `yaml:"done"`
 	Forced     int `yaml:"forced"`
+	Removed    int `yaml:"removed"`
 }
 
 // Render writes the board, in the rendering the options chose.
@@ -245,18 +265,25 @@ func NewView(b Board, opts RenderOpts) View {
 		key = DefaultGroup
 	}
 	ids := Selected(b, opts.Tags)
-	grouped := make(map[string][]string, len(ids))
-	for _, id := range ids {
-		def, _ := b.Def(id)
-		grouped[def.Tags[key]] = append(grouped[def.Tags[key]], id)
-	}
-
 	view := View{
 		Group:     key,
-		Groups:    make([]Group, 0, len(grouped)),
 		Detail:    opts.Detail,
 		Freshness: opts.Freshness,
 	}
+	grouped := make(map[string][]string, len(ids))
+	for _, id := range ids {
+		def, _ := b.Def(id)
+		if b.Status(id) == StatusRemoved {
+			view.Removed = append(view.Removed, RemovedRow{
+				ID: def.ID, Title: def.Title, Reason: b.State(id).Removal.Reason,
+			})
+			view.Totals.Removed++
+			continue
+		}
+		grouped[def.Tags[key]] = append(grouped[def.Tags[key]], id)
+	}
+
+	view.Groups = make([]Group, 0, len(grouped))
 	for _, name := range groupOrder(opts.Groups, grouped) {
 		members := grouped[name]
 		group := Group{Name: name, Tasks: make([]Row, 0, len(members))}
@@ -317,7 +344,7 @@ func newRow(b Board, id string) Row {
 	return row
 }
 
-// add counts one row.
+// add counts one row, a removed task's in Removed and nowhere else.
 //
 // A status with no field here panics rather than going uncounted. The stored
 // statuses are frozen and the board answers with one of them, so an unknown
@@ -325,6 +352,10 @@ func newRow(b Board, id string) Row {
 // not equal the sum of the rest, which is a board that quietly loses a task --
 // the failure the whole design refuses.
 func (c *Counts) add(r Row) {
+	if r.State == StatusRemoved {
+		c.Removed++
+		return
+	}
 	c.Tasks++
 	if r.Forced {
 		c.Forced++
@@ -360,6 +391,7 @@ func (c *Counts) merge(o Counts) {
 	c.Shipped += o.Shipped
 	c.Done += o.Done
 	c.Forced += o.Forced
+	c.Removed += o.Removed
 }
 
 // The flood bar's glyphs and widths, kept from the hand-kept bar this
@@ -400,9 +432,10 @@ func glyphFor(s Status) string {
 const groupless = "(untagged)"
 
 // writeView renders the board for a person. The summary is always written:
-// the flood bar, how fresh the board is, a row per group, a legend, and the
-// merged and unaccepted work gathered on its own. The board itself, a row per
-// task, follows where the view asks for it (RenderOpts.Detail).
+// the flood bar, how fresh the board is, how many tasks were taken off it where
+// any were, a row per group, a legend, and the merged and unaccepted work
+// gathered on its own. The board itself, a row per task, follows where the view
+// asks for it (RenderOpts.Detail).
 //
 // Each part after the freshness report writes the blank line above it, so
 // that the summary ends on its last line whichever part that is.
@@ -413,7 +446,12 @@ const groupless = "(untagged)"
 func writeView(w io.Writer, v View) error {
 	out := bufio.NewWriter(w)
 	fmt.Fprintf(out, "board  %s  %s\n", bar(v.Totals, totalWidth), summary(v.Totals))
-	writeFreshness(out, v.Freshness)
+	label := freshnessLabel
+	if len(v.Removed) > 0 {
+		label = len(removedLabel)
+	}
+	writeFreshness(out, v.Freshness, label)
+	writeRemoved(out, v)
 	fmt.Fprintln(out)
 	writeGroupRows(out, v)
 	// The legend names the bands on the axis the bar measures, which is
@@ -432,8 +470,13 @@ func writeView(w io.Writer, v View) error {
 }
 
 // freshnessLabel is the width the two freshness lines' labels are padded to, so
-// that what they say lines up with each other.
-const freshnessLabel = len("origin")
+// that what they say lines up with each other. Where the board has removed
+// tasks the line that counts them is under those two, and its longer label is
+// the width of all three.
+const (
+	freshnessLabel = len("origin")
+	removedLabel   = "removed"
+)
 
 // writeFreshness renders how current the board is, directly under the
 // headline, and it renders ALWAYS.
@@ -453,9 +496,34 @@ const freshnessLabel = len("origin")
 // integers, and the commit ids are not printed here at all -- `push` and `pull`
 // are where a person asks which commit, and this is where they ask whether to
 // trust the board (freshness.go, Origin.LastHeard, which the YAML carries).
-func writeFreshness(out io.Writer, f Freshness) {
-	fmt.Fprintf(out, "%-*s  %s\n", freshnessLabel, "origin", originLine(f.Origin))
-	fmt.Fprintf(out, "%-*s  %s\n", freshnessLabel, "sync", syncLine(f.Sync, f.Events))
+func writeFreshness(out io.Writer, f Freshness, label int) {
+	fmt.Fprintf(out, "%-*s  %s\n", label, "origin", originLine(f.Origin))
+	fmt.Fprintf(out, "%-*s  %s\n", label, "sync", syncLine(f.Sync, f.Events))
+}
+
+// writeRemoved counts the tasks taken off the board, and lists them with why
+// where the view asks for the rows.
+//
+// Unlike the lines above it this one is written only where there is something
+// to count. A board nobody removed anything from is a board none of whose work
+// is missing from the totals, which is what a reader takes the totals to say.
+func writeRemoved(out io.Writer, v View) {
+	if len(v.Removed) == 0 {
+		return
+	}
+	fmt.Fprintf(out, "%s  %s\n", removedLabel, counted(len(v.Removed), "task", "tasks"))
+	if !v.Detail {
+		return
+	}
+	ids, titles := 0, 0
+	for _, row := range v.Removed {
+		ids = max(ids, len(Safe(row.ID)))
+		titles = max(titles, min(titleWidth, len(Safe(row.Title))))
+	}
+	for _, row := range v.Removed {
+		line := fmt.Sprintf("  %-*s  %-*s  %s", ids, Safe(row.ID), titles, Safe(row.Title), Safe(row.Reason))
+		fmt.Fprintln(out, strings.TrimRight(line, " "))
+	}
 }
 
 // groupName is a group as the human rendering names it.
@@ -592,7 +660,7 @@ func note(row *Row) string {
 		parts = append(parts, row.Claimant)
 	case StatusBlocked:
 		parts = append(parts, "waits on "+strings.Join(row.BlockedOn, " "))
-	case statusUnadded, StatusDraft, StatusReady, StatusDone:
+	case statusUnadded, StatusDraft, StatusReady, StatusDone, StatusRemoved:
 	}
 	if row.Forced {
 		parts = append(parts, "!forced")

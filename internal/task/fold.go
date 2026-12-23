@@ -49,9 +49,16 @@ const (
 	// nothing said so.
 	StatusShipped Status = "shipped"
 
-	// StatusDone is a task accepted against its criteria. Only a Retracted
-	// event takes a task back out of it.
+	// StatusDone is a task accepted against its criteria. A Retracted event
+	// takes a task back out of it, and so does a Removed one, which the remove
+	// verb refuses to write.
 	StatusDone Status = "done"
+
+	// StatusRemoved is a task taken off the board, which nobody is going to do.
+	// It is no part of the work: no total counts it, nothing may be started,
+	// recorded or accepted on it, and no live task depends on one. Only a
+	// Restored event takes a task back out of it.
+	StatusRemoved Status = "removed"
 )
 
 // statusUnadded is the zero Status: see Status. It is a key of the fold's
@@ -86,15 +93,25 @@ type State struct {
 	ForcedOver []string
 
 	// CriteriaPin pins the acceptance criteria the task's current judgment was
-	// made against. A close sets it and a withdrawal clears it; no other kind
-	// touches it, so a later event cannot quietly re-point a judgment that was
-	// made against something else.
+	// made against. A close sets it, and a withdrawal and a removal clear it; no
+	// other kind touches it, so a later event cannot quietly re-point a judgment
+	// that was made against something else.
 	CriteriaPin string
+
+	// Removal is what the latest Removed event says, and empty once a Restored
+	// one has answered it. It speaks for a task whose Status is StatusRemoved.
+	Removal Removal
 
 	// Forced reports that the task's state rests on an override. It is never
 	// cleared: an exception that disappears on the next ordinary event is an
 	// exception nobody can audit.
 	Forced bool
+}
+
+// Removal is who took a task off the board, and why.
+type Removal struct {
+	Actor  string
+	Reason string
 }
 
 // Fold derives every task's definition and state from the log.
@@ -104,7 +121,7 @@ type State struct {
 // the stream twice would make it possible for the two answers to be about
 // different reads of it. The halves are kept apart where it matters -- two
 // tables, below -- because a definition event's effect does not depend on the
-// status it met, and writing one answer out per status would bury the three
+// status it met, and writing one answer out per status would bury the few
 // rows that are not "keep it where it is".
 //
 // Order is the log's. Not a timestamp -- an event carries no time, by design
@@ -216,12 +233,14 @@ func (f *folding) apply(e *Event) {
 		if next == statusUnadded {
 			next = StatusDraft
 		}
-		f.state.CriteriaPin = ""
 	case next == statusUnadded:
 		next = f.state.Status
 	}
 	if out.unclaim {
 		f.state.Claimant = ""
+	}
+	if out.unpin {
+		f.state.CriteriaPin = ""
 	}
 	if next != f.state.Status {
 		f.prior = f.state.Status
@@ -253,6 +272,10 @@ func (f *folding) record(e *Event) {
 		if e.Overrides != "" && !slices.Contains(f.state.ForcedOver, e.Overrides) {
 			f.state.ForcedOver = append(f.state.ForcedOver, e.Overrides)
 		}
+	case Removed:
+		f.state.Removal = Removal{Actor: e.Actor, Reason: e.Reason}
+	case Restored:
+		f.state.Removal = Removal{}
 	case Added, Depended, Undepended, CriteriaSet, Tagged, Untagged, Stopped, Recorded, Shipped, Retracted:
 		// These carry nothing about where the task stands beyond the status
 		// the table decides and the definition the other table writes.
@@ -267,9 +290,9 @@ type defEffect func(f *folding, e *Event)
 //
 // It is keyed by kind alone. What an event says a task IS does not depend on
 // where the task stands -- a dependency added to a shipped task is the same
-// dependency -- and a table keyed by the pair would repeat one answer seven
-// times for every kind, which is how the three rows that are not "nothing" get
-// lost in the other eighty-eight.
+// dependency -- and a table keyed by the pair would repeat one answer eight
+// times for every kind, which is how the rules that are not "nothing" get lost
+// among a hundred and twenty rows.
 var definitions = map[EventKind]defEffect{
 	// The whole definition, which is what `add` writes. A second Added is
 	// refused before it is written (Board.Validate); one that reached the log
@@ -340,6 +363,12 @@ var definitions = map[EventKind]defEffect{
 	Shipped:   nothingDefined,
 	Retracted: nothingDefined,
 	Forced:    nothingDefined,
+
+	// Taking a task off the board changes nothing about what it is, which is
+	// what makes putting it back a whole answer: its tags, its criteria, its
+	// dependencies and the results recorded against it are where they were.
+	Removed:  nothingDefined,
+	Restored: nothingDefined,
 }
 
 // foldResults records each result against the criterion it names.
@@ -405,18 +434,20 @@ type outcome struct {
 	// Withdrawing a judgment is the only thing that does it.
 	restore bool
 
-	// unclaim clears the claimant.
+	// unclaim clears the claimant, and unpin the criteria a judgment was
+	// pinned to.
 	unclaim bool
+	unpin   bool
 }
 
 // to folds a task to status s, keep leaves the status where it is -- the event
 // is recorded and the task does not move -- backToPrior withdraws a judgment,
-// and unclaimed withdraws a claim.
+// unclaimed withdraws a claim, and offTheBoard removes the task.
 func to(s Status) outcome { return outcome{next: s} }
 
 var (
 	keep        = outcome{}
-	backToPrior = outcome{restore: true}
+	backToPrior = outcome{restore: true, unpin: true}
 
 	// unclaimed withdraws a claim from a task that is being worked on: nobody
 	// holds it and it is startable again. It names Ready outright rather than
@@ -432,6 +463,18 @@ var (
 	// defect -- a merged task reading as startable -- which a kind of its own
 	// for giving up a claim is what fixes.
 	letGo = outcome{unclaim: true}
+
+	// offTheBoard removes a task, whatever it met. The remove verb refuses one
+	// that somebody holds, that has merged or that is accepted, and the fold is
+	// not the gate: a log that holds such a removal says the task was removed,
+	// and a status that disagreed would count work the log says is off the
+	// board.
+	//
+	// It leaves no claimant and no pin. A restore puts the task back where its
+	// definition says, which is a task nobody holds and nobody has judged, so a
+	// claim or a pin kept through the removal would come back as an account of
+	// work that status denies. The events that made them stay in the log.
+	offTheBoard = outcome{next: StatusRemoved, unclaim: true, unpin: true}
 )
 
 // transitions is the status half of the fold: every status, including the zero
@@ -458,6 +501,8 @@ var transitions = map[pair]outcome{
 	{statusUnadded, Shipped}:     keep,
 	{statusUnadded, Retracted}:   keep,
 	{statusUnadded, Forced}:      keep,
+	{statusUnadded, Removed}:     keep,
+	{statusUnadded, Restored}:    keep,
 
 	// Added, and whether anybody has written down what finishing it means is
 	// the definition's half of the question rather than the log's order.
@@ -474,6 +519,8 @@ var transitions = map[pair]outcome{
 	{StatusDraft, Shipped}:     to(StatusShipped),
 	{StatusDraft, Retracted}:   keep, // no judgment to withdraw
 	{StatusDraft, Forced}:      keep,
+	{StatusDraft, Removed}:     offTheBoard,
+	{StatusDraft, Restored}:    keep, // no removal to undo, here and under every status but removed
 
 	// Held by a dependency. The status fold does not put a task here (see
 	// StatusBlocked); these rows answer for a board that reports it.
@@ -492,6 +539,8 @@ var transitions = map[pair]outcome{
 	{StatusBlocked, Shipped}:   to(StatusShipped),
 	{StatusBlocked, Retracted}: keep,
 	{StatusBlocked, Forced}:    keep,
+	{StatusBlocked, Removed}:   offTheBoard,
+	{StatusBlocked, Restored}:  keep,
 
 	// Startable and unclaimed.
 	{StatusReady, Added}:       keep,
@@ -507,6 +556,8 @@ var transitions = map[pair]outcome{
 	{StatusReady, Shipped}:     to(StatusShipped),
 	{StatusReady, Retracted}:   keep,
 	{StatusReady, Forced}:      keep,
+	{StatusReady, Removed}:     offTheBoard,
+	{StatusReady, Restored}:    keep,
 
 	// Being worked on.
 	{StatusInProgress, Added}:       keep,
@@ -525,6 +576,8 @@ var transitions = map[pair]outcome{
 	{StatusInProgress, Shipped}:   to(StatusShipped),
 	{StatusInProgress, Retracted}: keep, // the claim is not a judgment to withdraw: giving it up is Stopped
 	{StatusInProgress, Forced}:    keep,
+	{StatusInProgress, Removed}:   offTheBoard,
+	{StatusInProgress, Restored}:  keep,
 
 	// Merged, and nobody has accepted it.
 	{StatusShipped, Added}:       keep,
@@ -544,10 +597,12 @@ var transitions = map[pair]outcome{
 	{StatusShipped, Shipped}:   to(StatusShipped),
 	{StatusShipped, Retracted}: keep,
 	{StatusShipped, Forced}:    keep,
+	{StatusShipped, Removed}:   offTheBoard,
+	{StatusShipped, Restored}:  keep,
 
-	// Accepted. Only a withdrawal takes a task out of done: a status an
-	// ordinary event could leave would make acceptance reversible with nothing
-	// in the log saying it had been reversed.
+	// Accepted. Only a withdrawal and a removal take a task out of done: a
+	// status an ordinary event could leave would make acceptance reversible with
+	// nothing in the log saying it had been reversed.
 	{StatusDone, Added}:       keep,
 	{StatusDone, Depended}:    keep,
 	{StatusDone, Undepended}:  keep,
@@ -565,12 +620,37 @@ var transitions = map[pair]outcome{
 	{StatusDone, Shipped}:   keep, // a follow-up pull request merging after acceptance
 	{StatusDone, Retracted}: backToPrior,
 	{StatusDone, Forced}:    keep,
+	{StatusDone, Removed}:   offTheBoard,
+	{StatusDone, Restored}:  keep,
+
+	// Taken off the board. The definition goes on being written, what a task is
+	// not depending on where it stands, and nothing but a restore moves the
+	// status. The gates refuse a start, a record and a close here and sync
+	// records no shipment, so those rows answer for a log something else wrote:
+	// a start and a close leave no claim and no pin, for offTheBoard's reason.
+	{StatusRemoved, Added}:       keep,
+	{StatusRemoved, Depended}:    keep,
+	{StatusRemoved, Undepended}:  keep,
+	{StatusRemoved, CriteriaSet}: keep,
+	{StatusRemoved, Tagged}:      keep,
+	{StatusRemoved, Untagged}:    keep,
+	{StatusRemoved, Started}:     offTheBoard,
+	{StatusRemoved, Stopped}:     keep,
+	{StatusRemoved, Recorded}:    keep,
+	{StatusRemoved, Closed}:      offTheBoard,
+	{StatusRemoved, Shipped}:     keep,
+	{StatusRemoved, Retracted}:   keep,
+	{StatusRemoved, Forced}:      keep,
+	{StatusRemoved, Removed}:     keep,
+	// Draft is the fold's word for "ask the definition", which Board.Status
+	// does: the task comes back a draft, blocked or ready.
+	{StatusRemoved, Restored}: to(StatusDraft),
 }
 
 // statuses is the whole domain of the status table's first key.
 var statuses = []Status{
 	statusUnadded, StatusDraft, StatusBlocked, StatusReady,
-	StatusInProgress, StatusShipped, StatusDone,
+	StatusInProgress, StatusShipped, StatusDone, StatusRemoved,
 }
 
 // kinds is the whole domain of both tables' kind key. event.go's constant
@@ -579,12 +659,13 @@ var statuses = []Status{
 var kinds = []EventKind{
 	Added, Depended, Undepended, CriteriaSet, Tagged, Untagged,
 	Started, Stopped, Recorded, Closed, Shipped, Retracted, Forced,
+	Removed, Restored,
 }
 
 // Both tables are checked the moment the package loads, rather than whenever a
-// log happens to reach a hole in one. A hand-written table of ninety-one rows
-// is exactly the place a pair goes missing, and the fold's contract is that no
-// combination is left to a default.
+// log happens to reach a hole in one. A hand-written table of a hundred and
+// twenty rows is exactly the place a pair goes missing, and the fold's contract
+// is that no combination is left to a default.
 func init() {
 	for _, status := range statuses {
 		for _, kind := range kinds {

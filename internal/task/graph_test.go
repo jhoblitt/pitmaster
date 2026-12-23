@@ -173,6 +173,28 @@ var _ = Describe("the dependency graph", func() {
 		})
 	})
 
+	// The second dependent is one only a log written by something else can
+	// hold, the removal of a task something live waits on being refused.
+	Describe("a removed task", func() {
+		It("is left out, and every edge to it and from it", func() {
+			b := task.Fold([]task.Event{
+				depending("api-docs", "db-schema", "http-api"), depending("db-schema"),
+				depending("http-api", "db-schema"), depending("load-test", "http-api"),
+				removed("http-api", "r"),
+			})
+			for _, lang := range []task.GraphLanguage{task.GraphMermaid, task.GraphDOT} {
+				Expect(drawn(b, lang)).NotTo(ContainSubstring("http-api"), "%s", lang)
+			}
+			got := drawn(b, task.GraphMermaid)
+			Expect(got).To(ContainSubstring("%% pitmaster: 3 tasks, 1 dependency\n"))
+			Expect(got).To(HaveSuffix(`  n0["api-docs: blocked"]
+  n1["db-schema: ready"]
+  n2["load-test: blocked"]
+  n0 --> n1
+`))
+		})
+	})
+
 	Describe("a dependency cycle", func() {
 		var looped task.Board
 

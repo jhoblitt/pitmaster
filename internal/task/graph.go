@@ -130,13 +130,16 @@ func newGraph(b Board) graph {
 	for _, id := range ids {
 		def, _ := b.Def(id)
 		for _, on := range def.Dependencies {
+			if b.Status(on) == StatusRemoved {
+				continue
+			}
 			g.Edges = append(g.Edges, graphEdge{From: refs[NormalizeID(id)], To: refs[NormalizeID(on)]})
 		}
 	}
 	for _, loop := range graphLoops(b) {
-		// Every task in a loop is one the board declares -- successors filters
-		// on that, and Loop walks successors -- so every one of them is a node
-		// and has a ref.
+		// Every task in a loop is one the board declares and nobody removed --
+		// successors filters on both, and Loop walks successors -- so every one
+		// of them is a node and has a ref.
 		refd := make([]string, 0, len(loop))
 		for _, id := range loop {
 			refd = append(refd, refs[NormalizeID(id)])
@@ -155,10 +158,14 @@ func newGraph(b Board) graph {
 // verbs -- and it is exactly the edge that can never open, which holds its task
 // for ever. A picture that dropped it would show that task waiting on nothing.
 //
+// A removed task is in neither set, and no edge to or from one is drawn: the
+// picture is of the work there is, and nothing on the board waits on a removed
+// task (gate.go, Remove, Restore).
+//
 // The order is the board's, which is the comparison form's, so two readings of
 // one log draw the same document byte for byte.
 func graphIDs(b Board) []string {
-	held := b.IDs()
+	held := b.OnBoard()
 	spelled := make(map[string]string, len(held))
 	for _, id := range held {
 		spelled[NormalizeID(id)] = id
@@ -166,7 +173,7 @@ func graphIDs(b Board) []string {
 	for _, id := range held {
 		def, _ := b.Def(id)
 		for _, on := range def.Dependencies {
-			if _, known := spelled[NormalizeID(on)]; !known {
+			if _, known := spelled[NormalizeID(on)]; !known && b.Status(on) != StatusRemoved {
 				// Spelling hands back the id as asked when the board holds
 				// nothing at all for it, which is the only answer there is.
 				spelled[NormalizeID(on)] = b.Spelling(on)

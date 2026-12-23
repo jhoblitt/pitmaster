@@ -34,11 +34,16 @@ import (
 	"strconv"
 )
 
-// SchemaVersion is the schema this binary writes, and the newest it will read.
-// Worktrees build at different times, so a binary that meets a log a newer one
-// wrote refuses it: misreading the single source of truth is worse than
-// stopping with a message that says how to catch up.
-const SchemaVersion = 2
+// SchemaVersion is the newest schema this binary reads and writes. Worktrees
+// build at different times, so a binary that meets a log a newer one wrote
+// refuses it: misreading the single source of truth is worse than stopping
+// with a message that says how to catch up.
+//
+// Version 3 is version 2 and the kinds Removed and Restored. An event is
+// written at the oldest version that holds its kind (schemas), so a log keeps
+// every reader it can: what locks a version 2 binary out is a removal, which
+// it would have to misread, and not the first `add` a newer binary makes.
+const SchemaVersion = 3
 
 // MinSchemaVersion is the oldest schema this binary will read.
 //
@@ -149,6 +154,15 @@ const (
 	// commit to one event, and what makes the fold's set of overrides a set of
 	// facts rather than one entry naming several (gate.go, cleared).
 	Forced EventKind = "forced"
+
+	// Removed records a task taken off the board, because nobody will do it.
+	// It is an event and not a deletion: the definition, the results and the
+	// history stay in the log, and what changes is that no total counts the
+	// task and no gate lets work on it through.
+	Removed EventKind = "removed"
+
+	// Restored records a removed task put back where its definition says.
+	Restored EventKind = "restored"
 )
 
 // verbs is the verb somebody types to produce an event of each kind.
@@ -188,6 +202,46 @@ var verbs = map[EventKind]string{
 	Shipped:     "sync",
 	Retracted:   "retract",
 	Forced:      "",
+	Removed:     "remove",
+	Restored:    "restore",
+}
+
+// schemas is the version an event of each kind is written at: the oldest that
+// holds the kind. A binary reads any kind at any version it knows, so this is
+// what an older one is told and nothing here is read back.
+//
+// It is total over the kinds and checked when the package loads. A kind left
+// out would be written at a version whose readers have no rule for it, which is
+// the misreading the version exists to prevent.
+var schemas = map[EventKind]int{
+	Added:       2,
+	Depended:    2,
+	Undepended:  2,
+	CriteriaSet: 2,
+	Tagged:      2,
+	Untagged:    2,
+	Started:     2,
+	Stopped:     2,
+	Recorded:    2,
+	Closed:      2,
+	Shipped:     2,
+	Retracted:   2,
+	Forced:      2,
+	Removed:     3,
+	Restored:    3,
+}
+
+func init() {
+	for _, kind := range kinds {
+		if v := schemas[kind]; v < MinSchemaVersion || v > SchemaVersion {
+			panic(fmt.Sprintf("task: an event of kind %q would be written at schema version %d, and this binary reads %d to %d",
+				kind, v, MinSchemaVersion, SchemaVersion))
+		}
+	}
+	if len(schemas) != len(kinds) {
+		panic(fmt.Sprintf("task: the schema table holds %d answers for %d kinds, so one of them names a kind the log does not hold",
+			len(schemas), len(kinds)))
+	}
 }
 
 func init() {
@@ -344,8 +398,15 @@ type envelope struct {
 }
 
 // Encode renders e as the one line the log appends, schema version included.
+//
+// A kind this binary does not know is given the newest version. No verb writes
+// one, the append refusing it (log.go, AppendAt).
 func (e Event) Encode() ([]byte, error) {
-	line, err := json.Marshal(envelope{Version: SchemaVersion, Event: e})
+	version, known := schemas[e.Kind]
+	if !known {
+		version = SchemaVersion
+	}
+	line, err := json.Marshal(envelope{Version: version, Event: e})
 	if err != nil {
 		return nil, fmt.Errorf("encoding event for task %s: %w", e.Task, err)
 	}

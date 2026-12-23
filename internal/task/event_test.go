@@ -34,6 +34,45 @@ var _ = Describe("an event", func() {
 			Expect(back.ID()).To(Equal(e.ID()), "the id is not stable across the wire")
 		})
 
+		// The two lines are a log v0.31.0 wrote, which stamped every event 2.
+		// An id is quoted by the parent of every later event, so a log somebody
+		// already has is readable only while each line gives the id it was
+		// appended under -- and an event of the same kind written today is the
+		// same line, so a version 2 binary goes on reading the log it lands in.
+		DescribeTable("reads and writes a kind version 2 holds exactly as version 2 does",
+			func(line, id string) {
+				e, err := task.Decode([]byte(line))
+				Expect(err).NotTo(HaveOccurred())
+				Expect(e.ID()).To(Equal(id))
+
+				again, err := e.Encode()
+				Expect(err).NotTo(HaveOccurred())
+				Expect(string(again)).To(Equal(line))
+			},
+			Entry("a definition",
+				`{"v":2,"task":"A-1","kind":"added","actor":"dana","title":"task A-1","tags":[{"key":"unit","value":"A"}],"parent":"ba329d11fbc8b72302b5a7cd6bbda88dc60e0fef"}`,
+				"49bca180a149f31d57e1baccbe94faa668a84ec341b598afe7ab19b6fae2fae4"),
+			Entry("an acceptance",
+				`{"v":2,"task":"A-1","kind":"closed","actor":"dana","results":[{"criterion":"done","data":{"attest":"yes"}}],"criteria_pin":"1bd8096ff98c43db2bdd2e2ddccf61aa8d9e99543a425bf8ba5d55b634411cbc","parent":"9671c5f77278e49721e6cd89d72c017dcea080f1"}`,
+				"295c3a5467cc18f1d32756b212b3143f4259071ed42309cb310c71eb0d27a4f9"),
+		)
+
+		// Version 2 has no rule for either kind, so a binary that knows only it
+		// has to be told to stop rather than left to misread the task as live.
+		DescribeTable("writes a kind version 2 does not hold at the version that does",
+			func(kind task.EventKind) {
+				line, err := act("T-9", kind).Encode()
+				Expect(err).NotTo(HaveOccurred())
+				Expect(string(line)).To(ContainSubstring(`"v":3`))
+
+				back, err := task.Decode(line)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(back).To(Equal(act("T-9", kind)))
+			},
+			Entry("a removal", task.Removed),
+			Entry("a restore", task.Restored),
+		)
+
 		It("refuses a schema newer than this binary writes, and one older than it reads", func() {
 			newer, err := task.Decode([]byte(`{"v":99,"task":"T-9","kind":"added"}`))
 			Expect(newer).To(Equal(task.Event{}))
