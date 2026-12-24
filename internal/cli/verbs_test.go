@@ -642,6 +642,84 @@ var _ = Describe("the command tree", func() {
 			Expect(detailed.stdout).To(MatchRegexp(`(?m)^  × S2 +blocked .* waits on S1$`))
 		})
 
+		// A color repeats what a mark says, so it is a preference and never a
+		// requirement: asked for outright it is drawn, and unasked it is drawn
+		// only where a terminal will read it.
+		Describe("--color", func() {
+			It("draws the marks in color when told to, and not into something that is no terminal", func() {
+				plain := invoke(args("status")...)
+				Expect(plain.err).NotTo(HaveOccurred(), "stderr: %s", plain.stderr)
+				Expect(plain.stdout).NotTo(ContainSubstring("\x1b"), "a buffer is not a terminal")
+
+				colored := invoke(args("status", "--color", "always")...)
+				Expect(colored.err).NotTo(HaveOccurred(), "stderr: %s", colored.stderr)
+				Expect(colored.stdout).To(ContainSubstring("  S  0/2  \x1b[94m○\x1b[0m\x1b[31m×\x1b[0m\n"))
+
+				Expect(invoke(args("status", "--color", "never")...).stdout).To(Equal(plain.stdout))
+			})
+
+			It("is read from the environment, as any flag is", func() {
+				GinkgoT().Setenv("PITMASTER_COLOR", "always")
+
+				got := invoke(args("status")...)
+				Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
+				Expect(got.stdout).To(ContainSubstring("\x1b[94m○\x1b[0m"))
+			})
+
+			It("is refused where it names no answer, with how status is called", func() {
+				got := invoke(args("status", "--color", "sometimes")...)
+				Expect(got.code).To(Equal(2), "error: %v", got.err)
+				Expect(got.stdout).To(BeEmpty())
+				Expect(got.stderr).To(ContainSubstring("Usage:\n  pitmaster status "))
+				Expect(got.err).To(MatchError(ContainSubstring(`"sometimes" is none of them`)))
+			})
+
+			It("goes beside --output yaml, which is the same document under any of them", func() {
+				plain := invoke(args("status", "--output", "yaml")...)
+				colored := invoke(args("status", "--output", "yaml", "--color", "always")...)
+				Expect(colored.err).NotTo(HaveOccurred(), "stderr: %s", colored.stderr)
+				Expect(colored.stdout).To(Equal(plain.stdout))
+			})
+
+			DescribeTable("left to itself, colors a board only where a terminal will draw it",
+				func(terminal bool, env map[string]string, want bool) {
+					got, err := cli.ColorFor("auto", terminal, func(name string) string { return env[name] })
+					Expect(err).NotTo(HaveOccurred())
+					Expect(got).To(Equal(want))
+				},
+				Entry("a terminal", true, nil, true),
+				Entry("something that is not one", false, nil, false),
+				Entry("a terminal, where NO_COLOR is set to anything", true, map[string]string{"NO_COLOR": "0"}, false),
+				Entry("a terminal, where NO_COLOR is set to nothing", true, map[string]string{"NO_COLOR": ""}, true),
+				Entry("a terminal that draws no colors", true, map[string]string{"TERM": "dumb"}, false),
+			)
+
+			It("does as it is told whatever the terminal and the environment say", func() {
+				noColor := func(string) string { return "1" }
+				Expect(cli.ColorFor("always", false, noColor)).
+					To(BeTrue(), "always, into no terminal and with NO_COLOR set")
+				Expect(cli.ColorFor("never", true, func(string) string { return "" })).
+					To(BeFalse(), "never, into a terminal with nothing set against it")
+			})
+
+			// What stands for a terminal is a character device, which the null
+			// device is and a file on disk is not.
+			It("takes a character device for a terminal, and nothing else", func() {
+				var buffer bytes.Buffer
+				Expect(cli.IsTerminal(&buffer)).To(BeFalse(), "a buffer is no file at all")
+
+				onDisk, err := os.Create(filepath.Join(GinkgoT().TempDir(), "board"))
+				Expect(err).NotTo(HaveOccurred())
+				DeferCleanup(onDisk.Close)
+				Expect(cli.IsTerminal(onDisk)).To(BeFalse(), "a file on disk")
+
+				device, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+				Expect(err).NotTo(HaveOccurred())
+				DeferCleanup(device.Close)
+				Expect(cli.IsTerminal(device)).To(BeTrue(), "%s is a character device", os.DevNull)
+			})
+		})
+
 		It("reads --detail from the environment, as it reads any flag", func() {
 			GinkgoT().Setenv("PITMASTER_DETAIL", "true")
 

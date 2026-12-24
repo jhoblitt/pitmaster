@@ -553,6 +553,12 @@ still compare by length and the picture moves only when a group outgrows the
 row; a state that holds a task keeps a cell at any scale, because one blocked
 task in a hundred is the cell a reader is looking for.
 
+Color is a preference and never a vocabulary. Where a terminal draws the board
+each state's mark has a color of its own, and a color says nothing its mark
+does not, so no reading of the board depends on one. Left to itself `status`
+colors a board written to a terminal and no other, with `NO_COLOR` honored;
+`--color` says always or never outright.
+
 **`history` is the one reading that is not folded.** Every other rendering
 answers where a task stands, which is what a gate decides against, and the fold
 keeps the latest answer per criterion. This reports the events: who acted, in

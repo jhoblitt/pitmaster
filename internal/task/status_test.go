@@ -37,6 +37,12 @@ func rendered(b task.Board, opts task.RenderOpts) string {
 	return out.String()
 }
 
+// uncolored is a rendering with the colors taken out of it: every escape
+// sequence that selects one, and nothing else.
+func uncolored(out string) string {
+	return regexp.MustCompile("\x1b\\[[0-9;]*m").ReplaceAllString(out, "")
+}
+
 var _ = Describe("the board's rendering", func() {
 	var board task.Board
 
@@ -415,6 +421,63 @@ T
 			var out bytes.Buffer
 			Expect(task.Render(&out, board, task.RenderOpts{})).To(MatchError(ContainSubstring("no rendering is called")))
 			Expect(out.String()).To(BeEmpty())
+		})
+	})
+
+	// A color repeats what a mark already says, so a colored board is the plain
+	// board with the colors added and nothing else changed.
+	Describe("the colors", func() {
+		It("draws the same board with them as without", func() {
+			for _, detail := range []bool{false, true} {
+				plain := rendered(board, task.RenderOpts{Output: task.OutputText, Detail: detail})
+				colored := rendered(board, task.RenderOpts{Output: task.OutputText, Detail: detail, Color: true})
+				Expect(colored).NotTo(Equal(plain))
+				Expect(uncolored(colored)).To(Equal(plain))
+			}
+		})
+
+		It("gives each state's mark a color of its own, wherever the mark is drawn", func() {
+			out := rendered(board, task.RenderOpts{Output: task.OutputText, Detail: true, Color: true})
+			Expect(out).To(ContainSubstring("\n\x1b[32m"+strings.Repeat("█", 12)+"\x1b[0m"+
+				"\x1b[35m"+strings.Repeat("▒", 12)+"\x1b[0m"+
+				"\x1b[2m"+strings.Repeat("░", 36)+"\x1b[0m\n"), "the flood bar")
+			Expect(out).To(ContainSubstring("  1/2  \x1b[32m█\x1b[0m\x1b[35m▒\x1b[0m\n"),
+				"accepted is green, and shipped is magenta")
+			Expect(out).To(ContainSubstring("  0/1  \x1b[33m●\x1b[0m\n"), "in progress is yellow")
+			Expect(out).To(ContainSubstring("  0/2  \x1b[2m·\x1b[0m\x1b[31m!\x1b[0m\n"),
+				"a draft is faint, and a task with no definition is red")
+			Expect(out).To(ContainSubstring("\n  \x1b[32m█\x1b[0m accepted   \x1b[35m▒\x1b[0m shipped, not accepted   "),
+				"the legend")
+			Expect(out).To(ContainSubstring("\n  \x1b[33m●\x1b[0m T-9 "), "the mark a task's line is headed with")
+		})
+
+		It("draws what is ready in blue and what is blocked in red", func() {
+			held := task.Fold([]task.Event{
+				tagged("V33", "the prerequisite", map[string]string{"unit": "V"}),
+				tagged("T-9", "the dependent", map[string]string{"unit": "T"}),
+				task.DependEvent("T-9", []string{"V33"}, "specs", ""),
+			})
+			out := rendered(held, task.RenderOpts{Output: task.OutputText, Color: true})
+			Expect(out).To(ContainSubstring("  T  0/1  \x1b[31m×\x1b[0m\n"))
+			Expect(out).To(ContainSubstring("  V  0/1  \x1b[94m○\x1b[0m\n"))
+		})
+
+		// The colors are the only escape sequences the board writes, and it
+		// spells every one of them itself.
+		It("writes no escape but its own, whatever a title holds", func() {
+			hostile := task.Fold([]task.Event{
+				tagged("T-9", "a title\x1b[2K\x1b[35m", map[string]string{"unit": "T"}),
+			})
+			out := rendered(hostile, task.RenderOpts{Output: task.OutputText, Detail: true, Color: true})
+			Expect(out).To(ContainSubstring(`a title\x1b[2K\x1b[35m`), "the title, with what it held named")
+			Expect(out).NotTo(ContainSubstring("\x1b[2K"))
+			Expect(out).NotTo(ContainSubstring("\x1b[35m"), "nothing on this board is shipped")
+			Expect(uncolored(out)).NotTo(ContainSubstring("\x1b"))
+		})
+
+		It("colors nothing in the YAML", func() {
+			Expect(rendered(board, task.RenderOpts{Output: task.OutputYAML, Color: true})).
+				To(Equal(rendered(board, task.RenderOpts{Output: task.OutputYAML})))
 		})
 	})
 

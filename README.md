@@ -179,6 +179,14 @@ the legend are one state: work whose pull request merged with nobody having
 accepted it, which only `sync` records, from the forge. Nothing in this
 walkthrough reaches it.
 
+Written to a terminal, the marks are in color: green for accepted, magenta for
+shipped, yellow for in progress, blue for ready, red for blocked, and a faint
+draft. Written anywhere else they are not, so a board piped to a file or pasted
+into an issue is the text shown here, and it says as much: a color repeats its
+mark and adds nothing to it. `--color always` and `--color never` say which
+outright, `PITMASTER_COLOR` says it once for every call, and `NO_COLOR` is
+honored.
+
 The last column of a row is what that row's state turns on, and it is there only
 where it explains something: the claimant of a task in progress, what a blocked
 task waits on, that a shipped one is merged and unaccepted, `!forced` where the

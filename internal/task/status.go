@@ -69,6 +69,12 @@ type RenderOpts struct {
 	// this says, a caller of it having asked for the tasks by asking for it.
 	Detail bool
 
+	// Color asks for the marks to be drawn in color. It shapes the picture, as
+	// Group does, and less than any other option: a color repeats what its
+	// mark already says, so the board is the same board without it, and the
+	// YAML has none to give.
+	Color bool
+
 	// Freshness is how current the board is: where this copy stands against the
 	// origin it last heard, and where sync's last shipment sits in the log
 	// (freshness.go).
@@ -100,6 +106,9 @@ type View struct {
 
 	// Detail is whether the rows are written under the summary (RenderOpts).
 	Detail bool
+
+	// Color is whether the marks are drawn in color (RenderOpts).
+	Color bool
 
 	// Freshness is how current the board is, carried through unchanged: the
 	// grouping is a lens over the rows and says nothing about the log's own
@@ -269,6 +278,7 @@ func NewView(b Board, opts RenderOpts) View {
 	view := View{
 		Group:     key,
 		Detail:    opts.Detail,
+		Color:     opts.Color,
 		Freshness: opts.Freshness,
 	}
 	grouped := make(map[string][]string, len(ids))
@@ -417,11 +427,24 @@ const (
 	rowWidth = 60
 )
 
+// The colors a mark is drawn in where the board is colored, each the parameter
+// of the escape sequence that selects it.
+const (
+	sgrGreen   = "32"
+	sgrMagenta = "35"
+	sgrYellow  = "33"
+	sgrBlue    = "94" // the bright one: plain blue is lost on a dark terminal
+	sgrRed     = "31"
+	sgrFaint   = "2" // faint, and not a gray a palette may draw in its background color
+)
+
 // band is one status as the picture draws it: the mark a task holding it is a
-// cell of, and the words the legend names that mark by.
+// cell of, the color that mark is drawn in where the board is colored, and the
+// words the legend names it by.
 type band struct {
 	status Status
 	mark   string
+	color  string
 	legend string
 }
 
@@ -433,20 +456,33 @@ type band struct {
 // merged and unaccepted work looked identical to work in progress, and
 // eighteen finished tasks sat unaccepted with nothing saying so. The marks
 // differ in shape and not only in shade, so a row reads the same where nothing
-// colors it.
+// colors it: a color repeats its mark and says nothing the mark does not.
 //
 // The legend names the first two on the axis the flood bar measures, which is
 // acceptance and never merging. `not merged` was the hand-kept
 // board's vocabulary, and it read as a claim about a merge in a tool where a
 // task may be accepted with no pull request at all.
 var bands = [...]band{
-	{StatusDone, markDone, "accepted"},
-	{StatusShipped, markShipped, "shipped, not accepted"},
-	{StatusInProgress, markInProgress, "in progress"},
-	{StatusReady, markReady, "ready"},
-	{StatusBlocked, markBlocked, "blocked"},
-	{StatusDraft, markDraft, "draft"},
-	{statusUnadded, markUnadded, "no definition"},
+	{StatusDone, markDone, sgrGreen, "accepted"},
+	{StatusShipped, markShipped, sgrMagenta, "shipped, not accepted"},
+	{StatusInProgress, markInProgress, sgrYellow, "in progress"},
+	{StatusReady, markReady, sgrBlue, "ready"},
+	{StatusBlocked, markBlocked, sgrRed, "blocked"},
+	{StatusDraft, markDraft, sgrFaint, "draft"},
+	{statusUnadded, markUnadded, sgrRed, "no definition"},
+}
+
+// paint draws text in a color, where the board is colored.
+//
+// These are the only escape sequences the text rendering writes, and every one
+// is spelled in this file. A value out of the log reaches a terminal through
+// Safe whatever the board is drawn in, so a color is never a way for a title
+// to act on one (THE RULE, below).
+func paint(text, color string, on bool) string {
+	if !on || text == "" {
+		return text
+	}
+	return "\x1b[" + color + "m" + text + "\x1b[0m"
 }
 
 // holding is how many tasks hold one status. A status with no field panics, as
@@ -474,12 +510,13 @@ func holding(c Counts, s Status) int {
 	}
 }
 
-// markFor is the mark a task's row is headed with, the one its cell is drawn
-// with. A removed task has neither a cell nor a row among the groups.
-func markFor(s Status) string {
+// markFor is the mark a task's line is headed with, the one its cell is drawn
+// with and in its color. A removed task has neither a cell nor a line among
+// the groups.
+func markFor(s Status, color bool) string {
 	for _, b := range bands {
 		if b.status == s {
-			return b.mark
+			return paint(b.mark, b.color, color)
 		}
 	}
 	return " "
@@ -507,7 +544,7 @@ const groupless = "(untagged)"
 func writeView(w io.Writer, v View) error {
 	out := bufio.NewWriter(w)
 	fmt.Fprintln(out, headline(v.Totals))
-	fmt.Fprintln(out, bar(v.Totals, totalWidth))
+	fmt.Fprintln(out, bar(v.Totals, totalWidth, v.Color))
 	fmt.Fprintln(out, outstanding(v.Totals))
 	label := freshnessLabel
 	if len(v.Removed) > 0 {
@@ -604,17 +641,17 @@ func writeGroupRows(out io.Writer, v View, scale int) {
 	for _, group := range v.Groups {
 		row := "no tasks"
 		if group.Counts.Tasks > 0 {
-			row = rowOf(group.Counts, scale)
+			row = rowOf(group.Counts, scale, v.Color)
 		}
 		fmt.Fprintf(out, "  %-*s  %*s  %s\n", names, groupName(group.Name), tallies, tally(group.Counts), row)
 	}
 }
 
 // rowOf is a group's row: its cells, in the order of bands.
-func rowOf(c Counts, scale int) string {
+func rowOf(c Counts, scale int, color bool) string {
 	var row strings.Builder
 	for i, n := range cells(c, scale) {
-		row.WriteString(strings.Repeat(bands[i].mark, n))
+		row.WriteString(paint(strings.Repeat(bands[i].mark, n), bands[i].color, color))
 	}
 	return row.String()
 }
@@ -685,7 +722,7 @@ func writeLegend(out io.Writer, v View, scale int) {
 	var parts []string
 	for _, b := range bands {
 		if holding(v.Totals, b.status) > 0 {
-			parts = append(parts, b.mark+" "+b.legend)
+			parts = append(parts, paint(b.mark, b.color, v.Color)+" "+b.legend)
 		}
 	}
 	parts = append(parts, "1 cell = "+counted(scale, "task", "tasks"))
@@ -735,7 +772,7 @@ func writeRows(out io.Writer, v View) {
 			continue
 		}
 		for i := range group.Tasks {
-			writeRow(out, &group.Tasks[i], ids, titles)
+			writeRow(out, &group.Tasks[i], ids, titles, v.Color)
 		}
 		fmt.Fprintln(out)
 	}
@@ -769,9 +806,9 @@ const (
 
 // writeRow renders one task: its status's mark, its id, the status the board
 // reports, the title, and what the status turns on.
-func writeRow(out io.Writer, row *Row, ids, titles int) {
+func writeRow(out io.Writer, row *Row, ids, titles int, color bool) {
 	line := fmt.Sprintf("  %s %-*s  %-*s  %-*s  %s",
-		markFor(row.State), ids, Safe(row.ID), statusWidth, statusText(row.State),
+		markFor(row.State, color), ids, Safe(row.ID), statusWidth, statusText(row.State),
 		titles, Safe(row.Title), Safe(note(row)))
 	fmt.Fprintln(out, strings.TrimRight(line, " "))
 }
@@ -965,15 +1002,15 @@ func acted(r rune) bool { return !unicode.IsPrint(r) }
 // The arithmetic is in integers: each band is rounded to the nearest glyph and
 // the second is capped so that the two together never overrun the width. A
 // board with no tasks floods to nothing rather than dividing by zero.
-func bar(c Counts, width int) string {
-	if c.Tasks == 0 {
-		return strings.Repeat(glyphOpen, width)
+func bar(c Counts, width int, color bool) string {
+	done, shipped := 0, 0
+	if c.Tasks > 0 {
+		done = rounded(width*c.Done, c.Tasks)
+		shipped = min(width-done, max(0, rounded(width*(c.Done+c.Shipped), c.Tasks)-done))
 	}
-	done := rounded(width*c.Done, c.Tasks)
-	shipped := min(width-done, max(0, rounded(width*(c.Done+c.Shipped), c.Tasks)-done))
-	return strings.Repeat(markDone, done) +
-		strings.Repeat(markShipped, shipped) +
-		strings.Repeat(glyphOpen, width-done-shipped)
+	return paint(strings.Repeat(markDone, done), sgrGreen, color) +
+		paint(strings.Repeat(markShipped, shipped), sgrMagenta, color) +
+		paint(strings.Repeat(glyphOpen, width-done-shipped), sgrFaint, color)
 }
 
 // rounded divides, to the nearest whole number. Both arguments are counts, so
