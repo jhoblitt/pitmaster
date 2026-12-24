@@ -588,7 +588,7 @@ func newRemoveCmd(v *viper.Viper) *cobra.Command {
 		Short: "take a task nobody will do off the board, keeping its history",
 		Long: `remove records that nobody is going to do a task.
 
-The task leaves the totals, the percentage, the bars and the groups, where it
+The task leaves the totals, the percentage, the flood bar and the groups, where it
 would otherwise count as unfinished for ever, and status says how many were
 removed. Nothing is erased: what the task is and everything that happened to it
 stay in the log, where show and history read them, and restore puts it back.
@@ -690,12 +690,20 @@ different facts, and a clean board printed for the first is the most
 convincing lie this tool could tell, so a log the repository does not hold is
 an error and nothing is printed.
 
-It renders for a person by default, and what it renders is the summary: the
-flood bar, how fresh the board is, a bar for every group, and the work that has
-merged with nobody having accepted it. --detail adds the board itself under
-that, a row for every task beneath its group. The rows are asked for because
-they are the part that grows with every task the board gains, and the summary
-is what this is run for.
+It renders for a person by default, and what it renders is the summary: how
+much of the work is accepted, as a count and as the flood bar, and where the
+rest of it stands; how fresh the board is; a row for every group; and the work
+that has merged with nobody having accepted it. --detail adds the board itself
+under that, a line for every task beneath its group. Those are asked for
+because they are the part that grows with every task the board gains, and the
+summary is what this is run for.
+
+A group's row is a cell for every task in it, drawn with the mark of the task's
+status, so a row says how much of the group is accepted and what the rest is
+waiting on. The legend under the rows names the marks the board draws. A row is
+given sixty cells, and where any group holds more tasks than that every group
+is drawn at one coarser scale, a whole number of tasks to the cell, which the
+legend states. A status that holds a task keeps a cell at any scale.
 
 A removed task is in no count, no percentage, no bar and no group. Where any
 were removed a line of the summary says how many, and --detail lists them under

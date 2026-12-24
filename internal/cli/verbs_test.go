@@ -413,7 +413,7 @@ var _ = Describe("the command tree", func() {
 		It("renders a group nothing carries the tag for, rather than losing it", func() {
 			got := invoke(args("status", "--group", "Q", "--group", "S")...)
 			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
-			Expect(got.stdout).To(MatchRegexp(`(?m)^  Q +[█▒░]+  0/0  no tasks$`))
+			Expect(got.stdout).To(MatchRegexp(`(?m)^  Q  0/0  no tasks$`))
 			Expect(strings.Index(got.stdout, "\n  Q ")).To(BeNumerically("<", strings.Index(got.stdout, "\n  S ")),
 				"the groups named are rendered in the order they were named")
 
@@ -427,11 +427,11 @@ var _ = Describe("the command tree", func() {
 		It("groups by any tag the caller names", func() {
 			byUnit := invoke(args("status", "--group-by", "unit")...)
 			Expect(byUnit.err).NotTo(HaveOccurred(), "stderr: %s", byUnit.stderr)
-			Expect(byUnit.stdout).To(MatchRegexp(`(?m)^  S +[█▒░]`))
+			Expect(byUnit.stdout).To(MatchRegexp(`(?m)^  S  0/2  `))
 
 			byArea := invoke(args("status", "--group-by", "area")...)
 			Expect(byArea.err).NotTo(HaveOccurred(), "stderr: %s", byArea.stderr)
-			Expect(byArea.stdout).To(MatchRegexp(`(?m)^  \(untagged\) +[█▒░]`),
+			Expect(byArea.stdout).To(MatchRegexp(`(?m)^  \(untagged\)  0/2  `),
 				"the seeded tasks carry no area tag")
 		})
 
@@ -622,7 +622,7 @@ var _ = Describe("the command tree", func() {
 		It("renders for a person by default, bar and all", func() {
 			got := invoke(args("status")...)
 			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
-			Expect(got.stdout).To(ContainSubstring("board  "))
+			Expect(got.stdout).To(HavePrefix("0 of 2 accepted (0%)\n"))
 			Expect(got.stdout).To(ContainSubstring("░"), "the flood bar is a picture, not data")
 			Expect(got.stdout).NotTo(ContainSubstring("totals:"))
 		})
@@ -632,14 +632,14 @@ var _ = Describe("the command tree", func() {
 		It("prints the summary alone, and the rows under it with --detail", func() {
 			got := invoke(args("status")...)
 			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
-			Expect(got.stdout).To(MatchRegexp(`(?m)^  S +[█▒░]+  0/2`), "the bar for the one group")
+			Expect(got.stdout).To(MatchRegexp(`(?m)^  S  0/2  ○×$`), "the row for the one group")
 			Expect(got.stdout).NotTo(ContainSubstring("S1"), "a task is named in its row, and the summary has none")
 
 			detailed := invoke(args("status", "--detail")...)
 			Expect(detailed.err).NotTo(HaveOccurred(), "stderr: %s", detailed.stderr)
 			Expect(detailed.stdout).To(HavePrefix(got.stdout), "the summary is the same, and first")
-			Expect(detailed.stdout).To(MatchRegexp(`(?m)^S\n  ░ S1 +ready`))
-			Expect(detailed.stdout).To(MatchRegexp(`(?m)^  ░ S2 +blocked .* waits on S1$`))
+			Expect(detailed.stdout).To(MatchRegexp(`(?m)^S\n  ○ S1 +ready`))
+			Expect(detailed.stdout).To(MatchRegexp(`(?m)^  × S2 +blocked .* waits on S1$`))
 		})
 
 		It("reads --detail from the environment, as it reads any flag", func() {
@@ -647,7 +647,7 @@ var _ = Describe("the command tree", func() {
 
 			got := invoke(args("status")...)
 			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
-			Expect(got.stdout).To(MatchRegexp(`(?m)^  ░ S1 +ready`))
+			Expect(got.stdout).To(MatchRegexp(`(?m)^  ○ S1 +ready`))
 		})
 
 		It("takes --detail beside --output yaml, which lists every task with or without it", func() {

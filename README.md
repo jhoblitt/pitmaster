@@ -132,21 +132,23 @@ are the part worth reading.
 
 ```console
 $ pitmaster status --detail
-board  ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  0 of 2 accepted (0%), 0 merged and unaccepted, 0 in progress
+0 of 2 accepted (0%)
+░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
+0 merged and unaccepted, 0 in progress, 1 ready, 1 blocked, 0 draft
 origin  no origin is configured, so this board has never left this copy
 sync    no shipment recorded
 
-  store  ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  0/2
+  store  0/2  ○×
 
-  █ accepted   ▒ shipped, not accepted   ░ not accepted
+  ○ ready   × blocked   1 cell = 1 task
 
 store
-  ░ db-backfill  blocked      existing rows get a version             waits on db-schema
-  ░ db-schema    ready        the events table gets a version column
+  × db-backfill  blocked      existing rows get a version             waits on db-schema
+  ○ db-schema    ready        the events table gets a version column
 
 ```
 
-The two lines under the headline say **how fresh this board is**, and they are
+The `origin` and `sync` lines say **how fresh this board is**, and they are
 on every board. A board is a branch, so the copy you are reading can be behind
 another copy, ahead of it, or divergent from it, and nothing in the rows would
 tell you which — which is how a board comes to be trusted exactly when it is
@@ -161,12 +163,19 @@ here. Both lines are explained in full under "How fresh the board is", below.
 tag, counts and all, and `--group` names which groups are rendered and in what
 order, so a group nothing carries the tag for yet still gets a row.
 
-Every bar measures one thing, acceptance, which is why a task nobody has
-accepted leaves it empty whatever else is true of that task. The counts beside a
-group's bar are what its unaccepted band does not distinguish: `+2 in progress`
-is two of that group's tasks claimed and not yet accepted, and `+2 unaccepted`
-would be two that merged. "Merged and unaccepted" in the headline and `shipped`
-in the legend are one state: work whose pull request merged with nobody having
+The first three lines are the whole board at a glance: how much of the work
+is accepted, that count as a bar, and where everything not yet accepted stands.
+The bar measures one thing, acceptance, which is why a task nobody has accepted
+leaves it empty whatever else is true of that task.
+
+Each group then gets a row, and a row is a cell for every task in the group,
+drawn with the mark of the task's state: `○` here for the task that is ready
+and `×` for the one that is blocked. The legend under the rows names the marks
+the board draws. A row is given sixty cells, and once any group holds more
+tasks than that every group is drawn at one coarser scale, a whole number of
+tasks to the cell, which the legend states; a state with a task in it keeps a
+cell at any scale. "Merged and unaccepted" in the third line and `shipped` in
+the legend are one state: work whose pull request merged with nobody having
 accepted it, which only `sync` records, from the forge. Nothing in this
 walkthrough reaches it.
 
@@ -368,13 +377,15 @@ $ pitmaster close db-backfill -f backfill.yaml
 accepted db-backfill, recording 1 result: backfilled
 
 $ pitmaster status
-board  ████████████████████████████████████████  2 of 2 accepted (100%), 0 merged and unaccepted, 0 in progress
+2 of 2 accepted (100%)
+████████████████████████████████████████████████████████████
+0 merged and unaccepted, 0 in progress, 0 ready, 0 blocked, 0 draft
 origin  no origin is configured, so this board has never left this copy
 sync    no shipment recorded
 
-  store  ██████████████████████████████  2/2
+  store  2/2  ██
 
-  █ accepted   ▒ shipped, not accepted   ░ not accepted
+  █ accepted   1 cell = 1 task
 ```
 
 ### Publishing the board
@@ -400,7 +411,9 @@ what it holds and what it last heard origin holds are the same commit.
 
 ```console
 $ pitmaster status
-board  ████████████████████████████████████████  2 of 2 accepted (100%), 0 merged and unaccepted, 0 in progress
+2 of 2 accepted (100%)
+████████████████████████████████████████████████████████████
+0 merged and unaccepted, 0 in progress, 0 ready, 0 blocked, 0 draft
 origin  in step, as this copy last heard
 sync    no shipment recorded
 ...
@@ -439,7 +452,9 @@ $ pitmaster pull
 took pitmaster-state from the remote, at dd18744862e8d927d155ee88d30c3dff593919ca
 
 $ pitmaster status
-board  ████████████████████████████████████████  2 of 2 accepted (100%), 0 merged and unaccepted, 0 in progress
+2 of 2 accepted (100%)
+████████████████████████████████████████████████████████████
+0 merged and unaccepted, 0 in progress, 0 ready, 0 blocked, 0 draft
 ...
 ```
 
@@ -964,7 +979,9 @@ $ pitmaster remove api-v0 --reason "no client reads it any more"
 removed api-v0 from the board: no client reads it any more
 
 $ pitmaster status
-board  ███████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  1 of 6 accepted (17%), 0 merged and unaccepted, 3 in progress
+1 of 6 accepted (17%)
+██████████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
+0 merged and unaccepted, 3 in progress, 1 ready, 1 blocked, 0 draft
 origin   as this copy last heard, 19 events unpublished: push publishes them
 sync     no shipment recorded
 removed  1 task
@@ -1432,7 +1449,9 @@ Preparing worktree (checking out 'pitmaster-state')
 HEAD is now at e4ce9ef pitmaster: recorded db-schema
 $ git -C ../log-branch commit -q --allow-empty -m "tidy the log"
 $ pitmaster status
-board  ███████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  1 of 6 accepted (17%), 0 merged and unaccepted, 3 in progress
+1 of 6 accepted (17%)
+██████████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
+0 merged and unaccepted, 3 in progress, 1 ready, 1 blocked, 0 draft
 ...
 $ echo $?
 3
@@ -1464,29 +1483,31 @@ $ git -C ../log-branch reset -q --hard HEAD~1
 $ git worktree remove ../log-branch
 
 $ pitmaster status --detail
-board  ███████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  1 of 6 accepted (17%), 0 merged and unaccepted, 3 in progress
+1 of 6 accepted (17%)
+██████████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
+0 merged and unaccepted, 3 in progress, 1 ready, 1 blocked, 0 draft
 origin   as this copy last heard, 22 events unpublished: push publishes them
 sync     no shipment recorded
 removed  1 task
   api-v0  old clients still get the untyped error body  that client has moved off it
 
-  (untagged)  ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  0/2  +2 in progress
-  api         ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  0/2
-  store       ███████████████░░░░░░░░░░░░░░░  1/2  +1 in progress
+  (untagged)  0/2  ●●
+  api         0/2  ○×
+  store       1/2  █●
 
-  █ accepted   ▒ shipped, not accepted   ░ not accepted
+  █ accepted   ● in progress   ○ ready   × blocked   1 cell = 1 task
 
 (untagged)
-  ░ rotate-key   in_progress  rotate the signing key                  dana  !forced
-  ░ typo         in_progress  fix the typo in the banner              sam
+  ● rotate-key   in_progress  rotate the signing key                  dana  !forced
+  ● typo         in_progress  fix the typo in the banner              sam
 
 api
-  ░ api-docs     blocked      the error body is documented            waits on api-errors
-  ░ api-errors   ready        the API returns a typed error body
+  × api-docs     blocked      the error body is documented            waits on api-errors
+  ○ api-errors   ready        the API returns a typed error body
 
 store
   █ db-backfill  done         existing rows get a version             !forced
-  ░ db-schema    in_progress  the events table gets a version column  dana
+  ● db-schema    in_progress  the events table gets a version column  dana
 
 ```
 

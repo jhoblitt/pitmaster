@@ -536,11 +536,22 @@ and each criterion's `obligation` — which `add` will not accept, so the output
 does not round-trip.
 `show --spec` emits the settable subset. `status` renders the board for a
 person, with `--output yaml` for a caller. On its own it prints the summary —
-the bars, how fresh the board is, and the work that merged with nobody having
-accepted it — and `--detail` adds a row for every task: the rows are the part
-that grows with the board, and the summary is what a person runs it for. The
-YAML carries every task either way, one that was removed included, whose state
-says so and which `totals` counts under `removed` alone.
+how much is accepted and where the rest stands, how fresh the board is, a row
+for every group, and the work that merged with nobody having accepted it — and
+`--detail` adds a line for every task: those are the part that grows with the
+board, and the summary is what a person runs it for. The YAML carries every
+task either way, one that was removed included, whose state says so and which
+`totals` counts under `removed` alone.
+
+A group's row is a cell for every task, drawn with the mark of the task's
+state, and the marks differ in shape so that a row reads the same wherever it
+is pasted. A row has a fixed number of cells and never the terminal's width:
+the board is the same board piped, pasted or printed, and a guide can show it.
+Where a group holds more tasks than a row has cells, every group is drawn at
+one coarser scale, a whole number of tasks to the cell, so that the groups
+still compare by length and the picture moves only when a group outgrows the
+row; a state that holds a task keeps a cell at any scale, because one blocked
+task in a hundred is the cell a reader is looking for.
 
 **`history` is the one reading that is not folded.** Every other rendering
 answers where a task stands, which is what a gate decides against, and the fold

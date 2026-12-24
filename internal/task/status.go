@@ -7,6 +7,7 @@ import (
 	"iter"
 	"maps"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"unicode"
@@ -394,35 +395,94 @@ func (c *Counts) merge(o Counts) {
 	c.Removed += o.Removed
 }
 
-// The flood bar's glyphs and widths, kept from the hand-kept bar this
-// rendering replaces so that the owner's familiar output survives the move.
+// The picture's marks and widths. A task is one cell of its group's row, drawn
+// with its status's mark; the flood bar measures acceptance alone, so it draws
+// what is accepted and what has shipped with their marks, and everything else
+// with one shade.
 const (
-	glyphDone    = "█" // a full block: accepted
-	glyphShipped = "▒" // a medium shade: shipped, not accepted
-	glyphOpen    = "░" // a light shade: not accepted
-	totalWidth   = 40
-	groupWidth   = 30
+	markDone       = "█" // a full block: accepted
+	markShipped    = "▒" // a medium shade: shipped, not accepted
+	markInProgress = "●"
+	markReady      = "○"
+	markBlocked    = "×"
+	markDraft      = "·"
+	markUnadded    = "!"
+	glyphOpen      = "░" // a light shade: the flood bar's band for all that is not accepted
+
+	totalWidth = 60
+
+	// rowWidth is the most cells a group's row is given. It is a number and
+	// not the terminal's width, so that the board is the same board piped,
+	// pasted or printed.
+	rowWidth = 60
 )
 
-// The bands of the bar are three, because the glyphs are three, and this is
-// which four statuses they carry.
+// band is one status as the picture draws it: the mark a task holding it is a
+// cell of, and the words the legend names that mark by.
+type band struct {
+	status Status
+	mark   string
+	legend string
+}
+
+// bands are the statuses a cell can show, in the order a row lays them: what
+// is accepted first, then what is closest to it.
 //
-// `done` and `shipped` each get a band of their own, and everything else
-// shares the third. That is the only safe way to spend three glyphs on four
-// interesting states: merging `shipped` into any other band is precisely the
-// confusion this tool was built to end -- in the records it replaces, merged
-// and unaccepted work looked identical to work in progress, and eighteen
-// finished tasks sat unaccepted with nothing saying so. Work in progress is
-// named by the count beside each bar instead.
-func glyphFor(s Status) string {
+// `shipped` has a mark nothing shares. Merging it into any other is precisely
+// the confusion this tool was built to end -- in the records it replaces,
+// merged and unaccepted work looked identical to work in progress, and
+// eighteen finished tasks sat unaccepted with nothing saying so. The marks
+// differ in shape and not only in shade, so a row reads the same where nothing
+// colors it.
+//
+// The legend names the first two on the axis the flood bar measures, which is
+// acceptance and never merging. `not merged` was the hand-kept
+// board's vocabulary, and it read as a claim about a merge in a tool where a
+// task may be accepted with no pull request at all.
+var bands = [...]band{
+	{StatusDone, markDone, "accepted"},
+	{StatusShipped, markShipped, "shipped, not accepted"},
+	{StatusInProgress, markInProgress, "in progress"},
+	{StatusReady, markReady, "ready"},
+	{StatusBlocked, markBlocked, "blocked"},
+	{StatusDraft, markDraft, "draft"},
+	{statusUnadded, markUnadded, "no definition"},
+}
+
+// holding is how many tasks hold one status. A status with no field panics, as
+// it does where the counts are added up (Counts.add).
+func holding(c Counts, s Status) int {
 	switch s {
-	case StatusDone:
-		return glyphDone
+	case statusUnadded:
+		return c.Unadded
+	case StatusDraft:
+		return c.Draft
+	case StatusBlocked:
+		return c.Blocked
+	case StatusReady:
+		return c.Ready
+	case StatusInProgress:
+		return c.InProgress
 	case StatusShipped:
-		return glyphShipped
+		return c.Shipped
+	case StatusDone:
+		return c.Done
+	case StatusRemoved:
+		return c.Removed
 	default:
-		return glyphOpen
+		panic(fmt.Sprintf("task: the board has no count for status %q", s))
 	}
+}
+
+// markFor is the mark a task's row is headed with, the one its cell is drawn
+// with. A removed task has neither a cell nor a row among the groups.
+func markFor(s Status) string {
+	for _, b := range bands {
+		if b.status == s {
+			return b.mark
+		}
+	}
+	return " "
 }
 
 // groupless is how the human rendering names the tasks that do not carry the
@@ -432,10 +492,11 @@ func glyphFor(s Status) string {
 const groupless = "(untagged)"
 
 // writeView renders the board for a person. The summary is always written:
-// the flood bar, how fresh the board is, how many tasks were taken off it where
-// any were, a row per group, a legend, and the merged and unaccepted work
-// gathered on its own. The board itself, a row per task, follows where the view
-// asks for it (RenderOpts.Detail).
+// what is accepted, as a count and as the flood bar, and where everything else
+// stands; how fresh the board is; how many tasks were taken off it where any
+// were; a row per group, a cell per task; a legend; and the merged and
+// unaccepted work gathered on its own. The board itself, a row per task,
+// follows where the view asks for it (RenderOpts.Detail).
 //
 // Each part after the freshness report writes the blank line above it, so
 // that the summary ends on its last line whichever part that is.
@@ -445,7 +506,9 @@ const groupless = "(untagged)"
 // after every line.
 func writeView(w io.Writer, v View) error {
 	out := bufio.NewWriter(w)
-	fmt.Fprintf(out, "board  %s  %s\n", bar(v.Totals, totalWidth), summary(v.Totals))
+	fmt.Fprintln(out, headline(v.Totals))
+	fmt.Fprintln(out, bar(v.Totals, totalWidth))
+	fmt.Fprintln(out, outstanding(v.Totals))
 	label := freshnessLabel
 	if len(v.Removed) > 0 {
 		label = len(removedLabel)
@@ -453,14 +516,9 @@ func writeView(w io.Writer, v View) error {
 	writeFreshness(out, v.Freshness, label)
 	writeRemoved(out, v)
 	fmt.Fprintln(out)
-	writeGroupRows(out, v)
-	// The legend names the bands on the axis the bar measures, which is
-	// acceptance and never merging. `not merged` was the hand-kept board's
-	// vocabulary, and it read as a claim about a merge on every `draft`,
-	// `blocked`, `ready` and `in_progress` row, in a tool where a task may be
-	// accepted with no pull request at all.
-	fmt.Fprintf(out, "\n  %s accepted   %s shipped, not accepted   %s not accepted\n",
-		glyphDone, glyphShipped, glyphOpen)
+	scale := scaleOf(v.Groups)
+	writeGroupRows(out, v, scale)
+	writeLegend(out, v, scale)
 	writeUnaccepted(out, v)
 	if v.Detail {
 		fmt.Fprintln(out)
@@ -534,18 +592,104 @@ func groupName(name string) string {
 	return Safe(name)
 }
 
-// writeGroupRows renders one bar per group, the groups with no tasks included:
+// writeGroupRows renders one row per group, the groups with no tasks included:
 // a row saying 0/0 is a group somebody has to fill, and a row that is not
 // there is a board smaller than it claims to be.
-func writeGroupRows(out io.Writer, v View) {
-	width := 0
+func writeGroupRows(out io.Writer, v View, scale int) {
+	names, tallies := 0, 0
 	for _, group := range v.Groups {
-		width = max(width, len(groupName(group.Name)))
+		names = max(names, len(groupName(group.Name)))
+		tallies = max(tallies, len(tally(group.Counts)))
 	}
 	for _, group := range v.Groups {
-		fmt.Fprintf(out, "  %-*s  %s  %s\n", width, groupName(group.Name),
-			bar(group.Counts, groupWidth), tally(group.Counts))
+		row := "no tasks"
+		if group.Counts.Tasks > 0 {
+			row = rowOf(group.Counts, scale)
+		}
+		fmt.Fprintf(out, "  %-*s  %*s  %s\n", names, groupName(group.Name), tallies, tally(group.Counts), row)
 	}
+}
+
+// rowOf is a group's row: its cells, in the order of bands.
+func rowOf(c Counts, scale int) string {
+	var row strings.Builder
+	for i, n := range cells(c, scale) {
+		row.WriteString(strings.Repeat(bands[i].mark, n))
+	}
+	return row.String()
+}
+
+// cells is how many cells each band of a group's row takes where one cell
+// stands for scale tasks.
+//
+// A status that holds a task keeps a cell, however coarse the scale: one
+// blocked task in a group of a hundred is the cell a reader is looking for.
+// What gives way is the accepted run, which is the one a reader measures and
+// does not count. So a row is as long as its tasks make it at that scale, or
+// longer by the cells its statuses keep where a small group holds several.
+func cells(c Counts, scale int) [len(bands)]int {
+	var row [len(bands)]int
+	accepted, rest := 0, 0
+	for i, b := range bands {
+		if b.status == StatusDone {
+			accepted = i
+			continue
+		}
+		row[i] = (holding(c, b.status) + scale - 1) / scale
+		rest += row[i]
+	}
+	if c.Done > 0 {
+		row[accepted] = max(1, (c.Tasks+scale-1)/scale-rest)
+	}
+	return row
+}
+
+// scaleOf is how many tasks one cell stands for: the smallest whole number at
+// which every group's row fits rowWidth, so that the groups are drawn at one
+// scale and compare by length. It is 1 while they all fit.
+//
+// A whole number, and not the fraction that would fill the width exactly, so
+// that the picture moves when a group outgrows the row and not each time a
+// task is added.
+func scaleOf(groups []Group) int {
+	widest := 0
+	for _, group := range groups {
+		widest = max(widest, group.Counts.Tasks)
+	}
+	// No scale under low can fit, and at widest every status is one cell. A
+	// row never grows as its scale does, which is what lets the first scale
+	// that fits be searched for.
+	low := max(1, (widest+rowWidth-1)/rowWidth)
+	return low + sort.Search(max(0, widest-low), func(i int) bool {
+		for _, group := range groups {
+			length := 0
+			for _, n := range cells(group.Counts, low+i) {
+				length += n
+			}
+			if length > rowWidth {
+				return false
+			}
+		}
+		return true
+	})
+}
+
+// writeLegend names the marks the rows are read by, and the scale they are
+// drawn at.
+//
+// It names the marks this board draws and no others: a mark nothing is drawn
+// with is a word to read past. The scale is written whatever it is, because a
+// line that appears only once a group has outgrown its row is a line nobody
+// has learned to look for.
+func writeLegend(out io.Writer, v View, scale int) {
+	var parts []string
+	for _, b := range bands {
+		if holding(v.Totals, b.status) > 0 {
+			parts = append(parts, b.mark+" "+b.legend)
+		}
+	}
+	parts = append(parts, "1 cell = "+counted(scale, "task", "tasks"))
+	fmt.Fprintf(out, "\n  %s\n", strings.Join(parts, "   "))
 }
 
 // writeUnaccepted gathers every merged, unaccepted task in one block. It is
@@ -623,11 +767,11 @@ const (
 	titleWidth = 48
 )
 
-// writeRow renders one task: its band's glyph, its id, the status the board
+// writeRow renders one task: its status's mark, its id, the status the board
 // reports, the title, and what the status turns on.
 func writeRow(out io.Writer, row *Row, ids, titles int) {
 	line := fmt.Sprintf("  %s %-*s  %-*s  %-*s  %s",
-		glyphFor(row.State), ids, Safe(row.ID), statusWidth, statusText(row.State),
+		markFor(row.State), ids, Safe(row.ID), statusWidth, statusText(row.State),
 		titles, Safe(row.Title), Safe(note(row)))
 	fmt.Fprintln(out, strings.TrimRight(line, " "))
 }
@@ -647,7 +791,7 @@ func statusText(s Status) string {
 // that nobody has accepted it, and whether it rests on an override.
 //
 // The shipped note is the point of the whole rendering. Its row already
-// carries a band of its own and the word `shipped`; saying outright that
+// carries a mark of its own and the word `shipped`; saying outright that
 // nobody has accepted it is the third distinction, because a reader must never
 // have to work out which of `shipped` and `in_progress` is the one waiting on
 // them.
@@ -827,8 +971,8 @@ func bar(c Counts, width int) string {
 	}
 	done := rounded(width*c.Done, c.Tasks)
 	shipped := min(width-done, max(0, rounded(width*(c.Done+c.Shipped), c.Tasks)-done))
-	return strings.Repeat(glyphDone, done) +
-		strings.Repeat(glyphShipped, shipped) +
+	return strings.Repeat(markDone, done) +
+		strings.Repeat(markShipped, shipped) +
 		strings.Repeat(glyphOpen, width-done-shipped)
 }
 
@@ -836,25 +980,27 @@ func bar(c Counts, width int) string {
 // neither is negative and half rounds up.
 func rounded(num, den int) int { return (2*num + den) / (2 * den) }
 
-// summary is the headline's counts: what has been accepted, what has merged
-// and is waiting on a close, and what is being worked on.
-func summary(c Counts) string {
-	return fmt.Sprintf("%d of %d accepted (%d%%), %d merged and unaccepted, %d in progress",
-		c.Done, c.Tasks, rounded(100*c.Done, max(1, c.Tasks)), c.Shipped, c.InProgress)
+// headline is the count the board is read for: how much of the work there is
+// has been accepted.
+func headline(c Counts) string {
+	return fmt.Sprintf("%d of %d accepted (%d%%)", c.Done, c.Tasks, rounded(100*c.Done, max(1, c.Tasks)))
 }
 
-// tally is a group row's counts: the fraction accepted, then what the bar's
-// third band does not distinguish.
-func tally(c Counts) string {
-	line := fmt.Sprintf("%d/%d", c.Done, c.Tasks)
-	if c.Tasks == 0 {
-		return line + "  no tasks"
-	}
-	if c.Shipped > 0 {
-		line += fmt.Sprintf("  +%d unaccepted", c.Shipped)
-	}
-	if c.InProgress > 0 {
-		line += fmt.Sprintf("  +%d in progress", c.InProgress)
+// outstanding is where everything the headline leaves out stands, by what it
+// waits on: merged work first, which waits on nothing but a close.
+//
+// Every count is written, a count of none included, so that a reader never
+// has to tell an absent count from a count of none. A task no definition added
+// is the exception, counted only where there is one: it is a fault in the log
+// and not a status work passes through.
+func outstanding(c Counts) string {
+	line := fmt.Sprintf("%d merged and unaccepted, %d in progress, %d ready, %d blocked, %d draft",
+		c.Shipped, c.InProgress, c.Ready, c.Blocked, c.Draft)
+	if c.Unadded > 0 {
+		line += fmt.Sprintf(", %d with no definition", c.Unadded)
 	}
 	return line
 }
+
+// tally is a group row's count: the fraction of its tasks accepted.
+func tally(c Counts) string { return fmt.Sprintf("%d/%d", c.Done, c.Tasks) }
