@@ -474,6 +474,10 @@ ok 2 restore S5 --reason "somebody does" --force "why"
 ok 0 status
 ok 0 status --detail
 ok 0 status --detail --tag unit=T
+ok 0 status --color always
+ok 0 status --color never
+ok 2 status --color sometimes
+ok 0 status --output yaml --color always
 ok 0 status --tag unit=T
 ok 0 status --tag unit=T --tag area=tooling
 ok 0 status --group-by area

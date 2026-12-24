@@ -2,6 +2,8 @@ package task_test
 
 import (
 	"bytes"
+	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -33,6 +35,12 @@ func rendered(b task.Board, opts task.RenderOpts) string {
 	var out bytes.Buffer
 	Expect(task.Render(&out, b, opts)).To(Succeed())
 	return out.String()
+}
+
+// uncolored is a rendering with the colors taken out of it: every escape
+// sequence that selects one, and nothing else.
+func uncolored(out string) string {
+	return regexp.MustCompile("\x1b\\[[0-9;]*m").ReplaceAllString(out, "")
 }
 
 var _ = Describe("the board's rendering", func() {
@@ -194,15 +202,17 @@ var _ = Describe("the board's rendering", func() {
 
 		It("are in no total, no percentage, no bar and no group, and are counted on a line of their own", func() {
 			Expect(rendered(task.Fold(with), task.RenderOpts{Output: task.OutputText, Freshness: fresh})).To(Equal(
-				`board  ████████████████████░░░░░░░░░░░░░░░░░░░░  1 of 2 accepted (50%), 0 merged and unaccepted, 1 in progress
+				`1 of 2 accepted (50%)
+██████████████████████████████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
+0 merged and unaccepted, 1 in progress, 0 ready, 0 blocked, 0 draft
 origin   in step, as this copy last heard
 sync     no shipment recorded
 removed  2 tasks
 
-  S  ██████████████████████████████  1/1
-  T  ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  0/1  +1 in progress
+  S  1/1  █
+  T  0/1  ●
 
-  █ accepted   ▒ shipped, not accepted   ░ not accepted
+  █ accepted   ● in progress   1 cell = 1 task
 `))
 		})
 
@@ -219,7 +229,7 @@ S
   █ S1   done         the base
 
 T
-  ░ T-9  in_progress  under way  specs
+  ● T-9  in_progress  under way  specs
 
 `), "and in no group's rows")
 		})
@@ -228,20 +238,22 @@ T
 		// could be, down to the width of the labels.
 		It("add nothing to a board that has none", func() {
 			Expect(rendered(task.Fold(without), task.RenderOpts{Output: task.OutputText, Detail: true, Freshness: fresh})).To(Equal(
-				`board  ████████████████████░░░░░░░░░░░░░░░░░░░░  1 of 2 accepted (50%), 0 merged and unaccepted, 1 in progress
+				`1 of 2 accepted (50%)
+██████████████████████████████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
+0 merged and unaccepted, 1 in progress, 0 ready, 0 blocked, 0 draft
 origin  in step, as this copy last heard
 sync    no shipment recorded
 
-  S  ██████████████████████████████  1/1
-  T  ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  0/1  +1 in progress
+  S  1/1  █
+  T  0/1  ●
 
-  █ accepted   ▒ shipped, not accepted   ░ not accepted
+  █ accepted   ● in progress   1 cell = 1 task
 
 S
   █ S1   done         the base
 
 T
-  ░ T-9  in_progress  under way  specs
+  ● T-9  in_progress  under way  specs
 
 `))
 		})
@@ -275,10 +287,11 @@ T
 		// for.
 		It("writes the summary alone unless the rows are asked for", func() {
 			out := rendered(board, task.RenderOpts{Output: task.OutputText})
-			Expect(out).To(HavePrefix("board  "))
-			Expect(out).To(MatchRegexp(`(?m)^  S +[█▒░]+  1/2`), "a bar for every group")
-			Expect(out).To(MatchRegexp(`(?m)^  T +[█▒░]+  0/1`))
-			Expect(out).To(ContainSubstring("█ accepted"), "the legend the bars are read by")
+			Expect(out).To(HavePrefix("1 of 5 accepted (20%)\n"))
+			Expect(out).To(MatchRegexp(`(?m)^  S +1/2  █▒$`), "a row for every group, a cell for every task")
+			Expect(out).To(MatchRegexp(`(?m)^  T +0/1  ●$`))
+			Expect(out).To(MatchRegexp(`(?m)^  \(untagged\)  0/2  ·!$`))
+			Expect(out).To(ContainSubstring("█ accepted"), "the legend the cells are read by")
 
 			Expect(out).NotTo(MatchRegexp(`(?m)^T$`), "a group's heading is the start of its rows")
 			Expect(out).NotTo(ContainSubstring("under way"), "T-9's row carries its title")
@@ -287,18 +300,86 @@ T
 
 		It("writes a row for every task, under its group, when the rows are asked for", func() {
 			out := rendered(board, task.RenderOpts{Output: task.OutputText, Detail: true})
-			Expect(out).To(MatchRegexp(`(?m)^  S +[█▒░]+  1/2`), "the summary is still above them")
+			Expect(out).To(MatchRegexp(`(?m)^  S +1/2  █▒$`), "the summary is still above them")
 			Expect(out).To(MatchRegexp(`(?m)^S\n  █ S1 +done +the base$`))
-			Expect(out).To(MatchRegexp(`(?m)^T\n  ░ T-9 +in_progress +under way`))
+			Expect(out).To(MatchRegexp(`(?m)^T\n  ● T-9 +in_progress +under way`))
 			for _, id := range board.IDs() {
-				Expect(out).To(MatchRegexp(`(?m)^  [█▒░] `+id+` `), "the row for %s", id)
+				Expect(out).To(MatchRegexp(`(?m)^  [█▒●○×·!] `+id+` `), "the row for %s", id)
 			}
 		})
 
 		It("ends the summary on its legend where nothing is merged and unaccepted", func() {
 			quiet := task.Fold([]task.Event{tagged("V33", "the prerequisite", map[string]string{"unit": "V"})})
 			out := rendered(quiet, task.RenderOpts{Output: task.OutputText})
-			Expect(out).To(HaveSuffix("░ not accepted\n"), "nothing follows the legend, a blank line included")
+			Expect(out).To(HaveSuffix("\n\n  ○ ready   1 cell = 1 task\n"), "nothing follows the legend, a blank line included")
+		})
+
+		// The headline is the one count a reader comes for, the bar is that
+		// count as a picture, and the line under it is every task the count
+		// leaves out, by what it is waiting on.
+		It("heads the summary with what is accepted, the flood bar, and where the rest stands", func() {
+			lines := strings.Split(rendered(board, task.RenderOpts{Output: task.OutputText}), "\n")
+			Expect(lines[0]).To(Equal("1 of 5 accepted (20%)"))
+			Expect(lines[1]).To(Equal(strings.Repeat("█", 12)+strings.Repeat("▒", 12)+strings.Repeat("░", 36)),
+				"a fifth accepted, a fifth merged and unaccepted")
+			Expect(lines[2]).To(Equal("1 merged and unaccepted, 1 in progress, 0 ready, 0 blocked, 1 draft, 1 with no definition"))
+		})
+
+		It("writes every count of work that is defined, a count of none included", func() {
+			quiet := task.Fold([]task.Event{tagged("V33", "the prerequisite", map[string]string{"unit": "V"})})
+			lines := strings.Split(rendered(quiet, task.RenderOpts{Output: task.OutputText}), "\n")
+			Expect(lines[2]).To(Equal("0 merged and unaccepted, 0 in progress, 1 ready, 0 blocked, 0 draft"),
+				"an absent count never has to be told from a count of none")
+		})
+
+		It("names in the legend the marks the board draws, and no others", func() {
+			out := rendered(board, task.RenderOpts{Output: task.OutputText})
+			Expect(out).To(ContainSubstring(
+				"\n  █ accepted   ▒ shipped, not accepted   ● in progress   · draft   ! no definition   1 cell = 1 task\n"))
+			Expect(out).NotTo(ContainSubstring("○ ready"), "nothing on this board is ready")
+		})
+
+		It("gives a group with no task a row that says so", func() {
+			out := rendered(board, task.RenderOpts{Output: task.OutputText, Groups: []string{"W"}})
+			Expect(out).To(MatchRegexp(`(?m)^  W +0/0  no tasks$`))
+		})
+
+		Describe("a group with more tasks than its row has cells", func() {
+			// wide is a board of one accepted task, and a group of `ready` tasks
+			// with one more that waits on something.
+			wide := func(ready int) task.Board {
+				events := []task.Event{
+					tagged("S1", "the base", map[string]string{"unit": "S"}),
+					act("S1", task.Started), act("S1", task.Closed),
+					tagged("W-held", "waits on the base of another board", map[string]string{"unit": "W"}),
+					tagged("X1", "never done", map[string]string{"unit": "X"}),
+					task.DependEvent("W-held", []string{"X1"}, "specs", ""),
+				}
+				for i := range ready {
+					events = append(events, tagged(fmt.Sprintf("W%03d", i), "a task", map[string]string{"unit": "W"}))
+				}
+				return task.Fold(events)
+			}
+
+			It("draws a cell for every task while every group fits", func() {
+				out := rendered(wide(59), task.RenderOpts{Output: task.OutputText})
+				Expect(out).To(MatchRegexp(`(?m)^  W  0/60  ` + strings.Repeat("○", 59) + `×$`))
+				Expect(out).To(HaveSuffix("   1 cell = 1 task\n"))
+			})
+
+			It("draws every group at one coarser scale once one does not, and says which", func() {
+				out := rendered(wide(60), task.RenderOpts{Output: task.OutputText})
+				Expect(out).To(MatchRegexp(`(?m)^  W  0/61  `+strings.Repeat("○", 30)+`×$`),
+					"sixty ready tasks at two to the cell, and the one that waits keeps a cell of its own")
+				Expect(out).To(MatchRegexp(`(?m)^  S   1/1  █$`), "the same scale, and a task is never drawn as nothing")
+				Expect(out).To(HaveSuffix("   1 cell = 2 tasks\n"))
+			})
+
+			It("keeps every row inside the width however large a group grows", func() {
+				out := rendered(wide(1000), task.RenderOpts{Output: task.OutputText})
+				Expect(out).To(MatchRegexp(`(?m)^  W  0/1001  ` + strings.Repeat("○", 59) + `×$`))
+				Expect(out).To(HaveSuffix("   1 cell = 17 tasks\n"))
+			})
 		})
 
 		// The summary keeps this block, tasks though it lists. It is what a
@@ -340,6 +421,63 @@ T
 			var out bytes.Buffer
 			Expect(task.Render(&out, board, task.RenderOpts{})).To(MatchError(ContainSubstring("no rendering is called")))
 			Expect(out.String()).To(BeEmpty())
+		})
+	})
+
+	// A color repeats what a mark already says, so a colored board is the plain
+	// board with the colors added and nothing else changed.
+	Describe("the colors", func() {
+		It("draws the same board with them as without", func() {
+			for _, detail := range []bool{false, true} {
+				plain := rendered(board, task.RenderOpts{Output: task.OutputText, Detail: detail})
+				colored := rendered(board, task.RenderOpts{Output: task.OutputText, Detail: detail, Color: true})
+				Expect(colored).NotTo(Equal(plain))
+				Expect(uncolored(colored)).To(Equal(plain))
+			}
+		})
+
+		It("gives each state's mark a color of its own, wherever the mark is drawn", func() {
+			out := rendered(board, task.RenderOpts{Output: task.OutputText, Detail: true, Color: true})
+			Expect(out).To(ContainSubstring("\n\x1b[32m"+strings.Repeat("█", 12)+"\x1b[0m"+
+				"\x1b[35m"+strings.Repeat("▒", 12)+"\x1b[0m"+
+				"\x1b[2m"+strings.Repeat("░", 36)+"\x1b[0m\n"), "the flood bar")
+			Expect(out).To(ContainSubstring("  1/2  \x1b[32m█\x1b[0m\x1b[35m▒\x1b[0m\n"),
+				"accepted is green, and shipped is magenta")
+			Expect(out).To(ContainSubstring("  0/1  \x1b[33m●\x1b[0m\n"), "in progress is yellow")
+			Expect(out).To(ContainSubstring("  0/2  \x1b[2m·\x1b[0m\x1b[31m!\x1b[0m\n"),
+				"a draft is faint, and a task with no definition is red")
+			Expect(out).To(ContainSubstring("\n  \x1b[32m█\x1b[0m accepted   \x1b[35m▒\x1b[0m shipped, not accepted   "),
+				"the legend")
+			Expect(out).To(ContainSubstring("\n  \x1b[33m●\x1b[0m T-9 "), "the mark a task's line is headed with")
+		})
+
+		It("draws what is ready in blue and what is blocked in red", func() {
+			held := task.Fold([]task.Event{
+				tagged("V33", "the prerequisite", map[string]string{"unit": "V"}),
+				tagged("T-9", "the dependent", map[string]string{"unit": "T"}),
+				task.DependEvent("T-9", []string{"V33"}, "specs", ""),
+			})
+			out := rendered(held, task.RenderOpts{Output: task.OutputText, Color: true})
+			Expect(out).To(ContainSubstring("  T  0/1  \x1b[31m×\x1b[0m\n"))
+			Expect(out).To(ContainSubstring("  V  0/1  \x1b[94m○\x1b[0m\n"))
+		})
+
+		// The colors are the only escape sequences the board writes, and it
+		// spells every one of them itself.
+		It("writes no escape but its own, whatever a title holds", func() {
+			hostile := task.Fold([]task.Event{
+				tagged("T-9", "a title\x1b[2K\x1b[35m", map[string]string{"unit": "T"}),
+			})
+			out := rendered(hostile, task.RenderOpts{Output: task.OutputText, Detail: true, Color: true})
+			Expect(out).To(ContainSubstring(`a title\x1b[2K\x1b[35m`), "the title, with what it held named")
+			Expect(out).NotTo(ContainSubstring("\x1b[2K"))
+			Expect(out).NotTo(ContainSubstring("\x1b[35m"), "nothing on this board is shipped")
+			Expect(uncolored(out)).NotTo(ContainSubstring("\x1b"))
+		})
+
+		It("colors nothing in the YAML", func() {
+			Expect(rendered(board, task.RenderOpts{Output: task.OutputYAML, Color: true})).
+				To(Equal(rendered(board, task.RenderOpts{Output: task.OutputYAML})))
 		})
 	})
 
@@ -455,20 +593,15 @@ T
 	Describe("what comes out of the log", func() {
 		// The log is a branch, and a branch is a thing people push to: a title
 		// is chosen by whoever wrote the event.
-		const forged = "a title\x1b[2K\nboard  ░░  everything is fine"
+		const forged = "a title\x1b[2K\n9 of 9 accepted (100%)"
 
 		It("neutralizes a value that would forge a line of the rendering", func() {
 			hostile := task.Fold([]task.Event{tagged("T-9", forged, map[string]string{"unit": "T"})})
 			out := rendered(hostile, task.RenderOpts{Output: task.OutputText, Detail: true})
 			Expect(out).NotTo(ContainSubstring("\x1b"))
 			Expect(out).To(ContainSubstring(`\x1b`))
-			headlines := 0
-			for line := range strings.SplitSeq(out, "\n") {
-				if strings.HasPrefix(line, "board  ") {
-					headlines++
-				}
-			}
-			Expect(headlines).To(Equal(1), "the title forged a headline of its own")
+			Expect(regexp.MustCompile(`(?m)^\d+ of \d+ accepted \(\d+%\)$`).FindAllString(out, -1)).
+				To(Equal([]string{"0 of 1 accepted (0%)"}), "the title forged a headline of its own")
 		})
 
 		It("bounds a value, so a kilobyte of it cannot bury the line it is on", func() {

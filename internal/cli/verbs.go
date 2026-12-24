@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -588,7 +589,7 @@ func newRemoveCmd(v *viper.Viper) *cobra.Command {
 		Short: "take a task nobody will do off the board, keeping its history",
 		Long: `remove records that nobody is going to do a task.
 
-The task leaves the totals, the percentage, the bars and the groups, where it
+The task leaves the totals, the percentage, the flood bar and the groups, where it
 would otherwise count as unfinished for ever, and status says how many were
 removed. Nothing is erased: what the task is and everything that happened to it
 stay in the log, where show and history read them, and restore puts it back.
@@ -690,12 +691,27 @@ different facts, and a clean board printed for the first is the most
 convincing lie this tool could tell, so a log the repository does not hold is
 an error and nothing is printed.
 
-It renders for a person by default, and what it renders is the summary: the
-flood bar, how fresh the board is, a bar for every group, and the work that has
-merged with nobody having accepted it. --detail adds the board itself under
-that, a row for every task beneath its group. The rows are asked for because
-they are the part that grows with every task the board gains, and the summary
-is what this is run for.
+It renders for a person by default, and what it renders is the summary: how
+much of the work is accepted, as a count and as the flood bar, and where the
+rest of it stands; how fresh the board is; a row for every group; and the work
+that has merged with nobody having accepted it. --detail adds the board itself
+under that, a line for every task beneath its group. Those are asked for
+because they are the part that grows with every task the board gains, and the
+summary is what this is run for.
+
+A group's row is a cell for every task in it, drawn with the mark of the task's
+status, so a row says how much of the group is accepted and what the rest is
+waiting on. The legend under the rows names the marks the board draws. A row is
+given sixty cells, and where any group holds more tasks than that every group
+is drawn at one coarser scale, a whole number of tasks to the cell, which the
+legend states. A status that holds a task keeps a cell at any scale.
+
+--color says whether the marks are drawn in color: always, never, or auto,
+which is the default and colors a board written to a terminal and no other.
+NO_COLOR set to anything turns auto off, and so does a TERM of dumb. Accepted
+is green, shipped magenta, in progress yellow, ready blue, blocked red, as is
+a task with no definition, and a draft is faint. A color says nothing its mark
+does not, so a board piped to a file or pasted into an issue says as much.
 
 A removed task is in no count, no percentage, no bar and no group. Where any
 were removed a line of the summary says how many, and --detail lists them under
@@ -797,7 +813,55 @@ the branch rather than about any task on it.`,
 	flags.String("group-by", task.DefaultGroup, "the tag key the board is grouped by (PITMASTER_GROUP_BY)")
 	flags.StringArray("group", nil, "a group to render, repeatable, in the order given")
 	flags.Bool("detail", false, "list every task under its group, below the summary (PITMASTER_DETAIL)")
+	flags.String("color", colorAuto,
+		fmt.Sprintf("draw the marks in color: %s, %s or %s (PITMASTER_COLOR)", colorAuto, colorAlways, colorNever))
 	return cmd
+}
+
+// The answers --color takes.
+const (
+	colorAuto   = "auto"
+	colorAlways = "always"
+	colorNever  = "never"
+)
+
+// colorFor decides whether the board is drawn in color.
+//
+// Left to itself it colors a board a terminal will draw and no other: a file,
+// a pipe and a pasted board get the marks alone, which say everything the
+// colors do. NO_COLOR set to anything is the convention for a person who wants
+// none anywhere, and a terminal that calls itself dumb draws none. Told
+// outright, it does as it is told, whatever those say: the flag and
+// PITMASTER_COLOR are this tool's own, and the nearer instruction.
+//
+// The terminal and the environment are handed in, so that what this decides
+// can be asked without either.
+func colorFor(when string, terminal bool, env func(string) string) (bool, error) {
+	switch when {
+	case colorAlways:
+		return true, nil
+	case colorNever:
+		return false, nil
+	case colorAuto:
+		return terminal && env("NO_COLOR") == "" && env("TERM") != "dumb", nil
+	default:
+		return false, usagef("--color is %q, %q or %q, and %q is none of them",
+			colorAuto, colorAlways, colorNever, when)
+	}
+}
+
+// isTerminal reports whether what the board is written to is a terminal.
+//
+// A character device is what it asks for, which is every terminal and a few
+// things besides, /dev/null among them. Coloring a board nobody reads costs
+// nothing, and the question is answered without a dependency to ask it.
+func isTerminal(w io.Writer) bool {
+	file, ok := w.(*os.File)
+	if !ok {
+		return false
+	}
+	info, err := file.Stat()
+	return err == nil && info.Mode()&os.ModeCharDevice != 0
 }
 
 // boardOpts is the rendering status was asked for, the tasks it was asked
@@ -817,7 +881,9 @@ the branch rather than about any task on it.`,
 //
 // --detail is not in it either. It asks for the tasks, and the YAML holds
 // every one of them, so there it is a request already met rather than one
-// ignored.
+// ignored. Nor is --color, which says how a picture is drawn where there is
+// one: it is a preference a person sets once, in the environment, and the YAML
+// is the same document under any of its answers.
 func boardOpts(cmd *cobra.Command, v *viper.Viper) (task.RenderOpts, error) {
 	out, err := output(v)
 	if err != nil {
@@ -834,12 +900,17 @@ func boardOpts(cmd *cobra.Command, v *viper.Viper) (task.RenderOpts, error) {
 	if err != nil {
 		return task.RenderOpts{}, err
 	}
+	color, err := colorFor(strings.TrimSpace(v.GetString("color")), isTerminal(cmd.OutOrStdout()), os.Getenv)
+	if err != nil {
+		return task.RenderOpts{}, err
+	}
 	opts := task.RenderOpts{
 		Output: out,
 		Tags:   task.TagsOf(tags),
 		Group:  strings.TrimSpace(v.GetString("group-by")),
 		Groups: v.GetStringSlice("group"),
 		Detail: v.GetBool("detail"),
+		Color:  color,
 	}
 	if out == task.OutputYAML && (opts.Group != task.DefaultGroup || len(opts.Groups) > 0) {
 		return task.RenderOpts{}, usagef(
