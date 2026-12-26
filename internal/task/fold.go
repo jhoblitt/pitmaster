@@ -166,8 +166,11 @@ func Fold(events []Event) Board {
 			// added under. Until one is, it is the first spelling the log used
 			// for the task, so that an event naming `t-9` before anything
 			// defined `T-9` is still reported under a name somebody typed.
-			f = &folding{def: Def{ID: e.Task}}
+			f = &folding{def: Def{ID: e.Task}, place: i}
 			folded[key] = f
+		}
+		if e.Kind == Added && !f.declared {
+			f.place = i
 		}
 		f.apply(e)
 		between.apply(e)
@@ -194,6 +197,10 @@ type folding struct {
 	// events and no Added is kept and reported, and nothing invents the
 	// definition it is missing.
 	declared bool
+
+	// place is where in the log the board got the task: the event that added it,
+	// and until there is one the first that names it.
+	place int
 
 	// answers is the latest result recorded for each of the task's criteria,
 	// by criterion name. Recording the same criterion twice is not an error:
