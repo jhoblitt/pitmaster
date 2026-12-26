@@ -573,7 +573,7 @@ log and the branch, not about any task on them.
 dependencies, conflicts and criteria. An entry needs an `id`; `title`, `tags`,
 `dependencies`, `conflicts` and `criteria` are optional, a criterion needs a
 `name` and `text` and may carry a `command`, and a key none of those names is
-refused rather than ignored, as is one stated twice. A list is validated whole
+refused rather than ignored, as is one stated twice. A file is validated whole
 and written whole: a defect on the three-hundredth entry leaves nothing written,
 and the refusal names the entry. A single task is the same keys at the top of
 the file with no `tasks:` over them — `id: V33`, `title: the verdict function`,
@@ -605,9 +605,22 @@ $ pitmaster add -f tasks.yaml
 added 2 tasks: api-errors, api-docs
 ```
 
-A dependency names a task the board holds or one listed above it. A `conflicts:`
-list may name one listed further down as well, and stating a conflict on both of
-its tasks states it once.
+The order of the file does not matter. A dependency or a conflict names any task
+the board holds or the file states, above it or below, and a conflict stated on
+both of its tasks is one conflict. Dependencies that close a loop inside the
+file are refused, naming the loop.
+
+A file may also be several YAML documents separated by `---`, each of them one
+task or a `tasks:` list, and all of them are one load. An empty document is
+nothing. So the tasks of one board go onto another as they are, and an id that
+is not on the first stops the copy before anything is written:
+
+```sh
+(for id in api-errors api-docs; do
+	pitmaster show "$id" --spec || exit
+	echo ---
+done) > specs.yaml && pitmaster --repo ../other-repo add -f specs.yaml
+```
 
 The file's content is recorded; its path is not. Editing it afterwards changes
 nothing, and feeding it again is a duplicate rather than an update. The same
@@ -617,7 +630,7 @@ points at them.
 
 ```console
 $ pitmaster add -f tasks.yaml
-pitmaster: adding the 2 tasks in tasks.yaml: the board will not take that: the board already holds api-errors, so adding api-errors would be a second task with one id: an update is depend, conflict, criteria or tag
+pitmaster: adding task 1 of tasks.yaml: the board will not take that: the board already holds api-errors, so adding api-errors would be a second task with one id: an update is depend, conflict, criteria or tag
 $ echo $?
 2
 ```

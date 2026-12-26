@@ -354,6 +354,31 @@ ok 2 depend T-9 --on ghost
 ok 2 depend V33 --on T-9
 printf 'id: B1\ntitle: t\nnotes: an unknown key\n' > badkey.yaml
 ok 2 add -f badkey.yaml
+# A file in any order, and in several documents: B2 waits on a task stated after
+# it, and what show --spec prints for the two is a file again.
+okpipe 0 '---
+tasks:
+  - {id: B2, title: the second half, dependencies: [B3], conflicts: [B4]}
+  - {id: B3, title: the first half}
+---
+id: B4
+title: the other way to do it
+conflicts: [B2]
+---
+' add -f -
+okpipe 2 'tasks:
+  - {id: B5, title: one, dependencies: [B6]}
+  - {id: B6, title: two, dependencies: [B5]}
+' add -f -
+printf '\n$ (for id in B2 B3 B4; do pitmaster show "$id" --spec || exit; echo ---; done) > specs.yaml\n'
+(for id in B2 B3 B4; do "$PM" show "$id" --spec || exit; echo ---; done) > specs.yaml
+# A mistyped id in that loop is not a copy without the task.
+if (for id in B2 B33 B4; do "$PM" show "$id" --spec || exit; echo ---; done) > part.yaml; then exit 1; fi
+rm -rf "$SCRATCH/readme-b-other"
+git init -q -b main "$SCRATCH/readme-b-other"
+git -C "$SCRATCH/readme-b-other" -c user.name=dana -c user.email=dana@example.com commit -q --allow-empty -m "another repository"
+ok 0 --repo "$SCRATCH/readme-b-other" init
+ok 0 --repo "$SCRATCH/readme-b-other" add -f specs.yaml
 
 # Doing the work
 ok 0 start V33
