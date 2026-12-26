@@ -172,6 +172,13 @@ const (
 	// per dependent, because the decision to be made is about the dependent.
 	FindingDependent FindingKind = "dependent"
 
+	// FindingOverlap reports two tasks that conflict and are in progress together
+	// with no override covering it, once for the two. A retraction leaves them so,
+	// being an act no gate stands in front of, and so does taking up merged work
+	// beside the other: to accept it, which the close ends, or to go on working on
+	// it, which nothing on the board tells apart.
+	FindingOverlap FindingKind = "overlap"
+
 	// FindingVacuous reports a reconciliation that had nothing to check.
 	FindingVacuous FindingKind = "vacuous"
 )
@@ -961,6 +968,15 @@ func reconcileTask(b Board, h judgment, id string) []Finding {
 				"%s is %s and waits on %s, whose judgment was withdrawn and not reached again", d.Task, statusName(d.Status), id)))
 		}
 	}
+
+	for _, with := range b.Beside(id) {
+		if NormalizeID(with) < NormalizeID(id) || b.waives(id, with) {
+			continue // said of the other, or somebody meant it
+		}
+		findings = append(findings, report(FindingOverlap, id, "", fmt.Sprintf(
+			"%s and %s conflict and are in progress together, under %s and %s, and no override covers it",
+			id, with, claimantName(st.Claimant), claimantName(b.State(with).Claimant))))
+	}
 	return findings
 }
 
@@ -1020,7 +1036,8 @@ func historyOf(events []Event) map[string]judgment {
 			if e.Overrides != "" {
 				h.forced[e.Overrides] = e.Reason
 			}
-		case Added, Depended, Undepended, CriteriaSet, Tagged, Untagged, Started, Stopped, Recorded, Removed, Restored:
+		case Added, Depended, Undepended, Conflicted, Unconflicted, CriteriaSet, Tagged, Untagged,
+			Started, Stopped, Recorded, Removed, Restored:
 			// These say nothing about a judgment.
 		}
 		out[key] = h

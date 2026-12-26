@@ -143,10 +143,11 @@ type RemovedRow struct {
 //
 // The two renderings share it so that they cannot come to spell one fact two
 // ways. Its keys are the derived vocabulary -- `state`, `claimant`,
-// `blocked_on`, `forced`, `forced_over`, `defined` -- and `show` emits the same
-// keys for the same facts (yaml.go, Task); what `show` adds is depth, the
-// dependencies and the criteria themselves, which the board deliberately does
-// not carry for every task.
+// `blocked_on`, `blocked_by_conflict`, `in_progress_beside`, `forced`,
+// `forced_over`, `defined` -- and
+// `show` emits the same keys for the same facts (yaml.go, Task); what `show`
+// adds is depth, the dependencies, the conflicts and the criteria themselves,
+// which the board deliberately does not carry for every task.
 type Row struct {
 	ID    string `yaml:"id"`
 	Title string `yaml:"title,omitempty"`
@@ -177,6 +178,18 @@ type Row struct {
 	// longer explains the state, and reporting one there would read as a state
 	// the board does not hold.
 	BlockedOn []string `yaml:"blocked_on,omitempty"`
+
+	// BlockedByConflict names the tasks in progress that the task conflicts
+	// with, under BlockedOn's rule. It is a key of its own because what clears it
+	// differs: a task in BlockedOn has to be done, and one here has only to stop
+	// being in progress.
+	BlockedByConflict []string `yaml:"blocked_by_conflict,omitempty"`
+
+	// InProgressBeside names the tasks in progress that a task in progress
+	// conflicts with: what the conflict was declared to keep apart. It is here
+	// whether or not somebody forced it, being where the two stand; which it was is
+	// the reconciliation's question (reconcile.go, FindingOverlap).
+	InProgressBeside []string `yaml:"in_progress_beside,omitempty"`
 
 	// Defined reports that a definition added the task. A row without one
 	// carries no title and no criteria anybody could accept it against.
@@ -351,7 +364,9 @@ func newRow(b Board, id string) Row {
 		// The board's own spellings, as everywhere a rendering names an id: a
 		// reader looks these up in the rows beside them (board.go, Spelling).
 		row.BlockedOn = spellings(b, b.Unresolved(id))
+		row.BlockedByConflict = b.HeldByConflict(id)
 	}
+	row.InProgressBeside = b.Beside(id)
 	return row
 }
 
@@ -839,8 +854,16 @@ func note(row *Row) string {
 		parts = append(parts, "merged, unaccepted")
 	case StatusInProgress:
 		parts = append(parts, row.Claimant)
+		if len(row.InProgressBeside) > 0 {
+			parts = append(parts, "in progress beside "+strings.Join(row.InProgressBeside, " "))
+		}
 	case StatusBlocked:
-		parts = append(parts, "waits on "+strings.Join(row.BlockedOn, " "))
+		if len(row.BlockedOn) > 0 {
+			parts = append(parts, "waits on "+strings.Join(row.BlockedOn, " "))
+		}
+		if len(row.BlockedByConflict) > 0 {
+			parts = append(parts, "conflicts with "+strings.Join(row.BlockedByConflict, " "))
+		}
 	case statusUnadded, StatusDraft, StatusReady, StatusDone, StatusRemoved:
 	}
 	if row.Forced {

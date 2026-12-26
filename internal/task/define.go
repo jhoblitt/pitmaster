@@ -24,6 +24,9 @@ import (
 // later change is somebody's own act and gets a kind of its own, which is what
 // says who changed what. A whole-task event per change would re-record every
 // criterion to add a tag.
+//
+// What it leaves out is the definition's Conflicts, each of which is a fact
+// about two tasks: AddEvents writes those.
 func AddEvent(def Def, actor, reason string) Event {
 	return Event{
 		Task: def.ID, Kind: Added, Actor: actor, Reason: reason,
@@ -32,6 +35,41 @@ func AddEvent(def Def, actor, reason string) Event {
 		Dependencies: slices.Clone(def.Dependencies),
 		Criteria:     slices.Clone(def.Criteria),
 	}
+}
+
+// AddEvents is what `add` writes for the tasks one call states: an Added event
+// for each, and behind all of them a Conflicted event for each task that states
+// conflicts.
+//
+// The conflicts come last because a conflict has no order. Either task may go
+// first, so either may be listed first, and every task of the file is on the
+// board by the time the first conflict is judged.
+//
+// A pair stated from both ends is one fact and is written once. Both ends is how
+// `show --spec` gives it, each task's document carrying the other, and refusing
+// the second would refuse a file for saying a symmetric thing symmetrically. A
+// task naming another twice in its own list is left for the board to refuse.
+func AddEvents(defs []Def, actor, reason string) []Event {
+	events := make([]Event, 0, len(defs))
+	for i := range defs {
+		events = append(events, AddEvent(defs[i], actor, reason))
+	}
+	statedBy := make(map[conflict]string)
+	for i := range defs {
+		var with []string
+		for _, other := range defs[i].Conflicts {
+			pair := conflictOf(defs[i].ID, other)
+			if by, stated := statedBy[pair]; stated && !SameID(by, defs[i].ID) {
+				continue
+			}
+			statedBy[pair] = defs[i].ID
+			with = append(with, other)
+		}
+		if len(with) > 0 {
+			events = append(events, ConflictEvent(defs[i].ID, with, actor, reason))
+		}
+	}
+	return events
 }
 
 // DependEvent is the event `depend` writes: the task waits on every id it
@@ -54,6 +92,24 @@ func UndependEvent(id string, on []string, actor, reason string) Event {
 	return Event{
 		Task: id, Kind: Undepended, Actor: actor, Reason: reason,
 		Dependencies: slices.Clone(on),
+	}
+}
+
+// ConflictEvent is the event `conflict` writes: the task may not be in progress
+// beside any id it names.
+func ConflictEvent(id string, with []string, actor, reason string) Event {
+	return Event{
+		Task: id, Kind: Conflicted, Actor: actor, Reason: reason,
+		Conflicts: slices.Clone(with),
+	}
+}
+
+// UnconflictEvent is the event `unconflict` writes, from either end of the
+// conflicts it drops.
+func UnconflictEvent(id string, with []string, actor, reason string) Event {
+	return Event{
+		Task: id, Kind: Unconflicted, Actor: actor, Reason: reason,
+		Conflicts: slices.Clone(with),
 	}
 }
 

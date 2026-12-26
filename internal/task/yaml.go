@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -245,13 +246,21 @@ type Task struct {
 	Tags map[string]string `yaml:"tags,omitempty"`
 
 	Dependencies []Dependency `yaml:"dependencies,omitempty"`
-	Criteria     []Obligation `yaml:"criteria,omitempty"`
 
-	Claimant   string   `yaml:"claimant,omitempty"`
-	Forced     bool     `yaml:"forced,omitempty"`
-	ForcedOver []string `yaml:"forced_over,omitempty"`
-	BlockedOn  []string `yaml:"blocked_on,omitempty"`
-	Defined    bool     `yaml:"defined"`
+	// Conflicts are the tasks this one may not be in progress beside, in
+	// Dependency's shape and for its reason: a conflict holds the task while the
+	// other's state is in_progress and not otherwise.
+	Conflicts []Dependency `yaml:"conflicts,omitempty"`
+
+	Criteria []Obligation `yaml:"criteria,omitempty"`
+
+	Claimant          string   `yaml:"claimant,omitempty"`
+	Forced            bool     `yaml:"forced,omitempty"`
+	ForcedOver        []string `yaml:"forced_over,omitempty"`
+	BlockedOn         []string `yaml:"blocked_on,omitempty"`
+	BlockedByConflict []string `yaml:"blocked_by_conflict,omitempty"`
+	InProgressBeside  []string `yaml:"in_progress_beside,omitempty"`
+	Defined           bool     `yaml:"defined"`
 }
 
 // Dependency is one dependency as `show` emits it: the id `add -f` reads, and
@@ -347,6 +356,9 @@ func NewTask(b Board, id string) Task {
 	for _, on := range def.Dependencies {
 		t.Dependencies = append(t.Dependencies, Dependency{ID: b.Spelling(on), State: b.Status(on)})
 	}
+	for _, with := range def.Conflicts {
+		t.Conflicts = append(t.Conflicts, Dependency{ID: with, State: b.Status(with)})
+	}
 	for _, c := range def.Criteria {
 		answer, answered := b.Answer(id, c.Name)
 		t.Criteria = append(t.Criteria, Obligation{
@@ -356,13 +368,15 @@ func NewTask(b Board, id string) Task {
 			Tree:      answer.Tree,
 		})
 	}
-	// Only where the dependencies are the reason, as the board's rows report it
+	// Only where the other tasks are the reason, as the board's rows report it
 	// (status.go, newRow): past the start gate an unresolved dependency no
 	// longer explains the state, and reporting one there would read as a state
 	// the board does not hold.
 	if t.State == StatusBlocked {
 		t.BlockedOn = spellings(b, b.Unresolved(id))
+		t.BlockedByConflict = b.HeldByConflict(id)
 	}
+	t.InProgressBeside = b.Beside(id)
 	return t
 }
 
@@ -390,8 +404,20 @@ func Describe(w io.Writer, b Board, id string) error { return writeYAML(w, NewTa
 // is the same declaration. Its dependencies are therefore the spellings the
 // edges were written with and not the board's, which is the one place the two
 // documents differ about an id and the reason Dependency says so.
+//
+// A conflict is in the document of each of its two tasks, and the two fed back
+// in one file state it once (define.go, AddEvents). The document of a task on the
+// board leaves out one with a removed task: `add` takes no conflict with one, so
+// it is not part of what is settable there, and `show` is where it reads. A
+// removed task's own document leaves out none: it says what the task was, and one
+// dropped from it would be lost, with nothing saying so, wherever it is loaded.
 func WriteSpec(w io.Writer, b Board, id string) error {
 	def, _ := b.Def(id)
+	if b.Status(id) != StatusRemoved {
+		def.Conflicts = slices.DeleteFunc(def.Conflicts, func(with string) bool {
+			return b.Status(with) == StatusRemoved
+		})
+	}
 	return writeYAML(w, def)
 }
 
