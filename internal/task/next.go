@@ -51,6 +51,12 @@ type Next struct {
 	// short these are the ones it passed over on the way.
 	LeftOut []NextRow `yaml:"left_out,omitempty"`
 
+	// Unaccepted is work that has merged and waits for nothing else, where that is
+	// what something more urgent than all of Tasks waits for, or all that keeps some
+	// task from being started. Accepting it is what moves such a board, once somebody
+	// has written the criteria of one that has none.
+	Unaccepted []NextRow `yaml:"unaccepted,omitempty"`
+
 	// Held is what holds the work up where Tasks is empty: the unfinished tasks
 	// nearest to a start, which are those that wait on no blocked task of the same
 	// selection. Anything further off is waiting for one of these.
@@ -76,6 +82,14 @@ type NextRow struct {
 
 	// ConflictsWith names the tasks that keep this one off the list.
 	ConflictsWith []string `yaml:"conflicts_with,omitempty"`
+
+	// WaitedForBy names the tasks that cannot go on before this one is done,
+	// NoCriteria says that nothing is written down to accept it by, which both gates
+	// refuse it over, and AcceptanceWithdrawn is who took its acceptance back and
+	// why. All three are of Unaccepted alone.
+	WaitedForBy         []string    `yaml:"waited_for_by,omitempty"`
+	NoCriteria          bool        `yaml:"no_criteria,omitempty"`
+	AcceptanceWithdrawn *Withdrawal `yaml:"acceptance_withdrawn,omitempty"`
 
 	// Waived names the refusals an override on the task already covers. A task
 	// that has any reads as blocked on the board, and a start of it is let
@@ -147,13 +161,32 @@ func waitsFor(b Board, id string) []string {
 	for _, on := range def.Dependencies {
 		out = append(out, NormalizeID(on))
 	}
+	return append(out, throughConflicts(b, id)...)
+}
+
+// stillNeeds is waitsFor without the dependencies that are done and the ones
+// somebody forced the task past.
+func stillNeeds(b Board, id string) []string { return append(unmet(b, id), throughConflicts(b, id)...) }
+
+// throughConflicts is what the work in progress a task conflicts with waits for,
+// where that work holds the task.
+func throughConflicts(b Board, id string) []string {
 	if b.Status(id) == StatusInProgress {
-		return out
+		return nil
 	}
+	var out []string
 	for _, with := range b.HeldByConflict(id) {
-		for _, r := range notOverridden(dependencyRefusals(b, with), b.State(with).ForcedOver) {
-			out = append(out, NormalizeID(r.Subject))
-		}
+		out = append(out, unmet(b, with)...)
+	}
+	return out
+}
+
+// unmet is the dependencies of a task that hold it, in their comparison form: not
+// done, and not waived.
+func unmet(b Board, id string) []string {
+	var out []string
+	for _, r := range notOverridden(dependencyRefusals(b, id), b.State(id).ForcedOver) {
+		out = append(out, NormalizeID(r.Subject))
 	}
 	return out
 }
@@ -204,7 +237,80 @@ func NewNext(b Board, opts NextOpts) Next {
 	if len(out.Tasks) == 0 {
 		out.Held = nearest(b, order, opts.Tags)
 	}
+	out.Unaccepted = unaccepted(b, order, weights, out.Tasks, opts.Tags)
 	return out
+}
+
+// unaccepted is the rows of Unaccepted, in the order the tasks sort.
+//
+// It asks for a task carrying the tags, as the list does, and names what that one
+// waits for, carrying them or not. Merged work which itself waits for a task that is
+// not done is left out: it cannot be accepted yet, and what it waits for is what
+// moves the board.
+//
+// What waits for what is worked out once for the whole board, and each walk over it
+// visits a task once however many ask, so the cost grows with the board and not with
+// its square.
+func unaccepted(b Board, order []string, weights map[string]weight, listed []NextRow, tags []Tag) []NextRow {
+	merged := func(key string) bool { return b.Status(key) == StatusShipped }
+	if !slices.ContainsFunc(order, merged) {
+		return nil
+	}
+	needs, waiting := make(map[string][]string, len(order)), make(map[string][]string)
+	for _, key := range order {
+		needs[key] = stillNeeds(b, key)
+		for _, on := range needs[key] {
+			if by := waiting[on]; len(by) == 0 || by[len(by)-1] != key {
+				waiting[on] = append(by, key)
+			}
+		}
+	}
+	// What waits for a task that has not merged, no number of acceptances lets start.
+	stuck := reached(waiting, slices.DeleteFunc(slices.Collect(maps.Keys(waiting)), merged))
+	var asking []string
+	for _, key := range order {
+		urgent := len(listed) == 0 || weights[key].by > listed[0].EffectivePriority
+		if holdsTags(b, key, tags) && (urgent || !stuck[key] && !merged(key) && blockedAlone(b, key)) {
+			asking = append(asking, key)
+		}
+	}
+	wanted := reached(needs, asking)
+	var out []NextRow
+	for _, key := range order {
+		if !wanted[key] || !merged(key) || len(needs[key]) > 0 {
+			continue
+		}
+		row := newNextRow(b, key, weights[key])
+		for _, by := range waiting[key] {
+			row.WaitedForBy = append(row.WaitedForBy, b.Spelling(by))
+		}
+		row.NoCriteria = len(b.tasks[key].def.Criteria) == 0
+		row.AcceptanceWithdrawn = b.State(key).Withdrawal
+		out = append(out, row)
+	}
+	return out
+}
+
+// reached is every task the edges lead to from the given ones, directly or through
+// others.
+func reached(edges map[string][]string, from []string) map[string]bool {
+	out := make(map[string]bool)
+	for len(from) > 0 {
+		key := from[len(from)-1]
+		from = from[:len(from)-1]
+		for _, to := range edges[key] {
+			if !out[to] {
+				out[to] = true
+				from = append(from, to)
+			}
+		}
+	}
+	return out
+}
+
+// blockedAlone reports whether nothing but dependencies keeps a task from starting.
+func blockedAlone(b Board, id string) bool {
+	return !slices.ContainsFunc(startStanding(b, id), func(r Refusal) bool { return r.Kind != RefusalBlocked })
 }
 
 // goesFirst reports whether a task is to go ahead of another it conflicts with:
@@ -264,8 +370,11 @@ func newNextRow(b Board, id string, w weight) NextRow {
 	if !SameID(w.from, id) {
 		row.InheritedFrom = b.Spelling(w.from)
 	}
+	standing := startStanding(b, id)
 	for _, r := range StartRefusals(b, id) {
-		row.Waived = append(row.Waived, r.Name())
+		if !slices.Contains(standing, r) {
+			row.Waived = append(row.Waived, r.Name())
+		}
 	}
 	return row
 }
@@ -322,6 +431,10 @@ func writeNextText(w io.Writer, n Next, tags []Tag) error {
 		fmt.Fprintf(out, "\nleft out, each conflicting with a task that goes first\n")
 		writeNextRows(out, "  ", n.LeftOut)
 	}
+	if len(n.Unaccepted) > 0 {
+		fmt.Fprintf(out, "\nmerged, to be taken up with start and accepted with close, or reworked where the acceptance was withdrawn\n")
+		writeNextRows(out, "  ", n.Unaccepted)
+	}
 	if len(n.Held) > 0 {
 		fmt.Fprintf(out, "\nnearest to a start\n")
 		writeHeld(out, n.Held)
@@ -366,8 +479,18 @@ func writeNextRows(out io.Writer, indent string, rows []NextRow) {
 		if len(r.Waived) > 0 {
 			notes = append(notes, "past "+strings.Join(r.Waived, " "))
 		}
+		if len(r.WaitedForBy) > 0 {
+			notes = append(notes, "waited for by "+strings.Join(r.WaitedForBy, " "))
+		}
+		if r.NoCriteria {
+			notes = append(notes, "no criteria, so write them first")
+		}
+		said := Safe(strings.Join(notes, "  "))
+		if r.AcceptanceWithdrawn != nil {
+			said += "  acceptance " + r.AcceptanceWithdrawn.String()
+		}
 		line := fmt.Sprintf("%s%-*s  %*d  %-*s  %s", indent, ids, Safe(r.ID),
-			numbers, r.EffectivePriority, titles, Safe(r.Title), Safe(strings.Join(notes, "  ")))
+			numbers, r.EffectivePriority, titles, Safe(r.Title), said)
 		fmt.Fprintln(out, strings.TrimRight(line, " "))
 	}
 }

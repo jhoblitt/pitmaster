@@ -590,6 +590,25 @@ recorded for it would be noise around the ones that matter.
 what a task inherits, are decided over the whole board. Two agents that each ask
 for their own unit would otherwise be handed the two halves of a conflict.
 
+**It names the merged work to accept.** That is never on the list, and a task
+that waits for it is not either, so an urgent task whose prerequisite has merged
+would otherwise be missing with nothing said, and whoever reads the list would
+start the lesser work on it for as long as there was any. Nothing on the list
+helps that task: taking the merged work up and accepting it does. So such work
+is named under the list, with what waits for it, where that is more urgent than
+all of the list or has nothing else to wait for. Other merged work is `status`'s
+to list.
+
+Not all of it can be accepted as it is, and the line says so. Where an
+acceptance was withdrawn there is something to put right first. Where nobody
+wrote the criteria, neither gate takes the work before they are written, and it
+is named all the same, since a task waits for that. Work that has merged and
+itself waits for a task that is not done is not named: what it waits for is what
+has to be done.
+
+What waits for what is worked out once for the whole board, so naming this work
+costs in step with the board and nothing where no work has merged.
+
 **It says why there is nothing.** An empty list exits 0, being an answer, and
 names what holds the tasks nearest to a start: who is working on them, what they
 wait for, or that nobody has written their criteria. One that waits on another

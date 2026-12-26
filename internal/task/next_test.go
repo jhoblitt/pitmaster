@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"cmp"
 	"errors"
+	"maps"
 	"math/rand/v2"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 
@@ -99,15 +101,21 @@ func generated(r *rand.Rand) []task.Event {
 		}
 	}
 	// Two conflicts that share a task, with that end of one first in line or work
-	// begun on it, which may wait for the other end or for a task apart: chance
-	// alone leaves the shared task held by nothing else too seldom.
+	// begun on it, which may wait for the other end or for a task apart, or with
+	// the other end merged and waited for, with criteria or without: chance alone
+	// leaves the shared task held by nothing else too seldom.
 	if r.IntN(4) > 0 {
 		events = append(events, conflicted(ids[0], ids[1]), conflicted(ids[1], ids[2]), prioritized(ids[1], int64(1+r.IntN(6))))
-		switch r.IntN(3) {
+		switch r.IntN(4) {
 		case 0:
 			events = append(events, act(ids[0], task.Started))
 		case 1:
 			events = append(events, prioritized(ids[0], 7))
+		case 2:
+			events = append(events, act(ids[2], task.Shipped), task.DependEvent(ids[1], []string{ids[2]}, "specs", ""))
+			if r.IntN(2) == 0 {
+				events = append(events, task.CriteriaEvent(ids[2], nil, "specs", ""))
+			}
 		default:
 			events = append(events, act(ids[0], task.Started), task.DependEvent(ids[0], []string{ids[2+r.IntN(2)]}, "specs", ""))
 		}
@@ -481,6 +489,128 @@ var _ = Describe("next", func() {
 		)
 	})
 
+	// landed has merged and nobody has accepted it, and wanted waits for it. other
+	// is what there is to start meanwhile.
+	Describe("merged work that something waits for", func() {
+		events := func(more ...task.Event) []task.Event {
+			return append([]task.Event{
+				startable("other", "a"), startable("landed", "a"), startable("wanted", "b", "landed"),
+				prioritized("other", 50), act("landed", task.Shipped),
+			}, more...)
+		}
+		// waits is a row's id with what waits for it behind it.
+		waits := func(n task.Next) [][]string {
+			var out [][]string
+			for _, row := range n.Unaccepted {
+				out = append(out, append([]string{row.ID}, row.WaitedForBy...))
+			}
+			return out
+		}
+
+		It("is named with it under what can be started, an acceptance being all it waits for", func() {
+			got := nextOf(events())
+			Expect(lines(got.Tasks)).To(Equal([]string{"other"}))
+			Expect(waits(got)).To(Equal([][]string{{"landed", "wanted"}}))
+			Expect(got.Unaccepted[0].EffectivePriority).To(BeZero())
+			Expect(got.Unaccepted[0].AcceptanceWithdrawn).To(BeNil())
+			Expect(got.Unaccepted[0].NoCriteria).To(BeFalse())
+		})
+
+		It("sorts by the most urgent of what waits for it, and says whose number that is", func() {
+			got := nextOf(events(startable("late", "a"), act("late", task.Shipped), startable("urgent", "a", "wanted", "late"),
+				prioritized("urgent", 90)))
+			Expect(waits(got)).To(Equal([][]string{{"landed", "wanted"}, {"late", "urgent"}}))
+			Expect(got.Unaccepted[0]).To(And(HaveField("Priority", int64(0)), HaveField("EffectivePriority", int64(90)),
+				HaveField("InheritedFrom", "urgent")))
+		})
+
+		It("says who withdrew its acceptance, and why", func() {
+			got := nextOf(events(act("landed", task.Started), act("landed", task.Closed), withdrawn("landed", "it leaks"),
+				act("landed", task.Stopped)))
+			Expect(got.Unaccepted).To(HaveLen(1))
+			Expect(got.Unaccepted[0].AcceptanceWithdrawn).To(Equal(&task.Withdrawal{Actor: "dana", Reason: "it leaks"}))
+		})
+
+		It("is said to lack criteria where it does, which nobody waived", func() {
+			got := nextOf(events(task.CriteriaEvent("landed", nil, "specs", "")))
+			Expect(waits(got)).To(Equal([][]string{{"landed", "wanted"}}))
+			Expect(got.Unaccepted[0]).To(And(HaveField("NoCriteria", true), HaveField("Waived", BeEmpty())))
+		})
+
+		It("is said to be past a dependency somebody did waive", func() {
+			got := nextOf(events(task.DependEvent("landed", []string{"other"}, "specs", ""), forcedOver("landed", "blocked:other")))
+			Expect(waits(got)).To(Equal([][]string{{"landed", "wanted"}}))
+			Expect(got.Unaccepted[0]).To(And(HaveField("NoCriteria", false), HaveField("Waived", []string{"blocked:other"})))
+		})
+
+		// Bytes allocated are what is bounded, as a busy machine changes the time a
+		// walk takes and not what it remembers of where it has been. How many
+		// allocations that takes would say little: a map grows in few of them.
+		It("is found at a cost that grows with the board and not with its square, and looked for only where there is any", func() {
+			cost := func(n int, first ...task.Event) float64 {
+				id := func(i int) string { return "T-" + strconv.Itoa(i) }
+				events := append([]task.Event{startable("landed", "a")}, first...)
+				for i := range n {
+					on := []string{"landed"}
+					for _, j := range []int{i - 1, i / 2, i - 7, i - 20} {
+						if j >= 0 && j < i && !slices.Contains(on, id(j)) {
+							on = append(on, id(j))
+						}
+					}
+					events = append(events, startable(id(i), "a", on...))
+				}
+				b := task.Fold(events)
+				Expect(task.NewNext(b, task.NextOpts{}).Unaccepted).To(HaveLen(len(first)))
+				var before, after runtime.MemStats
+				runtime.ReadMemStats(&before)
+				task.NewNext(b, task.NextOpts{})
+				runtime.ReadMemStats(&after)
+				return float64(after.TotalAlloc - before.TotalAlloc)
+			}
+			merged := act("landed", task.Shipped)
+			Expect(cost(800, merged)).To(BeNumerically("<", 6*cost(200, merged)), "for four times the tasks")
+			Expect(cost(800)).To(BeNumerically("<", cost(800, merged)/2), "with nothing merged")
+		})
+
+		It("is asked of the tasks the tags name, and named whatever tags it has", func() {
+			Expect(waits(nextOf(events(), task.Tag{Key: "unit", Value: "b"}))).To(Equal([][]string{{"landed", "wanted"}}))
+			Expect(nextOf(events(), task.Tag{Key: "unit", Value: "a"}).Unaccepted).To(BeEmpty())
+		})
+
+		DescribeTable("is named where something else holds what waits for it as well, if that is the more urgent",
+			func(want [][]string, more ...task.Event) {
+				held := append(events(startable("begun", "a"), act("begun", task.Started)), more...)
+				Expect(nextOf(held).Unaccepted).To(BeEmpty(), "nothing listed is less urgent")
+				Expect(waits(nextOf(append(held, prioritized("wanted", 51))))).To(Equal(want))
+			},
+			Entry("a dependency", [][]string{{"landed", "wanted"}}, task.DependEvent("wanted", []string{"begun"}, "specs", "")),
+			Entry("a conflict", [][]string{{"landed", "wanted"}}, conflicted("wanted", "begun")),
+			Entry("missing criteria", [][]string{{"landed", "wanted"}}, task.CriteriaEvent("wanted", nil, "specs", "")),
+			Entry("work in progress that waits for it", [][]string{{"landed", "wanted", "begun"}},
+				task.UndependEvent("wanted", []string{"landed"}, "specs", ""), conflicted("wanted", "begun"),
+				task.DependEvent("begun", []string{"landed"}, "specs", "")),
+			Entry("work in progress that waits for it too, which names the task once", [][]string{{"landed", "wanted", "begun"}},
+				conflicted("wanted", "begun"), task.DependEvent("begun", []string{"landed"}, "specs", "")),
+		)
+
+		It("is named first where merged work waits for merged work, the other when its turn comes", func() {
+			chain := events(startable("first", "a"), act("first", task.Shipped), task.DependEvent("landed", []string{"first"}, "specs", ""))
+			Expect(waits(nextOf(chain))).To(Equal([][]string{{"first", "landed"}}))
+			Expect(waits(nextOf(append(chain, act("first", task.Closed))))).To(Equal([][]string{{"landed", "wanted"}}))
+		})
+
+		DescribeTable("is not named",
+			func(more ...task.Event) { Expect(nextOf(events(more...)).Unaccepted).To(BeEmpty()) },
+			Entry("once somebody has taken it up to accept it", act("landed", task.Started)),
+			Entry("once it is accepted", act("landed", task.Started), act("landed", task.Closed)),
+			Entry("while it waits for a task itself", task.DependEvent("landed", []string{"other"}, "specs", ""), prioritized("wanted", 90)),
+			Entry("where somebody let the task go ahead of it", forcedOver("wanted", "blocked:landed")),
+			Entry("where the task that waits is removed", removed("wanted", "not wanted")),
+			Entry("where nothing waits for it", task.UndependEvent("wanted", []string{"landed"}, "specs", "")),
+			Entry("where only merged work waits for it, which nobody would start", act("wanted", task.Shipped)),
+		)
+	})
+
 	It("judges what a task inherits over the whole board, whatever tag was asked for", func() {
 		rows := nextOf([]task.Event{
 			startable("base", "a"), startable("urgent", "b", "base"), prioritized("urgent", 90),
@@ -583,6 +713,21 @@ var _ = Describe("next", func() {
 					"\norigin  "))
 		})
 
+		It("ends with the merged work to accept, and what was wrong with it", func() {
+			Expect(text(task.NextOpts{},
+				startable("other", "a"), startable("landed", "a"), startable("V-3", "a"), startable("wanted", "a", "landed", "V-3"),
+				prioritized("wanted", 90), act("landed", task.Shipped), act("V-3", task.Shipped),
+				task.CriteriaEvent("landed", nil, "specs", ""),
+				act("V-3", task.Started), act("V-3", task.Closed), withdrawn("V-3", "it \x1b[31mleaks"), act("V-3", task.Stopped),
+			)).To(HavePrefix(
+				"other  0  the work of other\n" +
+					"\nmerged, to be taken up with start and accepted with close, or reworked where the acceptance was withdrawn\n" +
+					"  landed  90  the work of landed  for wanted, its own is 0  waited for by wanted  no criteria, so write them first\n" +
+					"  V-3     90  the work of V-3     for wanted, its own is 0  waited for by wanted" +
+					`  acceptance withdrawn by dana: "it \x1b[31mleaks"` + "\n" +
+					"\norigin  "))
+		})
+
 		It("says there is nothing, and why", func() {
 			Expect(text(task.NextOpts{},
 				startable("T-1", "a"), startable("T-2", "a", "T-1"), added("T-3", "a draft"),
@@ -656,35 +801,52 @@ var _ = Describe("next", func() {
 		lets := func(b task.Board, id string) bool { return len(atStart(b, id)) == 0 }
 		// endless is work in progress that no set of answers gets accepted.
 		endless := func(b task.Board, id string) bool { return slices.ContainsFunc(atClose(b, id), other("uncovered")) }
-		// needs is what has to be done before a task can be, by what the gates name
-		// and through others: where a conflict refuses the start, that is whatever
-		// refuses the close of the work it names. Nobody is going to do a removed
-		// one, so what that waited for is not needed for it.
-		needs := func(b task.Board, id string) map[string]bool {
-			GinkgoHelper()
-			out := map[string]bool{}
-			for reach := []string{id}; len(reach) > 0; reach = reach[1:] {
+		waited := func(r refusal) bool { return r.kind == "blocked" || r.kind == "undeclared" }
+		// needing says of one board what has to be done before a task can be, by what
+		// the gates name and through others: where a conflict refuses the start,
+		// that is whatever refuses the close of the work it names. Nobody is going
+		// to do a removed one, so what that waited for is not needed for it.
+		needing := func(b task.Board) func(id string) map[string]bool {
+			direct := map[string][]string{}
+			asked := func(id string) []string {
+				GinkgoHelper()
+				if on, known := direct[id]; known {
+					return on
+				}
 				var named []refusal
-				switch b.Status(reach[0]) {
+				switch b.Status(id) {
 				case task.StatusRemoved:
 				case task.StatusInProgress:
-					named = atClose(b, reach[0])
+					named = atClose(b, id)
 				default:
-					named = atStart(b, reach[0])
+					named = atStart(b, id)
 					for _, r := range slices.Clone(named) {
 						if r.kind == "conflict" {
 							named = append(named, atClose(b, r.subject)...)
 						}
 					}
 				}
+				direct[id] = nil
 				for _, r := range named {
-					if r.kind == "blocked" && !out[r.subject] {
-						out[r.subject] = true
-						reach = append(reach, r.subject)
+					if waited(r) {
+						direct[id] = append(direct[id], r.subject)
 					}
 				}
+				return direct[id]
 			}
-			return out
+			return func(id string) map[string]bool {
+				GinkgoHelper()
+				out := map[string]bool{}
+				for reach := []string{id}; len(reach) > 0; reach = reach[1:] {
+					for _, on := range asked(reach[0]) {
+						if !out[on] {
+							out[on] = true
+							reach = append(reach, on)
+						}
+					}
+				}
+				return out
+			}
 		}
 		inProgress := func(b task.Board, ids []string) []string {
 			return slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return b.Status(id) != task.StatusInProgress })
@@ -703,7 +865,7 @@ var _ = Describe("next", func() {
 			for seed := range uint64(400) {
 				events := generated(rand.New(rand.NewPCG(seed, 7)))
 				b := task.Fold(events)
-				got := nextOf(events)
+				got, needs := nextOf(events), needing(b)
 
 				var can []string
 				for _, id := range b.IDs() {
@@ -778,7 +940,7 @@ var _ = Describe("next", func() {
 					if b.Status(urgent) == task.StatusDone || !slices.ContainsFunc(slices.Concat(got.Tasks, got.LeftOut), lesser) {
 						continue
 					}
-					needed := needs(b, urgent)
+					needed := needs(urgent)
 					for i, row := range got.Tasks {
 						if !lesser(row) || needed[row.ID] {
 							continue
@@ -807,18 +969,68 @@ var _ = Describe("next", func() {
 					}
 				}
 
+				// The merged work named is what waits for nothing else itself, and
+				// what a task waits for that is more urgent than all of the list or
+				// that nothing but such work keeps from a start.
+				accept := map[string]bool{}
+				landed := slices.ContainsFunc(b.IDs(), func(id string) bool { return b.Status(id) == task.StatusShipped })
+				for _, id := range b.IDs() {
+					if s := b.Status(id); !landed || s == task.StatusDone || s == task.StatusRemoved {
+						continue
+					}
+					needed := needs(id)
+					merged := slices.DeleteFunc(slices.Collect(maps.Keys(needed)), func(on string) bool { return b.Status(on) != task.StatusShipped })
+					urgent := len(got.Tasks) == 0 || mostUrgent(b, id) > got.Tasks[0].EffectivePriority
+					alone := b.Status(id) != task.StatusShipped && len(merged) == len(needed) && !slices.ContainsFunc(atStart(b, id), other("blocked"))
+					for _, on := range merged {
+						if (urgent || alone) && !slices.ContainsFunc(atStart(b, on), waited) {
+							accept[on] = true
+							if len(got.Tasks) > 0 && urgent {
+								seen["an acceptance before all of the list"]++
+							}
+							if len(got.Tasks) > 0 && !urgent {
+								seen["an acceptance alone"]++
+							}
+						}
+					}
+				}
+				Expect(lines(got.Unaccepted)).To(ConsistOf(slices.Collect(maps.Keys(accept))), "board %d", seed)
+				for _, row := range got.Unaccepted {
+					Expect(row.WaitedForBy).NotTo(BeEmpty(), "board %d: %s", seed, row.ID)
+					for _, waiting := range row.WaitedForBy {
+						Expect(needs(waiting)).To(HaveKey(row.ID), "board %d: %s for %s", seed, row.ID, waiting)
+					}
+					// A start and a close with an answer to each criterion accept it, or
+					// the want of criteria is all that either refuses it over.
+					st := b.State(row.ID)
+					for _, name := range row.Waived {
+						Expect(st.ForcedOver).To(ContainElement(name), "board %d: %s", seed, row.ID)
+					}
+					if row.NoCriteria {
+						Expect(atStart(b, row.ID)).To(Equal([]refusal{{kind: "incomplete"}}), "board %d: %s", seed, row.ID)
+						seen["merged without criteria"]++
+						continue
+					}
+					Expect(lets(b, row.ID)).To(BeTrue(), "board %d: %s", seed, row.ID)
+					begun := task.Fold(append(slices.Clone(events), act(row.ID, task.Started)))
+					Expect(endless(begun, row.ID)).To(BeFalse(), "board %d: %s", seed, row.ID)
+					seen["merged and acceptable"]++
+				}
+
 				// A tag and a limit take lines off the list and change none.
 				mine := nextOf(events, task.Tag{Key: "unit", Value: "a"})
 				Expect(lines(mine.Tasks)).To(Equal(lines(slices.DeleteFunc(slices.Clone(got.Tasks), func(r task.NextRow) bool {
 					return r.Tags["unit"] != "a"
 				}))), "board %d", seed)
-				Expect(task.NewNext(b, task.NextOpts{Limit: 2}).Tasks).
-					To(Equal(got.Tasks[:min(2, len(got.Tasks))]), "board %d", seed)
+				short := task.NewNext(b, task.NextOpts{Limit: 2})
+				Expect(short.Tasks).To(Equal(got.Tasks[:min(2, len(got.Tasks))]), "board %d", seed)
+				Expect(short.Unaccepted).To(Equal(got.Unaccepted), "board %d", seed)
 			}
 			AddReportEntry("reached", seen)
 			for _, what := range []string{
 				"listed", "left out", "held back", "held back for one left out", "overtaken", "inherited", "waived", "held",
-				"needed first", "needed first through a conflict",
+				"needed first", "needed first through a conflict", "an acceptance before all of the list", "an acceptance alone",
+				"merged without criteria", "merged and acceptable",
 			} {
 				Expect(seen[what]).To(BeNumerically(">", 5), "the boards have to reach %q", what)
 			}
