@@ -248,6 +248,8 @@ func (f *folding) apply(e *Event) {
 		if next == statusUnadded {
 			next = StatusDraft
 		}
+	case out.merged != statusUnadded && f.state.Merged:
+		next = out.merged
 	case next == statusUnadded:
 		next = f.state.Status
 	}
@@ -562,8 +564,10 @@ type pair struct {
 
 // outcome is what one pair does to the status.
 type outcome struct {
-	// next is the status the pair folds to.
-	next Status
+	// next is the status the pair folds to, and merged the one it folds to
+	// instead for a task whose work has merged, where that is another.
+	next   Status
+	merged Status
 
 	// restore returns the task to the status it held before its current one.
 	// Withdrawing a judgment is the only thing that does it.
@@ -589,10 +593,16 @@ var (
 	// restoring the status the claim was taken from, because the fold carries
 	// one level of undo and the status before a claim is one the definition's
 	// half would have to be re-asked for anyway (Board.Status re-asks Ready).
-	unclaimed = outcome{next: StatusReady, unclaim: true}
+	//
+	// Work that has merged is taken up to be accepted, and giving that up leaves
+	// it what it was: Shipped, which somebody has yet to accept, and not Ready,
+	// which says that there is work to do. The shipment is what is asked and not
+	// the status before the claim, since an acceptance and its withdrawal may
+	// have come in between.
+	unclaimed = outcome{next: StatusReady, merged: StatusShipped, unclaim: true}
 
 	// letGo withdraws a claim without moving the status, which is what giving
-	// up a claim on work that has already merged means. The task is still
+	// up a claim on work that merged under it means. The task is still
 	// merged and still unaccepted; what it no longer has is somebody holding
 	// it. The earlier design folded this to Ready and said so as a known
 	// defect -- a merged task reading as startable -- which a kind of its own

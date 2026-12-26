@@ -910,7 +910,7 @@ func Start(l *Log, d Folded, id, actor string, force Force) ([]string, error) {
 // no force at all -- a force for the ordinary case is how an override becomes
 // standard procedure in week one -- and a stop on work that has already merged
 // leaves it merged and unaccepted rather than calling it startable (fold.go,
-// letGo).
+// unclaimed and letGo).
 func Stop(l *Log, d Folded, id, actor, reason string) error {
 	if err := named(id, actor); err != nil {
 		return err

@@ -818,6 +818,16 @@ var _ = Describe("Reconcile", func() {
 			Expect(lk.asked).To(BeEmpty(), "the merged pull requests are in the log already")
 		})
 
+		It("reports it again once whoever took it up to accept it has given it back", func() {
+			taken := []task.Event{
+				{Task: "V22", Kind: task.Shipped, Actor: task.SyncActor, Reason: recPR(669).String() + " merged"},
+				{Task: "V22", Kind: task.Started, Actor: "dana"},
+			}
+			Expect(recReconcile(recRecords(taken...), lk)).NotTo(ContainElement(HaveField("Kind", task.FindingUnaccepted)))
+			given := append(taken, task.Event{Task: "V22", Kind: task.Stopped, Actor: "dana", Reason: "somebody else will"})
+			Expect(recOne(recReconcile(recRecords(given...), lk), task.FindingUnaccepted).Msg).To(ContainSubstring("jhoblitt/rgw-go#669"))
+		})
+
 		It("keeps it below error severity, so a board with work awaiting acceptance is not red", func() {
 			findings := recReconcile(recRecords(
 				task.Event{Task: "V22", Kind: task.Shipped, Actor: task.SyncActor, Reason: recPR(669).String() + " merged"},

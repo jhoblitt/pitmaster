@@ -184,17 +184,22 @@ var _ = Describe("a conflict", func() {
 			Expect(refusalNames(task.StartRefusals(taken, "V-28"))).To(Equal([]string{"conflict:V-27"}))
 		})
 
-		// A start moves the task off `shipped` and a stop does not put it back, and
-		// neither takes the merge back.
 		It("is not asked of it either where somebody took it up and gave it back", func() {
+			b := task.Fold(pair(act("V-27", task.Started), act("V-27", task.Shipped), act("V-28", task.Started),
+				act("V-27", task.Started), act("V-27", task.Stopped)))
+			Expect(task.StartRefusals(b, "V-27")).To(BeEmpty())
+		})
+
+		// The status does not say it for good and nothing takes a merge back. The
+		// removal is one the verb refuses, and a log something else wrote can hold.
+		It("is not asked of it where the status has moved on from shipped", func() {
 			merged := func(more ...task.Event) task.Board {
 				return task.Fold(pair(append([]task.Event{
-					act("V-27", task.Started), act("V-27", task.Shipped), act("V-28", task.Started),
-					act("V-27", task.Started), act("V-27", task.Stopped), withCriteria("V-3", "c"),
+					act("V-27", task.Shipped), act("V-28", task.Started),
+					removed("V-27", "r"), restored("V-27"), withCriteria("V-3", "c"),
 				}, more...)...))
 			}
 			b := merged()
-			Expect(b.State("V-27").Status).NotTo(Equal(task.StatusShipped))
 			Expect(task.StartRefusals(b, "V-27")).To(BeEmpty())
 			Expect(b.Status("V-27")).To(Equal(task.StatusReady))
 

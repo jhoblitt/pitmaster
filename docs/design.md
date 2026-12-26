@@ -81,7 +81,7 @@ puts back in progress holds again. Nor does a conflict hold the start of merged
 work. That start is how finished work is taken over to be accepted, and what it
 changed has landed, whoever is working beside it. Whether it merged is asked of
 the shipments in the log and not of the status, which a start moves on from
-`shipped` and a `stop` does not put back.
+`shipped`.
 
 **A unit is a tag**, not a field. In the first consumer a unit was read from
 the plan file's *name*, so which unit a task belonged to depended on where
@@ -177,8 +177,10 @@ programming error that panics at startup rather than a silent default.
 
 Statuses are `draft`, `blocked`, `ready`, `in_progress`, `shipped`, `done` and
 `removed`. `shipped` is work that merged but that nobody has accepted — the state
-the first consumer's measurement proved must exist. `removed` is a task nobody is
-going to do — "Taking a task off the board", below.
+the first consumer's measurement proved must exist. Whoever takes such a task up
+to accept it and gives it back with `stop` puts it back there: it is still merged
+and still unaccepted, and `ready` would offer it as work to do. `removed` is a
+task nobody is going to do — "Taking a task off the board", below.
 
 **`blocked` is a task another task holds**, whichever of the two ways: a
 dependency that is not done, or a conflicting task that is in progress. What

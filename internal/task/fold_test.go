@@ -179,6 +179,20 @@ var _ = Describe("the fold", func() {
 			Expect(live.State("T-9").Claimant).To(BeEmpty())
 		})
 
+		DescribeTable("puts merged work somebody took up and gave back where it was, which is unaccepted",
+			func(since ...task.Event) {
+				b := task.Fold(append([]task.Event{withCriteria("T-9", "c"), act("T-9", task.Started), act("T-9", task.Shipped)},
+					append(since, act("T-9", task.Stopped))...))
+				Expect(b.Status("T-9")).To(Equal(task.StatusShipped))
+				Expect(b.State("T-9").Claimant).To(BeEmpty())
+				Expect(rendered(b, task.RenderOpts{Output: task.OutputText})).To(ContainSubstring("merged and unaccepted (1)"))
+			},
+			Entry("to accept it", act("T-9", task.Started)),
+			Entry("a second time", act("T-9", task.Started), act("T-9", task.Stopped), act("T-9", task.Started)),
+			Entry("and accepted, the acceptance being withdrawn",
+				act("T-9", task.Started), act("T-9", task.Closed), act("T-9", task.Retracted)),
+		)
+
 		It("withdraws an acceptance back to the claim it was reached from", func() {
 			b := task.Fold([]task.Event{
 				withCriteria("T-9", "c"), act("T-9", task.Started), act("T-9", task.Closed),
