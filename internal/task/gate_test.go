@@ -897,16 +897,17 @@ var _ = Describe("the gates", func() {
 			Expect(task.Unlapsed(after.Board(), "T-9")).To(Equal(waived))
 		})
 
-		// THE PRINCIPLE, pinned per kind: a waiver carries when the fact is
-		// about something outside the task, and is asked again when it is about
-		// the task's own completeness. A table keyed on "is it the same fact"
-		// produced a task with no criteria reaching `done` in two commands.
-		DescribeTable("carries to a later act only where the fact is about another task",
+		// THE PRINCIPLE, pinned per kind: a waiver carries when it settled
+		// something about the work, and is asked again when it settled something
+		// about the moment one act was made in. A table keyed on "is it the same
+		// fact" produced a task with no criteria reaching `done` in two commands.
+		DescribeTable("carries to a later act only where what it settled is about the work",
 			func(name string, want bool) {
 				Expect(task.Carries(name)).To(Equal(want), "the override of %s", name)
 			},
 			Entry("a dependency that is not done", "blocked:V33", true),
 			Entry("a dependency naming no task", "undeclared:BC-99", true),
+			Entry("a conflicting task in progress", "conflict:V28", false),
 			Entry("nobody wrote down what finishing this means", "incomplete", false),
 			Entry("nobody is working on it", "unclaimed", false),
 			Entry("somebody else holds the claim", "claimed:an implementer", false),
@@ -960,6 +961,8 @@ var _ = Describe("the gates", func() {
 			err = gateStart(l, back, "T-9", "the second")
 			Expect(err).To(MatchError(task.ErrRefused))
 			Expect(err).To(MatchError(ContainSubstring("(claimed:specs)")))
+			Expect(back.Board().State("T-9").ForcedOver).To(ContainElement("claimed:specs"))
+			Expect(task.Unlapsed(back.Board(), "T-9")).To(BeEmpty(), "each start it covered has landed")
 		})
 
 		// An acceptance withdrawn and made again is a second judgment, and the

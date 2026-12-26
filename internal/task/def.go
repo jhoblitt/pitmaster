@@ -47,6 +47,12 @@ type Def struct {
 	// spelling they were written with.
 	Dependencies []string `json:"dependencies,omitzero" yaml:"dependencies,omitempty"`
 
+	// Conflicts are the tasks this one may not be in progress beside. A conflict
+	// is a fact about the pair, so each of the two definitions holds the other
+	// whichever end it was declared on, in the order they were declared and in
+	// the board's own spelling: half of them nobody wrote on this task.
+	Conflicts []string `json:"conflicts,omitzero" yaml:"conflicts,omitempty"`
+
 	// Criteria are the acceptance criteria: what finishing the task means.
 	// Ordered, and each is named.
 	Criteria []Criterion `json:"criteria,omitzero" yaml:"criteria,omitempty"`
@@ -138,6 +144,12 @@ func (d Def) DependsOn(id string) bool {
 	return slices.ContainsFunc(d.Dependencies, func(on string) bool { return SameID(on, id) })
 }
 
+// ConflictsWith reports whether the task and id may not be in progress
+// together, compared as DependsOn compares.
+func (d Def) ConflictsWith(id string) bool {
+	return slices.ContainsFunc(d.Conflicts, func(with string) bool { return SameID(with, id) })
+}
+
 // clone copies a definition deeply, so that a Def handed to a caller shares no
 // slice or map with the fold's accumulator. A caller that sorted the
 // dependencies of a Def it was lent would reorder the board's own record of
@@ -146,6 +158,7 @@ func (d Def) clone() Def {
 	out := d
 	out.Tags = maps.Clone(d.Tags)
 	out.Dependencies = slices.Clone(d.Dependencies)
+	out.Conflicts = slices.Clone(d.Conflicts)
 	out.Criteria = slices.Clone(d.Criteria)
 	return out
 }

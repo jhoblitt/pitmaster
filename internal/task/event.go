@@ -43,7 +43,11 @@ import (
 // written at the oldest version that holds its kind (schemas), so a log keeps
 // every reader it can: what locks a version 2 binary out is a removal, which
 // it would have to misread, and not the first `add` a newer binary makes.
-const SchemaVersion = 3
+//
+// Version 4 is version 3 and the kinds Conflicted and Unconflicted, with the
+// field they carry. A binary that skipped one would call a task ready whose
+// start is refused, and would start it.
+const SchemaVersion = 4
 
 // MinSchemaVersion is the oldest schema this binary will read.
 //
@@ -163,6 +167,22 @@ const (
 
 	// Restored records a removed task put back where its definition says.
 	Restored EventKind = "restored"
+
+	// Conflicted records that the task and every task it names may not be in
+	// progress together. A conflict has no direction: Task is the end somebody
+	// typed and Conflicts the others, and the fold reads one the same way from
+	// either (fold.go, conflicts).
+	//
+	// It is an event of its own under `add` too, and never a field of Added. A
+	// conflict is a fact about two tasks, so neither one's origin is where it
+	// belongs; and an Added that carried one would lock an older binary out of a
+	// kind it reads.
+	Conflicted EventKind = "conflicted"
+
+	// Unconflicted drops the conflict between the task and every task it names,
+	// whichever end declared it. As with Undepended, the event that declared it
+	// stays in the log.
+	Unconflicted EventKind = "unconflicted"
 )
 
 // verbs is the verb somebody types to produce an event of each kind.
@@ -204,6 +224,9 @@ var verbs = map[EventKind]string{
 	Forced:      "",
 	Removed:     "remove",
 	Restored:    "restore",
+
+	Conflicted:   "conflict",
+	Unconflicted: "unconflict",
 }
 
 // schemas is the version an event of each kind is written at: the oldest that
@@ -229,6 +252,9 @@ var schemas = map[EventKind]int{
 	Forced:      2,
 	Removed:     3,
 	Restored:    3,
+
+	Conflicted:   4,
+	Unconflicted: 4,
 }
 
 func init() {
@@ -338,10 +364,8 @@ type Event struct {
 	// question finds it covered (gate.go, Refusal.Name).
 	//
 	// It is one name and not a list, and that is why --force records an event
-	// per refusal. A list here would change the framing every event's id is
-	// hashed from, which is quoted by the Parent of every event appended after
-	// it, so adding one would rewrite the id of every event in every log --
-	// including the ones that carry no override at all (canonical).
+	// per refusal: one event says one thing, and what was waived is counted by
+	// counting them.
 	Overrides string `json:"overrides,omitzero"`
 
 	// Parent is the log tip this event was appended at, and it is hashed into
@@ -349,6 +373,10 @@ type Event struct {
 	// same reason, the same evidence, appended twice on purpose -- would hash
 	// to one id and coalesce, and the second append would vanish.
 	Parent string `json:"parent,omitzero"`
+
+	// Conflicts are the task ids Conflicted declares a conflict with and
+	// Unconflicted drops one with.
+	Conflicts []string `json:"conflicts,omitzero"`
 }
 
 // Tag is one `key: value` pair. Kubernetes label semantics: see ValidTag.
@@ -489,6 +517,11 @@ func (e Event) validate() error {
 			return fmt.Errorf("the event for %s names a dependency that is not a task id: %w", e.Task, err)
 		}
 	}
+	for _, with := range e.Conflicts {
+		if err := ValidID(with); err != nil {
+			return fmt.Errorf("the event for %s names a conflict that is not a task id: %w", e.Task, err)
+		}
+	}
 	for _, t := range e.Tags {
 		if err := ValidTag(t.Key, t.Value); err != nil {
 			return fmt.Errorf("the event for %s: %w", e.Task, err)
@@ -534,6 +567,12 @@ func (e Event) ID() string {
 // JSON encoding of itself, which orders a map's keys and is therefore the one
 // deterministic rendering of an arbitrary value this package does not have to
 // write twice.
+//
+// Conflicts is framed behind everything else, and only by an event that carries
+// any. Framed as an empty list on the rest, it would rewrite the id of every
+// event written before there were conflicts, and with it every Parent quoting
+// one. The rendering stays injective: a reader who has cut every earlier field
+// is either at the end or at the count of this one.
 func (e Event) canonical() []byte {
 	buf := make([]byte, 0, 256)
 	buf = appendFramed(buf, idDomain)
@@ -573,6 +612,13 @@ func (e Event) canonical() []byte {
 	buf = appendFramed(buf, e.CriteriaPin)
 	buf = appendFramed(buf, e.Overrides)
 	buf = appendFramed(buf, e.Parent)
+
+	if len(e.Conflicts) > 0 {
+		buf = appendFramed(buf, strconv.Itoa(len(e.Conflicts)))
+		for _, with := range e.Conflicts {
+			buf = appendFramed(buf, with)
+		}
+	}
 	return buf
 }
 

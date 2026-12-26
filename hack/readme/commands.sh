@@ -254,6 +254,13 @@ ok 0 undepend db-backfill --on db-schema
 ok 1 depend db-backfill --on db-schema
 ok 0 depend db-backfill --on db-schema --force "db-backfill was accepted before db-schema's judgment was withdrawn"
 
+# "Two tasks that change the same code". The conflict is dropped again, so that
+# the sections after it show the board as they find it.
+ok 0 conflict api-errors --with db-schema --reason "both change how the store reports an error"
+ok 1 start api-errors
+ok 0 status --detail --tag unit=api
+ok 0 unconflict db-schema --with api-errors --reason "the error type moved out first"
+
 # "Taking a task off the board". api-v0 is removed twice, with a restore between
 # them, so that what the guide's later sections show is a board with one task off
 # it and a history that says how it came to be.
@@ -429,12 +436,40 @@ ok 1 close S2 --attest "runs=it runs"
 ok 0 close S2 --attest "runs=it runs" --force "S3 is not going to be done this quarter"
 
 # What a waiver reaches: only a dependency's override carries to a later act.
-# Every other fact is about the task's own completeness and is asked again, so
+# Every other fact is how things stood when somebody acted and is asked again, so
 # each act that meets one carries its own --force.
 ok 0 add S4 "nothing says what finishing it means"
 ok 0 start S4 --force "the criteria are being written"
 ok 1 close S4
 ok 0 close S4 --force "it was finished before anybody defined finishing it"
+
+# A conflict: two tasks never in progress together, whichever is named, and a
+# gate of its own where they already are.
+ok 0 add S7 "one half of the runner"
+ok 0 add S8 "the other half"
+ok 0 criteria S7 --name runs --text "it runs"
+ok 0 criteria S8 --name runs --text "it runs"
+ok 0 conflict S7 --with S8
+ok 2 conflict S8 --with S7
+ok 2 conflict S7 --with S7
+ok 2 conflict S7 --with nosuch
+ok 2 conflict S7
+ok 0 start S7
+ok 1 start S8
+ok 0 start S8 --force "the halves do not meet"
+ok 0 stop S8 --reason "handing it over"
+ok 1 start S8
+ok 0 start S8 --force "they still do not"
+ok 0 unconflict S8 --with S7
+ok 2 unconflict S7 --with S8
+ok 1 conflict S7 --with S8
+ok 0 conflict S7 --with S8 --force "they turned out to meet after all"
+ok 0 show S7 --spec
+ok 0 graph
+ok 0 stop S7 --reason "S8 goes first"
+ok 1 start S7
+ok 0 remove S7 --reason "S8 took it over"
+ok 2 conflict S3 --with S7
 
 # Taking a task off the board and putting it back. Neither waives anything, so
 # neither takes a --force.

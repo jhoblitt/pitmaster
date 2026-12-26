@@ -1695,6 +1695,12 @@ results:
 			Expect(boardOf().Totals.Done).To(BeZero(), "a task with no criteria reached done")
 		})
 
+		It("says of a criterion waived that a close is what asks again", func() {
+			Expect(invoke(args("start", "S1")...).err).NotTo(HaveOccurred())
+			Expect(invoke(args("close", "S1", "--force", "the suite is gone")...).err).NotTo(HaveOccurred())
+			Expect(invoke(args("show", "S1", "--output", "text")...).stdout).To(MatchRegexp(`(?m)^  uncovered:suite +asked again at every close$`))
+		})
+
 		It("does not let a forced record accept the work as well", func() {
 			forced := invoke(args("record", "S1", "--attest", "suite=ran by hand",
 				"--force", "the run happened before the claim was given up")...)
@@ -1706,9 +1712,9 @@ results:
 		})
 
 		// Only a dependency's override reaches a later act, and the brief says
-		// which of the two a row is: the fact is about ANOTHER task, so nothing
-		// done on this one changes it and a gate re-asking it would be the tool
-		// forgetting a decision. Under the old names the close re-raised it, as
+		// which of the two a row is: what was settled is that the work goes ahead
+		// without it, so a gate re-asking it would be the tool forgetting a
+		// decision. Under the old names the close re-raised it, as
 		// `close:blocked:S0` against a forced `start:blocked:S0`.
 		It("waives the fact, so the acceptance finds a forced dependency covered", func() {
 			Expect(invoke(args("depend", "S1", "--on", "S0")...).code).To(Equal(0))

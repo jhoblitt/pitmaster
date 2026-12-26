@@ -25,8 +25,9 @@ So pitmaster stores the acts — a task was added, started, accepted, retracted
 ## What pitmaster owns
 
 **Everything about a task.** Its id, its title, its tags, what it depends on,
-and the acceptance criteria that say what finishing it means. All of it lives
-in pitmaster's own state and is written only by pitmaster's own commands.
+what it conflicts with, and the acceptance criteria that say what finishing it
+means. All of it lives in pitmaster's own state and is written only by
+pitmaster's own commands.
 
 This is the property the tool exists for. A definition kept in a repository's
 documentation is reviewable by whoever reads the diff, and writable by anyone
@@ -48,6 +49,7 @@ authority over what pitmaster consults.
 | `title` | Free text. Capitals allowed. |
 | `tags` | `key: value` pairs, Kubernetes label semantics, any number. |
 | `dependencies` | Task ids. Each must be **done** before this task may start. |
+| `conflicts` | Task ids. None may be **in progress** while this task is. |
 | `criteria` | The **acceptance criteria**: what finishing the task means. Ordered; each has a **name**, its text, and an optional command. |
 
 Status is not a field. It is the fold of the log.
@@ -62,6 +64,24 @@ another, which cannot start until the task it verifies is accepted, which
 cannot be accepted until it is verified — never arose, every one of those 21
 parents having since been accepted. A deadlock in one task is cheaper to
 settle with one recorded override than with a dimension on every dependency.
+
+**A conflict is two tasks that may not be in progress together.** They change the
+same code, and neither waits for the other: either may go first. A dependency
+cannot say that. Declared one way it invents an order, and holds the second task
+until the first is accepted where all it needs is for nobody to be working on the
+first; declared both ways it is a cycle. Kept in prose — "not beside V28" — it is
+a rule nothing enforces, read by whoever happens to open the file.
+
+It is a fact about the pair, so it is symmetric: declared once, on either task,
+it is held by both and dropped from either. It makes no order, so it closes no
+cycle and is not walked for one, and it keeps neither task from being removed,
+since nothing waits. And it is about work under way and nothing else: a task
+that merged, was accepted or was given back holds nobody, and one a retraction
+puts back in progress holds again. Nor does a conflict hold the start of merged
+work. That start is how finished work is taken over to be accepted, and what it
+changed has landed, whoever is working beside it. Whether it merged is asked of
+the shipments in the log and not of the status, which a start moves on from
+`shipped` and a `stop` does not put back.
 
 **A unit is a tag**, not a field. In the first consumer a unit was read from
 the plan file's *name*, so which unit a task belonged to depended on where
@@ -86,7 +106,8 @@ discover too late.
 rendering of its fields — not of the encoder's output, so that a change to
 the encoding does not change an event's identity, and not including the
 schema version, so that a version 1 event keeps its id when read by a version
-2 binary.
+2 binary. A field the rendering gained later is framed only by an event that
+carries it, so every event written before it keeps its id too.
 
 **Versioned by kind.** An event is written at the oldest schema version that
 holds its kind, and a binary refuses an event newer than it understands. So a
@@ -95,6 +116,15 @@ binary that would otherwise have to guess what the kind did to the status; and a
 board that does not is read by every binary that read it before. Stamping every
 event with the newest version would lock an older copy out of a log that holds
 nothing it cannot read.
+
+So a binary from before conflicts reads every board that never declared one. From
+the first conflict on it refuses the log and writes nothing to it, exit 3, naming
+the versions and saying to rebuild; `status` and `history` print what they could
+read before they say so, and that `status` can call ready a task the conflict
+holds. Dropping the conflict does not bring the older binary back, because the
+event that declared it stays in the log. The alternative is the older binary
+starting the second of two tasks that may not overlap, with nothing to tell
+anybody that it had.
 
 **Ordered by position in the log, never by time.** An event carries no
 timestamp field. Clocks disagree, and a log that sorts by them reorders
@@ -116,6 +146,14 @@ therefore reported with nothing moved, and the answer is the one every lost
 race gets — read the log and act again, against what it now says. There is no
 verb that merges two logs, because there is no reading of two divergent lines
 that is not somebody's judgment about which events to keep.
+
+This is as far as a gate reaches. Two starts through one repository are ordered by
+the compare-and-swap, so of two tasks that conflict, one starts and the other is
+refused or loses the race and is refused when it reads again. Two clones that have
+not exchanged logs cannot see each other: each starts one, both are right by the
+board they hold, and it comes out as a divergence when the second of them pushes.
+Nothing decided offline can do better, and `status` saying how fresh the copy is
+is what there is to go by beforehand.
 
 Because only `push` publishes, a copy can sit unpublished, unpulled or divergent
 with nothing in the board saying so. `status` reports which of those this copy
@@ -141,6 +179,16 @@ Statuses are `draft`, `blocked`, `ready`, `in_progress`, `shipped`, `done` and
 the first consumer's measurement proved must exist. `removed` is a task nobody is
 going to do — "Taking a task off the board", below.
 
+**`blocked` is a task another task holds**, whichever of the two ways: a
+dependency that is not done, or a conflicting task that is in progress. What
+`ready` promises is that a start would not be refused, so a task held only by a
+conflict cannot be ready, and it did not get a state of its own. The states say
+what somebody can do about a task, and here that is the same — look at the other
+one. Which task it is, and which way it holds, is a reason beside the state:
+`blocked_on` for the dependencies and `blocked_by_conflict` for the conflicts,
+two keys because the first clears when the other task is done and the second as
+soon as nobody is working on it.
+
 **The fail-safe direction is explicit.** Where pitmaster cannot tell whether a
 task may start, it holds the task. The cost of holding a task that was
 startable is a question somebody answers; the cost of releasing one that was
@@ -151,8 +199,9 @@ not is the failure this design exists to prevent.
 A gate is a question asked at a moment, not a thing that is configured.
 
 **The start gate** asks, when a task is to be started: is every dependency
-done, and does the task have acceptance criteria at all? A task with none is
-refused, because nobody has written down what finishing it would mean.
+done, is any task this one conflicts with in progress, and does the task have
+acceptance criteria at all? A task with none is refused, because nobody has
+written down what finishing it would mean.
 
 **The acceptance gate** asks, when a task is to be closed: is anybody working
 on it, and is every acceptance criterion answered?
@@ -186,9 +235,18 @@ predicate a retraction's dependents are read with: each of those has passed a
 gate the edge would now hold, and a task nobody has begun is simply held, which
 is what a dependency is for.
 
-Each answers with named refusals — `blocked:V33`, `incomplete`, `unclaimed`,
-`accepted`, `removed`, `uncovered:scripts`, `violated:V33` — and the name is what
-an override records.
+**Declaring a conflict asks the same question about the other relation**, and
+gives the same refusal, `violated`: are the two already in progress together? The
+argument is the edge's. What is being declared is broken the moment it exists, and
+the next to hear of it would be whoever merges second. The predicate is narrower,
+because a conflict forbids less. Both have to be in progress; one that merged or
+was accepted has done its part, and declaring the conflict then holds whichever of
+the two is started next. `conflict --force` records that somebody knew, and takes
+nothing from anybody: both stay in progress.
+
+Each answers with named refusals — `blocked:V33`, `conflict:V28`, `incomplete`,
+`unclaimed`, `accepted`, `removed`, `uncovered:scripts`, `violated:V33` — and the
+name is what an override records.
 **A refusal is named for the fact and not for the gate that saw it.** Two gates
 asking one question raise one refusal with one name: whether a dependency is
 done, whether anybody wrote down what finishing a task means, and whether
@@ -198,6 +256,30 @@ names and made one judgment take two exceptions to record. Whether an override
 of a name reaches a later act is a separate question with its own answer — "What
 a waiver reaches", below. Each gate's own name is the one this section gives it,
 and that is the name a message uses.
+
+**`conflict` is not `blocked` under another subject.** The one waits for a task to
+be done and the other for nobody to be working on it, so they are two facts, and a
+reader who meets one does different work about it. Only the start gate raises it.
+Acceptance is how a task stops being in progress, and a close held back by a
+conflict would keep both of them there.
+
+**Two of them can come to be in progress together with nobody having forced
+it.** A retraction does it, being an act no gate stands in front of. It is not
+refused for it: the judgment being withdrawn does not stand, whatever else is
+under way. It names the tasks it left overlapping, as it names the dependents
+that had already started, and which of them stops is for a person. The start of
+merged work does it too. That is over with the close, where accepting the work
+is all it was for, and where somebody has gone back to work on it the overlap is
+a real one; nothing on the board tells the two apart, so a task taken up that
+way holds the other as any task in progress does.
+
+So the overlap is reported for as long as it lasts and not only by the act that
+made it. Both rows and both documents name the other task, `in_progress_beside`,
+forced or not, because it is where the two stand. `reconcile` reports the pair
+where no override covers it. An override covers the overlap it was recorded for,
+and that one is over when either task leaves off being in progress: a retraction
+that brings the two together again is a second overlap, which nobody has decided
+about.
 
 ## The escape hatch
 
@@ -213,10 +295,8 @@ to spell an override with no reason.
 **It is one event per refusal waived, and the act's own event behind them.** A
 close over two refusals is two `forced` events and then a `closed` event: four
 commits, one compare-and-swap, one commit to one event throughout. Folding the
-override into the act's own event would have made one event mean two things, and
-a list of names on one event would have changed the framing every event's id is
-hashed from — rewriting the id of every event in every log, including the ones
-that carry no override at all.
+override into the act's own event would have made one event mean two things, and so
+would a list of names on one event.
 
 **A `--force` on an act the gate refused nothing about is an error.** There is
 nothing to override, and a flag that recorded nothing while the act succeeded
@@ -249,8 +329,8 @@ Waiving `unadded` wrote the board a row for a task nobody added — claimed, cou
 the totals, no title, `forced_over: [unadded, incomplete]` — which a later `add`
 of the same id folded to a draft without ever clearing the override mark, so a
 task that was only ever a typo wore `!forced` for the life of the board. Only the
-start gate could reach it: `close`, `record` and `depend` on a task the board
-does not hold are refused as malformed before a gate is asked.
+start gate could reach it: `close`, `record`, `depend` and `conflict` on a task the
+board does not hold are refused as malformed before a gate is asked.
 
 The act is refused whole, overrides and all: a force that may not record one of
 its exceptions records none of them, as the exception and the act land together
@@ -280,26 +360,34 @@ rests on an override carries `!forced` for ever. What lapsing reports is whether
 the **condition** still holds, which is the audit question; whether a waiver
 still reaches anything is the next section's.
 
+**One over a fact only a start asks about has lapsed as soon as it is
+recorded**, the start being appended with it: `conflict:<other>` and
+`claimed:<who>`. The same name may come true again, with the other task in
+progress for a reason of its own, and that is not the override standing. It is a
+question nobody has answered yet, and a list of overrides that stand would say
+somebody had.
+
 ### What a waiver reaches
 
 A refusal having one name does not mean an override of it reaches every act that
-raises it. Whether it does turns on what the fact is **about**:
+raises it. Whether it does turns on what waiving it **settled**:
 
-> **A waiver carries when the fact is about something outside the task. It is
-> asked again when it is about the task's own completeness.**
+> **A waiver carries when it settled something about the work, which a later gate
+> can only ask about again. It is asked again when it settled something about the
+> moment one act was made in, which a later act does not share.**
 
-**A dependency is another task.** Nothing done on this task changes whether that
-one is done, so an acceptance gate that re-asked it would be the tool forgetting
-a decision somebody had already recorded with a reason. `blocked:<on>` and
-`undeclared:<on>` therefore carry: a dependency forced past at the start is one
-the acceptance finds covered, and an implementer does not meet the identical
-sentence twice.
+**Forcing past a dependency settles something about the work**: that it goes ahead
+without that task being done. The acceptance is of the same work, so a gate that
+re-asked it would be the tool forgetting a decision somebody had already recorded
+with a reason. `blocked:<on>` and `undeclared:<on>` therefore carry: a dependency
+forced past at the start is one the acceptance finds covered, and an implementer
+does not meet the identical sentence twice.
 
-**Everything else is about this task**, and the expectation between one act and
-the next is that the task's own work moved. The acceptance gate's whole job is to
-check that it did. So `incomplete`, `unclaimed`, `claimed:<who>`,
-`uncovered:<criterion>` and `violated:<on>` are each asked again, and every act
-that meets one carries its own `--force`:
+**Everything else is how things stood when somebody acted** — who was working on
+what, how far the task had got — and both move between one act and the next. A gate
+is there to look at where they are now. So `incomplete`, `unclaimed`,
+`claimed:<who>`, `conflict:<other>`, `uncovered:<criterion>` and `violated:<on>`
+are each asked again, and every act that meets one carries its own `--force`:
 
 - Waiving "I may begin before anybody wrote down what finishing this means" is
   not waiving "accept this with nothing defining acceptance".
@@ -307,6 +395,10 @@ that meets one carries its own `--force`:
   work nobody did".
 - An override of one agent's stale claim is not an override of the next agent's
   live one, which is what `claimed:<who>` naming its claimant is for.
+- An override of a conflict is that the two may overlap this once. The only act
+  that asks again is a later start, perhaps days on and by somebody else, with the
+  other task in progress for a reason of its own. Whoever takes the work over makes
+  that decision, and is not let into the same code in silence by an older one.
 - An acceptance withdrawn and made again is a second judgment, and the
   expectation in between is that the criterion got an answer.
 - An edge removed and declared again is its own decision.
@@ -325,7 +417,9 @@ acceptance gate's refusal of `incomplete`, and the close then accepting it.
 Nothing else stood in the way either: a task with no criteria raises no
 `uncovered` for anything to catch. A tool that contradicts what it has just
 printed is worse than one that refuses, and whoever touches this next needs the
-reason rather than the rows.
+reason rather than the rows. "Is it about another task" is mechanical in the same
+way. It picks out the dependencies, and it also picks out a conflict, which is
+about another task and is nothing but a fact about the moment.
 
 **Which it is, is answered once, by the kind.** Never per verb: a waiver wider
 for one verb than for another is the same defect in a second place. The answers
@@ -334,17 +428,21 @@ are, for the fold's reason doubled — a kind nobody answered for would not be a
 status reported wrongly but a waiver silently wider than anybody decided.
 
 **Every reading that lists an override says which it is.** The brief writes
-`carries to every gate that asks` or `asked again at every gate` against each
-one, because a reader who cannot tell them apart is reading the list the way the
-hole was read: a name among the overrides that stand, the same name among a
-gate's refusals below it, and nothing saying which the next act will honour.
+`carries to every gate that asks`, `asked again at every gate` or, for a
+criterion that only the acceptance asks about, `asked again at every close`
+against each one, because a reader who cannot tell them apart is reading the
+list the way the hole was read: a name among the overrides that stand, the same
+name among a gate's refusals below it, and nothing saying which the next act
+will honour.
 
 **`violated` is additionally one that nothing standing could cover.** It names a
 fact about the act of declaring an edge, which no reading of a board can raise:
 no board says which edge somebody is about to write. So `depend --force` waives
 `violated:<on>` and not the `blocked:<on>` the edge creates, and the acceptance
 still waits for the dependency — which is the whole reason for declaring one. If
-the two were one fact, a late-added dependency would gate nothing.
+the two were one fact, a late-added dependency would gate nothing. `conflict
+--force` is the same: it waives `violated:<other>`, and the next start of either
+task meets `conflict:<other>`.
 
 **Names recorded before the fact became the identity do not match.** A log
 holding `start:blocked:D-1` carries a name no gate raises any more, so that
@@ -390,10 +488,18 @@ letting the removal release the dependents, would make "nobody will do this" rea
 as "this is done" to every task that was waiting on it, and that is a decision for
 whoever drops the edge.
 
-**What the task is can still be said.** `tag`, `untag`, `criteria`, `depend` and
-`undepend` work on a removed task as on any other, because a definition does not
-depend on where a task stands, and because dropping an edge is one of the two ways
-past `restore`'s own refusal.
+**A conflict does not hold a removal back**, on either side. Nothing waits on the
+task, and one nobody will do is never in progress. The conflict stays as it was
+declared, holds nobody while either is off the board, and is there when a
+`restore` puts the task back.
+
+**What the task is can still be said.** `tag`, `untag`, `criteria`, `depend`,
+`undepend` and `unconflict` work on a removed task as on any other, because a
+definition does not depend on where a task stands, and because dropping an edge
+is one of the two ways past `restore`'s own refusal. `conflict` does not. A
+dependency is refused only where the removed task is the one waited on. A
+conflict has no such end, so it is refused where either of the two was removed,
+whichever was named first.
 
 **The fold answers for more than the verbs write.** It is total over every pair,
 so a log written by something else may hold a removal of a task in progress or
@@ -405,8 +511,8 @@ either one kept would come back as an account of work that status denies.
 ## The verbs
 
 Working on a task: `add`, `start`, `stop`, `record`, `close`, `retract`,
-`remove`, `restore`, `show`, `history`, `depend`, `undepend`, `criteria`, `tag`,
-`untag`.
+`remove`, `restore`, `show`, `history`, `depend`, `undepend`, `conflict`,
+`unconflict`, `criteria`, `tag`, `untag`.
 
 The board and the record: `init`, `status`, `graph`, `push`, `pull`, `sync`,
 `reconcile`, `check`.
@@ -416,14 +522,15 @@ it as a side effect: a write that creates what it cannot find turns a mistyped
 branch name into a second, empty board beside the real one with nothing to say
 so.
 
-`add`, `depend`, `undepend`, `criteria`, `tag` and `untag` write what a task
-is. Each refuses what it cannot accept: a dependency on a task no definition
-declares or on one that was removed, a cycle, a duplicate id, a criterion on a
-task that does not exist. None of those is forceable, because what is wrong with
-a definition is not something an override should be able to wave through. `depend`
-is the one of them that also asks a gate, and the two questions are different:
-that the edge names a task the board holds is what the edge IS, and that it
-arrives on work already begun is where the task stands.
+`add`, `depend`, `undepend`, `conflict`, `unconflict`, `criteria`, `tag` and
+`untag` write what a task is. Each refuses what it cannot accept: a dependency
+on a task no definition declares or on one that was removed, a cycle, a conflict
+of a task with itself or one the two already have, a duplicate id, a criterion
+on a task that does not exist. None of those is forceable, because what is wrong
+with a definition is not something an override should be able to wave through.
+`depend` and `conflict` are the two of them that also ask a gate, and the two
+questions are different: that the edge names a task the board holds is what the
+edge IS, and that it arrives on work already begun is where the task stands.
 
 **Every verb that acts on a task names it as a positional argument**, and `-f`
 supplies the rest. So `record T-9 -f results.yaml` and `close T-9 -f
@@ -432,25 +539,28 @@ exception and the reason is that it *creates*: its file names what it brings
 into being, so the id is in the file rather than on the command line.
 
 ```
-pitmaster depend    <id> --on <other>
-pitmaster undepend  <id> --on <other>
-pitmaster criteria  <id> --name <name> --text <text> [--command <cmd>]
-pitmaster criteria  <id> -f criteria.yaml
-pitmaster tag       <id> <key>=<value> [<key>=<value> ...]
-pitmaster untag     <id> <key>
+pitmaster depend     <id> --on <other>
+pitmaster undepend   <id> --on <other>
+pitmaster conflict   <id> --with <other>
+pitmaster unconflict <id> --with <other>
+pitmaster criteria   <id> --name <name> --text <text> [--command <cmd>]
+pitmaster criteria   <id> -f criteria.yaml
+pitmaster tag        <id> <key>=<value> [<key>=<value> ...]
+pitmaster untag      <id> <key>
 ```
 
 **There is no `force` verb.** An override is a waiver of what one act was
 refused, so it is a flag on that act:
 
 ```
-pitmaster start  <id> --force <why>
-pitmaster close  <id> --force <why>
-pitmaster record <id> --force <why>
-pitmaster depend <id> --on <other> --force <why>
+pitmaster start    <id> --force <why>
+pitmaster close    <id> --force <why>
+pitmaster record   <id> --force <why>
+pitmaster depend   <id> --on <other> --force <why>
+pitmaster conflict <id> --with <other> --force <why>
 ```
 
-Those four are every verb a gate stands in front of, and no other verb takes it.
+Those five are every verb a gate stands in front of, and no other verb takes it.
 A verb that recorded the override and left somebody to run the act afterwards
 made one judgment two commands, made the implementer name one refusal per
 invocation where a gate raises several at once, and made the override a standing
@@ -479,7 +589,9 @@ to a command this tool removed.
 **A disagreement is not an error.** `reconcile` compares the log against the
 forge and reports where two sources disagree about the world: a merged pull
 request whose trailer names a task the board does not hold or one that was
-removed, a task recorded shipped, work merged and never accepted. None of that is
+removed, a task recorded shipped, work merged and never accepted. It reports too
+where the log alone holds something nobody has decided about, such as two
+conflicting tasks in progress together. None of that is
 malformed; it is two records of reality differing, and it wants a person rather
 than a fix.
 
@@ -507,6 +619,7 @@ tags:
   unit: T
   area: tooling
 dependencies: [V33]
+conflicts: [V28]
 criteria:
   - name: gc-column
     text: the GC column sums the 32 shards and the verdict function reads it
@@ -524,24 +637,35 @@ only thing that writes state.
 
 **The content is recorded, never the path.** Nothing stores where a file was.
 Editing or deleting it afterwards changes nothing, and re-running it is a
-duplicate-id error rather than an update; an update is `depend`, `criteria` or
-`tag`, each its own recorded act.
+duplicate-id error rather than an update; an update is `depend`, `conflict`,
+`criteria` or `tag`, each its own recorded act.
+
+**A conflict in a file is written as an event of its own**, the one the `conflict`
+verb writes, behind the events that add the tasks. It is a fact about two tasks
+and so belongs to neither one's origin, and an `added` event that carried it would
+be one an older binary could not read. Coming last also makes the order of the
+file immaterial to it, as the relation is: a conflict may name a task listed
+further down. Stated on both tasks of the pair it is one conflict and written
+once, because each task's `show --spec` states it, and the two fed back together
+have to say what the board said.
 
 **An unknown key is refused**, for the reason a configuration reader refuses
 one: a misspelled key that is silently ignored leaves a field empty and nobody
-notices.
+notices. **So is a key one mapping states twice**, in every file a verb reads.
+Two lists of tasks joined end to end are a mapping with two `tasks:` keys, and
+taking either would drop the other's tasks in silence.
 
-`show` emits YAML, including derived fields — `state`, each dependency's state,
-and each criterion's `obligation` — which `add` will not accept, so the output
-does not round-trip.
-`show --spec` emits the settable subset. `status` renders the board for a
-person, with `--output yaml` for a caller. On its own it prints the summary —
-how much is accepted and where the rest stands, how fresh the board is, a row
-for every group, and the work that merged with nobody having accepted it — and
-`--detail` adds a line for every task: those are the part that grows with the
-board, and the summary is what a person runs it for. The YAML carries every
-task either way, one that was removed included, whose state says so and which
-`totals` counts under `removed` alone.
+`show` emits YAML, including derived fields — `state`, the state of each
+dependency and each conflict, and each criterion's `obligation` — which `add`
+will not accept, so the output does not round-trip. `show --spec` emits the
+settable subset. `status` renders the board for a person, with `--output yaml`
+for a caller. On its own it prints the summary — how much is accepted and where
+the rest stands, how fresh the board is, a row for every group, and the work
+that merged with nobody having accepted it — and `--detail` adds a line for
+every task: those are the part that grows with the board, and the summary is
+what a person runs it for. The YAML carries every task either way, one that was
+removed included, whose state says so and which `totals` counts under `removed`
+alone.
 
 A group's row is a cell for every task, drawn with the mark of the task's
 state, and the marks differ in shape so that a row reads the same wherever it
@@ -565,7 +689,9 @@ keeps the latest answer per criterion. This reports the events: who acted, in
 what order, with what reason, and what the evidence said — the account that is
 the whole reason state lives in an append-only log rather than in a file, since
 an event carries an actor and a reason per change and a file's diff carries
-neither. It takes a task id or none, which is every task's events in one list.
+neither. It takes a task id or none, which is every task's events in one list. An
+event that declares or drops a conflict is about both of its tasks and is in the
+account of each, naming the one it was typed on.
 
 It is also where a result's `data` is read. `show` carries what kind of
 obligation a criterion is, whether it is answered and the tree the answer named,
@@ -721,10 +847,17 @@ both are gone with the premise. The document it writes still holds no authority
 over anything — a generated graph is a picture, and editing one changes nothing
 pitmaster consults.
 
-**One edge type, because there is one dependency.** An earlier design carried
+**One arrow, because there is one dependency.** An earlier design carried
 two further dimensions on a dependency and asked for their edges to be visually
 distinct; the dimensions were measured out of existence and the distinction went
 with them.
+
+**A conflict is a broken line with no arrow**, drawn once for the pair. An arrow
+says which goes first, and here neither does, so a conflict drawn as one would be
+read as a dependency by everybody who did not look twice. In DOT it is kept out of
+the ranking for the same reason, since that layout says "waits on" by putting one
+task above another. A comment counts the conflicts and says what the line means,
+in a document that holds one and no other.
 
 **`--language`, not `--output`, with `mermaid` and `dot` as its values.**
 `yaml` and `text` are two renderings of one document; Mermaid and DOT are two
@@ -1047,10 +1180,23 @@ the board a row for a task nobody added, and the mark never cleared. Whether a
 refusal may be waived is now its own answer per kind ("The escape hatch").
 
 **One `forced` event carrying a list of the refusals it waived.** It would have
-made one event mean several things, and the list would have had to enter the
-framing an event's id is hashed from — which is quoted by the `parent` of every
-event after it, so adding a field would rewrite every id in every log, the
-events carrying no override included.
+made one event mean several things, where a reader who wants to know what was
+waived now counts events of one kind.
+
+**A conflict as two dependencies, or as a dimension on one.** Two edges are a
+cycle, which every check refuses, and one edge is an order nobody asked for. A
+dimension would put a relation with no direction on the one that is nothing but
+direction, and every reader of an edge would have to ask first which it was.
+
+**A state for a task held by a conflict.** It would be a second word for "another
+task is in the way", in every total, group and mark on the board, to say what the
+line beside the task says already.
+
+**A conflict as a field of the task it was declared on.** The other task would not
+hold it, so whoever read that one would see a task with nothing against it, and
+the gate would have to search the board for what the task's own definition should
+have said. The event names one task because somebody typed one; the board gives
+the conflict to both.
 
 **`violated` and `blocked` as one fact.** A dependency declared late would then
 waive the acceptance gate's own refusal about that dependency, and an edge

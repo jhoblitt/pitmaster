@@ -26,6 +26,10 @@ type Board struct {
 	// is in here too: losing state quietly is the failure this design refuses
 	// everywhere.
 	tasks map[string]*folding
+
+	// waived is the conflicts an override covers while both of the tasks are in
+	// progress (fold.go, waivers).
+	waived map[conflict]struct{}
 }
 
 // IDs is every task the log holds, in the spelling it was defined under and in
@@ -131,11 +135,12 @@ func (b Board) State(id string) State {
 // to it, and a foreign commit's events are rendered rather than dropped.
 //
 // The status fold leaves a defined task at Draft because the order of the
-// events says nothing about whether its dependencies are done or whether
-// anybody wrote down what finishing it means. Both are folded beside the
-// status, so Blocked and Ready are decided from them. Nothing past the start
-// gate moves: a started, merged or accepted task is work the log says
-// happened, and a dependency is no reason to relabel it.
+// events says nothing about whether its dependencies are done, whether a task it
+// conflicts with is in progress, or whether anybody wrote down what finishing it
+// means. All of it is known once every event is folded, so Blocked and Ready are
+// decided here. Nothing past the start gate moves: a started, merged or accepted
+// task is work the log says happened, and neither a dependency nor a conflict is
+// a reason to relabel it.
 //
 // A task the fold left at Ready is re-asked along with the drafts. The fold
 // writes Ready for one event, a claim given up, and all that event says is
@@ -287,6 +292,11 @@ func (b Board) resolve() {
 					f.status = StatusBlocked
 				}
 			}
+			// The fold's own status answers this one, so a conflict sends the
+			// walk nowhere and two tasks that conflict are not a loop.
+			if len(b.HeldByConflict(key)) > 0 {
+				f.status = StatusBlocked
+			}
 		}
 		mark[key] = walked
 		path = path[:len(path)-1]
@@ -323,6 +333,64 @@ func (b Board) Answer(id, criterion string) (Result, bool) {
 	}
 	r, answered := f.answers[criterion]
 	return r, answered
+}
+
+// Contending lists the tasks this one conflicts with that are in progress, in
+// the order the conflicts were declared.
+//
+// In progress is the whole of the predicate. A conflict says that two tasks
+// change the same code and may not do it at once, so it holds while somebody is
+// changing it: work that merged or was accepted holds nothing, nor does a claim
+// given up, and a retracted task that is back in progress holds again.
+func (b Board) Contending(id string) []string {
+	f, held := b.tasks[NormalizeID(id)]
+	if !held {
+		return nil
+	}
+	return slices.DeleteFunc(slices.Clone(f.def.Conflicts), func(with string) bool {
+		return b.State(with).Status != StatusInProgress
+	})
+}
+
+// HeldByConflict lists the tasks a conflict makes this one wait for before it can
+// be started: the ones Contending names, and none where its own work has merged. A
+// start of merged work takes it over to accept it, and that is not two people in
+// the same code, what this one changed having landed.
+//
+// Merged is asked of the shipments in the log, as Remove asks it, and not of the
+// status: a start moves that off StatusShipped, and a stop does not put it back.
+func (b Board) HeldByConflict(id string) []string {
+	if b.State(id).Merged {
+		return nil
+	}
+	return b.Contending(id)
+}
+
+// Beside lists the tasks in progress together with this one that it conflicts
+// with. It is empty for a task that is not in progress itself, which such a task
+// holds rather than overlaps (Contending).
+func (b Board) Beside(id string) []string {
+	if b.State(id).Status != StatusInProgress {
+		return nil
+	}
+	return b.Contending(id)
+}
+
+// waives reports whether an override covers the present overlap of two tasks
+// that conflict.
+func (b Board) waives(id, with string) bool {
+	_, waived := b.waived[conflictOf(id, with)]
+	return waived
+}
+
+// restoresTo is the status that withdrawing a done task's judgment puts it back
+// in, which is the fold's one level of undo (fold.go, backToPrior).
+func (b Board) restoresTo(id string) Status {
+	f, held := b.tasks[NormalizeID(id)]
+	if !held {
+		return statusUnadded
+	}
+	return f.prior
 }
 
 // Dependents lists every task that declares a dependency on id, in order. A
@@ -431,6 +499,10 @@ func (w *working) admit(e *Event) error {
 		return w.depend(e)
 	case Undepended:
 		return w.undepend(e)
+	case Conflicted:
+		return w.conflict(e)
+	case Unconflicted:
+		return w.unconflict(e)
 	case CriteriaSet:
 		return w.setCriteria(e)
 	case Tagged:
@@ -475,7 +547,7 @@ func (w *working) add(e *Event) error {
 		// Case-insensitively: `t-9` and `T-9` are one task, and a board may not
 		// hold both. The spelling already on the board is named, because the
 		// difference between the two is the whole of what somebody has to see.
-		return fmt.Errorf("the board already holds %s, so adding %s would be a second task with one id: an update is depend, criteria or tag",
+		return fmt.Errorf("the board already holds %s, so adding %s would be a second task with one id: an update is depend, conflict, criteria or tag",
 			held.ID, def.ID)
 	}
 	for _, on := range def.Dependencies {
@@ -543,6 +615,81 @@ func (w *working) undepend(e *Event) error {
 	// Removing an edge cannot close a loop, so this is not touched: a cycle
 	// walk over it would re-report a loop the batch did not create.
 	return nil
+}
+
+// conflict declares that a task and each one the event names may not be in
+// progress together, on both definitions, so that the next event of the batch
+// finds it from either end.
+//
+// Whichever task is named first, the answer is the same, so a removed task is
+// refused at both ends where depend refuses it only as the one waited on. It is
+// not touched for the cycle walk: neither task waits for the other, so a
+// conflict closes no loop.
+func (w *working) conflict(e *Event) error {
+	def, err := w.defined(e)
+	if err != nil {
+		return err
+	}
+	if len(e.Conflicts) == 0 {
+		return fmt.Errorf("a conflict event for %s names no task to conflict with", def.ID)
+	}
+	for _, with := range e.Conflicts {
+		if err := ValidID(with); err != nil {
+			return fmt.Errorf("%s cannot conflict with an id that is not a task id: %w", def.ID, err)
+		}
+		if SameID(with, def.ID) {
+			return fmt.Errorf("%s cannot conflict with itself", def.ID)
+		}
+		other, declared := w.defs[NormalizeID(with)]
+		if !declared {
+			return fmt.Errorf("%s would conflict with %s, which no definition declares: a conflict names a task the board holds",
+				def.ID, with)
+		}
+		for _, end := range []string{def.ID, other.ID} {
+			if w.removed[NormalizeID(end)] {
+				return fmt.Errorf("%s and %s cannot conflict, because %s was removed and nobody will work on it: %s",
+					def.ID, other.ID, end, putBack)
+			}
+		}
+		if def.ConflictsWith(with) {
+			return fmt.Errorf("%s already conflicts with %s, and a conflict is declared once for both", def.ID, other.ID)
+		}
+		def.Conflicts = append(def.Conflicts, other.ID)
+		other.Conflicts = append(other.Conflicts, def.ID)
+		w.defs[NormalizeID(def.ID)] = def
+		w.defs[NormalizeID(other.ID)] = other
+	}
+	return nil
+}
+
+// unconflict drops conflicts, from whichever end the event names. One the two do
+// not have is an error, for undepend's reason.
+func (w *working) unconflict(e *Event) error {
+	def, err := w.defined(e)
+	if err != nil {
+		return err
+	}
+	if len(e.Conflicts) == 0 {
+		return fmt.Errorf("an unconflict event for %s names no conflict to drop", def.ID)
+	}
+	for _, with := range e.Conflicts {
+		if !def.ConflictsWith(with) {
+			return fmt.Errorf("%s does not conflict with %s, so there is nothing to drop; it conflicts with %s",
+				def.ID, with, dependencyNames(def.Conflicts))
+		}
+		def.Conflicts = without(def.Conflicts, with)
+		w.defs[NormalizeID(def.ID)] = def
+		if other, declared := w.defs[NormalizeID(with)]; declared {
+			other.Conflicts = without(other.Conflicts, def.ID)
+			w.defs[NormalizeID(with)] = other
+		}
+	}
+	return nil
+}
+
+// without is a list of ids with one of them gone.
+func without(ids []string, gone string) []string {
+	return slices.DeleteFunc(ids, func(id string) bool { return SameID(id, gone) })
 }
 
 // setCriteria replaces a task's acceptance criteria.
@@ -765,8 +912,8 @@ func (w *working) successors(id string) []string {
 	return out
 }
 
-// dependencyNames lists what a task does depend on, for a message about a
-// removal that names something it does not.
+// dependencyNames lists what a task does depend on, or conflicts with, for a
+// message about a removal that names something it does not.
 func dependencyNames(deps []string) string {
 	if len(deps) == 0 {
 		return "nothing"

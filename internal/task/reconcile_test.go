@@ -761,7 +761,7 @@ var _ = Describe("Reconcile", func() {
 			// demand takes adding one back rather than setting a severity.
 			for _, kind := range []task.FindingKind{
 				task.FindingUnaccepted, task.FindingDrift, task.FindingForced,
-				task.FindingDependent, task.FindingVacuous, task.FindingAbsent,
+				task.FindingDependent, task.FindingOverlap, task.FindingVacuous, task.FindingAbsent,
 			} {
 				Expect(string(kind)).NotTo(Equal("unattributed"))
 				Expect(string(kind)).NotTo(Equal("nontask"))
@@ -940,6 +940,85 @@ var _ = Describe("Reconcile", func() {
 			}
 			Expect(recOf(recReconcile(recRecords(events...), lk), task.FindingDependent)).To(BeEmpty())
 		})
+	})
+
+	Describe("two tasks that conflict", func() {
+		var (
+			start = func(id, actor string) task.Event { return task.Event{Task: id, Kind: task.Started, Actor: actor} }
+			ends  = func(id string, kind task.EventKind) task.Event {
+				return task.Event{Task: id, Kind: kind, Actor: "the owner", Reason: "r"}
+			}
+			over = func(id, name string) task.Event {
+				return task.Event{Task: id, Kind: task.Forced, Actor: "the owner", Overrides: name, Reason: "r"}
+			}
+			// What the retraction of an acceptance leaves: V22 back in progress
+			// beside V23, which was started once V22 was accepted.
+			withdrawn = func(more ...task.Event) []task.Event {
+				return append([]task.Event{
+					conflicted("V23", "V22"), start("V22", "dana"), ends("V22", task.Closed), start("V23", "sam"), ends("V22", task.Retracted),
+				}, more...)
+			}
+		)
+
+		overlaps := func(events ...task.Event) []task.Finding {
+			return recOf(recReconcile(recRecords(events...), lk), task.FindingOverlap)
+		}
+
+		It("are reported once while they are in progress together with no override covering it", func() {
+			found := overlaps(withdrawn()...)
+			Expect(found).To(HaveLen(1))
+			Expect(found[0].Task).To(Equal("V22"))
+			Expect(found[0].Msg).To(Equal(
+				"V22 and V23 conflict and are in progress together, under dana and sam, and no override covers it"))
+			Expect(found[0].Level()).To(Equal(task.SeverityWarn))
+		})
+
+		DescribeTable("are reported for as long as that lasts",
+			func(reported bool, more ...task.Event) {
+				found := overlaps(withdrawn(more...)...)
+				if reported {
+					Expect(found).To(HaveLen(1))
+				} else {
+					Expect(found).To(BeEmpty())
+				}
+			},
+			Entry("with a result recorded since", true, ends("V23", task.Recorded)),
+			Entry("until one is given back", false, ends("V23", task.Stopped)),
+			Entry("until the other is accepted again", false, ends("V22", task.Closed)),
+			Entry("until the work of one merges", false, ends("V23", task.Shipped)),
+			Entry("until the conflict is dropped", false, unconflicted("V22", "V23")),
+			Entry("until somebody takes one up over the other", false,
+				over("V22", "claimed:dana"), over("V22", "conflict:V23"), start("V22", "robin")),
+			Entry("not by an override of the claim alone", true, over("V22", "claimed:dana"), start("V22", "robin")),
+			Entry("nor by one of a late dependency between them", true,
+				over("V23", "violated:V22"), task.DependEvent("V23", []string{"V22"}, "the owner", "")),
+		)
+
+		DescribeTable("are not where somebody forced it, and are again once that overlap is over",
+			func(reported bool, events ...task.Event) {
+				found := overlaps(append([]task.Event{start("V22", "dana")}, events...)...)
+				if reported {
+					Expect(found).To(HaveLen(1))
+				} else {
+					Expect(found).To(BeEmpty())
+				}
+			},
+			Entry("a forced start", false, conflicted("V22", "V23"), over("V23", "conflict:V22"), start("V23", "sam")),
+			Entry("a forced start, the override spelled otherwise", false,
+				conflicted("V22", "V23"), over("V23", "conflict:v22"), start("V23", "sam")),
+			Entry("a conflict forced between the two", false,
+				start("V23", "sam"), over("V22", "violated:V23"), conflicted("V22", "V23")),
+			Entry("a retraction of the one forced past", true,
+				conflicted("V22", "V23"), over("V23", "conflict:V22"), start("V23", "sam"), ends("V22", task.Closed), ends("V22", task.Retracted)),
+			Entry("a retraction of the one that was forced", true,
+				conflicted("V22", "V23"), over("V23", "conflict:V22"), start("V23", "sam"), ends("V23", task.Closed), ends("V23", task.Retracted)),
+			Entry("merged work taken up again by whoever forced its first start", true,
+				conflicted("V22", "V23"), over("V23", "conflict:V22"), start("V23", "sam"), ends("V23", task.Shipped), start("V23", "sam")),
+			Entry("merged work taken up over a dependency on the other", true,
+				conflicted("V22", "V23"), ends("V23", task.Shipped), over("V23", "blocked:V22"), start("V23", "sam")),
+			Entry("merged work taken up beside the other", true,
+				conflicted("V22", "V23"), ends("V22", task.Shipped), start("V23", "sam"), start("V22", "dana")),
+		)
 	})
 
 	It("is an error, and no findings, when the lookup cannot answer", func() {

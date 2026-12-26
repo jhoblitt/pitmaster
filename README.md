@@ -4,9 +4,9 @@
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/jhoblitt/pitmaster/badge)](https://scorecard.dev/viewer/?uri=github.com/jhoblitt/pitmaster)
 
 pitmaster tracks tasks in a git repository. A task's id, title, tags,
-dependencies and acceptance criteria live in an append-only event log on a
-branch of that same repository; its status is folded from the log rather than
-stored anywhere. One binary, no server, no database.
+dependencies, conflicts and acceptance criteria live in an append-only event log
+on a branch of that same repository; its status is folded from the log rather
+than stored anywhere. One binary, no server, no database.
 
 Use it where "done" has to mean somebody accepted the work. A merge says code
 landed, not that anyone judged it finished; a checklist in a file goes stale;
@@ -15,10 +15,11 @@ and a plan file that anything with a file write can edit is not a gate.
 - **Status is recorded, never inferred from a merge.**
 - **pitmaster is the only writer of its state.** Editing a file changes nothing
   it consults, and it refuses a log whose head commit it did not write.
-- **The gates hold.** A task cannot start until every dependency is done, and
-  cannot be accepted until every acceptance criterion is answered. Either gate
-  can be waived with `--force <why>`, and every refusal it waives is recorded as
-  its own act in the log.
+- **The gates hold.** A task cannot start until every dependency is done, nor
+  while a task it conflicts with is in progress, and cannot be accepted until
+  every acceptance criterion is answered. Either gate can be waived with
+  `--force <why>`, and every refusal it waives is recorded as its own act in the
+  log.
 - **It does not run a criterion's command, and does not verify a result.**
   `exit: 0` is a value it stores, not a check it made. What judges evidence is
   a person reading it before closing, and `show` says which criteria a command
@@ -569,14 +570,14 @@ log and the branch, not about any task on them.
 ### Forty tasks at once
 
 `add -f` reads one task, or a list under `tasks:`, each with its tags,
-dependencies and criteria. An entry needs an `id`; `title`, `tags`,
-`dependencies` and `criteria` are optional, a criterion needs a `name` and
-`text` and may carry a `command`, and a key none of those names is refused
-rather than ignored. A list is validated whole and written whole: a defect on
-the three-hundredth entry leaves nothing written, and the refusal names the
-entry. A single task is the same keys at the top of the file with no `tasks:`
-over them — `id: V33`, `title: the verdict function`, and so on — which is the
-shape `show --spec` writes.
+dependencies, conflicts and criteria. An entry needs an `id`; `title`, `tags`,
+`dependencies`, `conflicts` and `criteria` are optional, a criterion needs a
+`name` and `text` and may carry a `command`, and a key none of those names is
+refused rather than ignored, as is one stated twice. A list is validated whole
+and written whole: a defect on the three-hundredth entry leaves nothing written,
+and the refusal names the entry. A single task is the same keys at the top of
+the file with no `tasks:` over them — `id: V33`, `title: the verdict function`,
+and so on — which is the shape `show --spec` writes.
 
 ```console
 $ cat > tasks.yaml <<'YAML'
@@ -604,6 +605,10 @@ $ pitmaster add -f tasks.yaml
 added 2 tasks: api-errors, api-docs
 ```
 
+A dependency names a task the board holds or one listed above it. A `conflicts:`
+list may name one listed further down as well, and stating a conflict on both of
+its tasks states it once.
+
 The file's content is recorded; its path is not. Editing it afterwards changes
 nothing, and feeding it again is a duplicate rather than an update. The same
 goes for the results files above: every one of them is scratch, read once and
@@ -612,7 +617,7 @@ points at them.
 
 ```console
 $ pitmaster add -f tasks.yaml
-pitmaster: adding the 2 tasks in tasks.yaml: the board will not take that: the board already holds api-errors, so adding api-errors would be a second task with one id: an update is depend, criteria or tag
+pitmaster: adding the 2 tasks in tasks.yaml: the board will not take that: the board already holds api-errors, so adding api-errors would be a second task with one id: an update is depend, conflict, criteria or tag
 $ echo $?
 2
 ```
@@ -689,16 +694,17 @@ $ echo $?
 1
 ```
 
-**A waiver carries when the fact is about something outside the task, and is
-asked again when it is about the task's own completeness.** `incomplete` is about
-this task's own definition, and the expectation between the start and the close
-is that you wrote the criteria — which is the close gate's whole job to check.
-Waiving "I may begin before anybody wrote that down" is not waiving "accept this
-with nothing defining acceptance", so accepting `rotate-key` takes its own
-`close --force <why>`, recorded with its own reason. A dependency is the other
-case: it is about **another** task, nothing done here changes it, and an override
-of it carries — which the next section shows. The task carries `!forced` on the
-board either way, for ever.
+**A waiver carries when it settled something about the work, and is asked again
+when it settled something about the moment one act was made in.** `incomplete`
+is the second: the criteria were not written yet when you began, and the
+expectation between the start and the close is that you wrote them — which is
+the close gate's whole job to check. Waiving "I may begin before anybody wrote
+that down" is not waiving "accept this with nothing defining acceptance", so
+accepting `rotate-key` takes its own `close --force <why>`, recorded with its
+own reason. A dependency is the other case: forcing past one settles that this
+work goes ahead without it, which is as true at the close as at the start, so an
+override of it carries — which the next section shows. The task carries
+`!forced` on the board either way, for ever.
 
 ### Reading a task, and acting on what it says
 
@@ -737,9 +743,9 @@ not a fault to fix.
 
 A refusal's name is `<kind>`, and `<kind>:<subject>` where the kind alone would
 not say which one it is about. The subject, where there is one, is the
-dependency, the claimant or the criterion. So `incomplete` is about the whole
-task and `uncovered:fixed` is about one criterion of it, and an override of the
-second says nothing about any other criterion.
+dependency, the conflicting task, the claimant or the criterion. So `incomplete`
+is about the whole task and `uncovered:fixed` is about one criterion of it, and
+an override of the second says nothing about any other criterion.
 
 **The name is the fact, not the verb that met it.** Whether a dependency is done,
 whether anybody wrote down what finishing a task means, and whether anybody is
@@ -747,26 +753,27 @@ working on it are each one condition asked at more than one moment, so each has
 one name. The names used to begin with the verb — `start:blocked:D-1` beside
 `close:blocked:D-1` — which made one judgment take two exceptions to record.
 
-**Whether an override of a name reaches a later act is a separate question**, and
-it turns on what the fact is about: **a waiver carries when the fact is about
-something outside the task, and is asked again when it is about the task's own
-completeness.** A dependency is another task and nothing done here changes it, so
-`blocked` and `undeclared` carry — a dependency forced past at the start is one
-the acceptance finds covered. Every other fact is about this task, the
-expectation between one act and the next is that its own work moved, and each act
-that meets one carries its own `--force`. Every reading that lists an override
-says which it is.
+**Whether an override of a name reaches a later act is a separate question**,
+and it turns on what was settled: **a waiver carries when it settled something
+about the work, and is asked again when it settled something about the moment
+one act was made in.** Forcing past a dependency settles that this work goes
+ahead without that task, and the acceptance is of the same work, so `blocked`
+and `undeclared` carry. Every other fact is how things stood when somebody acted
+— who was working on what, how far the task had got — which has moved by the
+next act, so each act that meets one carries its own `--force`. Every reading
+that lists an override says which it is.
 
-The kind is what it refused on, and there are ten. The `--force` column is the
-kind's own answer to whether an override may waive it at all, which is a
+The kind is what it refused on, and there are eleven. The `--force` column is
+the kind's own answer to whether an override may waive it at all, which is a
 different question from whether a waiver of it carries:
 
 | Kind | `--force` | |
 |---|---|---|
 | `incomplete` | waives it | the task carries no acceptance criteria. Both gates ask it and an override does **not** carry: waiving "I may begin before anybody wrote that down" is not waiving "accept this with nothing defining acceptance". |
 | `blocked` | waives it | one dependency is not done, named as the subject. One refusal per dependency, so a force past one does not cover the next. Both gates ask it, and an override **carries** to the later one. |
+| `conflict` | waives it | one task this one conflicts with is in progress, named as the subject. `start` alone, and there is one per task; the start of work that has merged is not asked it. An override covers that start and no later one: the two may overlap this once, and whoever takes the task over decides for themselves. See "Two tasks that change the same code". |
 | `undeclared` | waives it | one dependency names a task the board does not hold, named as the subject. It is a kind of its own because the two call for different work: a `blocked` edge is waited for, and this one is a line to correct — it can never open, so reporting it as `blocked:BC-99` sent its reader to look up a task that does not exist. |
-| `violated` | waives it | `depend` alone: the edge being declared is broken the moment it exists, because this task has already begun and the task it would wait on is not done. Named as the subject. It is not `blocked`, and that is the point — see "Changing a task". |
+| `violated` | waives it | `depend` and `conflict` alone: what is being declared is broken the moment it exists. For a dependency, this task has already begun and the task it would wait on is not done; for a conflict, both are in progress. The other task is the subject. It is not `blocked` or `conflict`, and that is the point — see "Changing a task". |
 | `claimed` | waives it | somebody holds the claim, named as the subject. `start` alone, and an override of one claim is not an override of that actor's next one. |
 | `unclaimed` | waives it | nobody is working on the task, so there is nothing to record a result against or to accept. `record` and `close` both ask it, and an override does not carry: accepting work nobody did is its own judgment. |
 | `uncovered` | waives it | one acceptance criterion has no answer, named as the subject. `close` alone, and an override does not carry to a close made after a `retract`. |
@@ -797,14 +804,15 @@ claimed, counted in the totals, with no title — which a later `add` of the sam
 id folded to a draft without ever clearing its `!forced` mark.
 
 **An override lapses on its own**, once the gate stops raising the refusal it
-names. There is no verb that revokes one and none is needed: write the criteria a
-forced `incomplete` stood in for, and the refusal and the override go together.
-Until then the task carries `!forced` on the board, and it carries it afterwards
-too — lapsing is a report, not a revocation. What it reports is whether the
-*condition* still holds, which is not the same as whether the override still
-waives anything; `overrides that still stand` says both, a row at a time.
-Nothing is ever removed from the log, so `history` still shows the override and
-its reason.
+names. There is no verb that revokes one and none is needed: write the criteria
+a forced `incomplete` stood in for, and the refusal and the override go
+together. Until then the task carries `!forced` on the board, and it carries it
+afterwards too — lapsing is a report, not a revocation. What it reports is
+whether the *condition* still holds, which is not the same as whether the
+override still waives anything; `overrides that still stand` says both, a row at
+a time. Nothing is ever removed from the log, so `history` still shows the
+override and its reason. An override of `conflict` or `claimed` was of one
+start, so it lapsed as that start landed and is never listed as standing.
 
 **A `--force` on a verb that was refused nothing is an error**, exit `2`. There
 would be nothing to override, and a flag that recorded nothing while the act
@@ -900,7 +908,7 @@ the commit that appended it, so `git log pitmaster-state` is what dates one.
 
 A task is defined by events like any other fact about it, so changing one is a
 verb rather than an edit. Feeding `add -f` again is a duplicate id, and the
-refusal says which verbs do the job: `depend`, `criteria` or `tag`.
+refusal says which verbs do the job: `depend`, `conflict`, `criteria` or `tag`.
 
 ```console
 $ pitmaster tag db-schema area=store --reason "it is the store unit's after all"
@@ -972,6 +980,85 @@ that were replaced, stay in the log and stay readable with `history`: what
 changed is what folding them now yields. There is no verb that deletes a task or
 renames one: an id, once added, is an id this log holds for ever.
 
+### Two tasks that change the same code
+
+Some tasks must not be worked on at once and have no order between them: whoever
+goes second merges into what the first one rewrote, but either may go first. A
+dependency says too much there. `conflict` says that much and no more:
+
+```console
+$ pitmaster conflict api-errors --with db-schema --reason "both change how the store reports an error"
+api-errors now conflicts with db-schema
+
+$ pitmaster start api-errors
+pitmaster: the gate refused: the start gate refuses api-errors: api-errors conflicts with db-schema, which is in progress under dana (conflict:db-schema)
+$ echo $?
+1
+
+$ pitmaster status --detail --tag unit=api
+0 of 2 accepted (0%)
+░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
+0 merged and unaccepted, 0 in progress, 0 ready, 2 blocked, 0 draft
+origin  as this copy last heard, 18 events unpublished: push publishes them
+sync    no shipment recorded
+
+  api  0/2  ××
+
+  × blocked   1 cell = 1 task
+
+api
+  × api-docs    blocked      the error body is documented        waits on api-errors
+  × api-errors  blocked      the API returns a typed error body  conflicts with db-schema
+```
+
+**It holds a task only while the other is in progress.** Closing `db-schema`,
+merging it or giving it back with `stop` lets `api-errors` start, and a
+`retract` that puts `db-schema` back in progress holds it again. `start --force
+<why>` starts it anyway, that once: a later start asks again. `ready` keeps its
+meaning: a task the board calls `ready` is one `start` will not refuse, so a
+task held this way is `blocked`, and the row says by what.
+
+**It is declared once and belongs to both.** `show` and `history` of either task
+carry it, and `unconflict` drops it from either end:
+
+```console
+$ pitmaster unconflict db-schema --with api-errors --reason "the error type moved out first"
+db-schema no longer conflicts with api-errors
+```
+
+It is not a dependency, so it closes no cycle and does not keep a task from
+being removed. Declaring one between two tasks that are both already in progress
+is refused as `violated:<other>`, which `--force <why>` waives; the other way
+past is to `stop` one of them.
+
+**Work that has merged is started to be accepted, and a conflict does not hold
+that.** Nobody is changing the same code by it, so a task whose work has merged
+can be taken up, given back, taken up again and closed while the one it conflicts
+with is in progress. While somebody has it, it holds the other task as any task in
+progress does.
+
+**Two of them in progress together is said for as long as it lasts.** Forcing a
+start does it, and so do two acts nobody has to force: taking up merged work,
+and a `retract`, which nothing holds back and which names the tasks it leaves
+so. The row of each under `status --detail` says `in progress beside` the other,
+as `show` does. `reconcile` warns of the pair unless an override covers it, and
+one covers only the overlap it was recorded for. `stop` gives one of the two
+back; to let both go on, `start --force <why>` takes one of them up over the
+other.
+
+**Two copies of the board cannot see each other.** Two starts through one
+repository cannot both land, however close together. In two clones that have not
+exchanged logs they can, and it shows when the second of them pushes and is told
+the board has diverged. `status` says how fresh a copy is; `pull` before you
+start.
+
+**A pitmaster older than these two verbs refuses a log that holds either**, exit
+`3`, and says to rebuild it, as below for a removal. Its `status` and `history`
+print what they could read above that refusal, and there a task the conflict
+holds can stand as `ready`. `unconflict` does not bring the older pitmaster
+back: the conflict it drops stays in the log. A log that never held one reads as
+it always did.
+
 ### Taking a task off the board
 
 A task nobody is going to do is neither finished nor unfinished work. Closing it
@@ -990,7 +1077,7 @@ $ pitmaster status
 1 of 6 accepted (17%)
 ██████████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
 0 merged and unaccepted, 3 in progress, 1 ready, 1 blocked, 0 draft
-origin   as this copy last heard, 19 events unpublished: push publishes them
+origin   as this copy last heard, 21 events unpublished: push publishes them
 sync     no shipment recorded
 removed  1 task
 ...
@@ -1040,14 +1127,15 @@ task is accept it: start it, and close it.
 
 `restore` asks about dependencies from the other end and is refused while
 something the task depends on is itself removed. So nothing on the board ever
-waits on a task that is not. Neither verb takes a `--force`: what gets past every
+waits on a task that is not. A conflict holds up neither verb: nothing waits on
+the task for it. Neither verb takes a `--force`: what gets past every
 refusal but the one for merged work is an act of its own.
 
 **A removed task takes no work**: `start`, `record` and `close` refuse it as
 `removed`, which no `--force` waives, and the way past is `restore`. The verbs
-that say what a task *is* — `tag`, `untag`, `criteria`, `depend` and
-`undepend` — still work on it. Nothing may come to depend on it, though, and
-its id is not free to `add` again: both are exit `2`.
+that say what a task *is* — `tag`, `untag`, `criteria`, `depend`, `undepend` and
+`unconflict` — still work on it. Nothing may come to depend on it or to conflict
+with it, though, and its id is not free to `add` again: all three are exit `2`.
 
 **A pitmaster older than these two verbs refuses a log that holds either**, exit
 `3`, and says to rebuild it. Its `status` and `history` print what they could
@@ -1120,6 +1208,9 @@ may hold a character either language reserves, and the comment about the arrows
 is in the document because both conventions are in use and the wrong one reads
 the whole picture backwards.
 
+Two tasks that conflict are joined by a broken line with no arrow, `n1 -.- n3`,
+since neither goes first, and a comment says so in a document that holds one.
+
 `--language dot` writes the same graph as Graphviz DOT, for a board big enough
 to want Graphviz's layout:
 
@@ -1173,7 +1264,8 @@ and in `show` and on the board as the state `shipped`. Nothing un-ships: a
 shipment whose pull request was later reverted stays, and the revert's own pull
 request is the next event.
 
-**A shipped task is accepted by starting it and closing it**, like any other.
+**A shipped task is accepted by starting it and closing it**, like any other but
+for one thing: no conflict holds that start, the work being finished.
 `close` refuses one nobody has started, as `unclaimed`, so
 somebody takes the claim first — which is the point, since accepting merged work
 is a judgment somebody makes rather than a consequence of the merge.
@@ -1217,8 +1309,8 @@ a task that merges nothing never enters it.
 | State | |
 |---|---|
 | `draft` | defined, but nothing yet says what finishing it means |
-| `blocked` | a dependency is not done |
-| `ready` | its dependencies are done and nobody has claimed it |
+| `blocked` | another task holds it: a dependency that is not done, or a task it conflicts with that is in progress |
+| `ready` | its dependencies are done, nothing it conflicts with is in progress, and nobody has claimed it |
 | `in_progress` | somebody holds the claim |
 | `shipped` | the work merged and nobody has accepted it; `sync` alone records this, and only a task whose work merged is ever in it |
 | `done` | accepted against its criteria, until a `retract` takes it back out |
@@ -1242,13 +1334,14 @@ They are contract.
 
 A gate's refusal is `1` and `--force` may waive it. A call stating something
 that is not so is `2`, which no override covers: a duplicate id, a dependency
-closing a cycle, a dependency on a removed task, a result naming a criterion its
-task does not declare, a result naming a tree the repository does not hold, an act on a task nothing added, and
-a `--force` with no reason or on a verb that was refused nothing. That last pair is worth keeping apart from the gate's own kinds —
-a *result* naming a criterion that does not exist is this `2`, while
-`undeclared` is a *dependency* naming a task that does not exist, which is the
-gate's. A caller that treats `1` and `3` alike will retry a refusal and give up
-on an outage.
+closing a cycle, a dependency on a removed task, a conflict the two already
+have, a result naming a criterion its task does not declare, a result naming a
+tree the repository does not hold, an act on a task nothing added, and a
+`--force` with no reason or on a verb that was refused nothing. That last pair
+is worth keeping apart from the gate's own kinds — a *result* naming a criterion
+that does not exist is this `2`, while `undeclared` is a *dependency* naming a
+task that does not exist, which is the gate's. A caller that treats `1` and `3`
+alike will retry a refusal and give up on an outage.
 
 A call typed wrong is `2` as well, and prints the usage of the command it
 reached on standard error, ahead of the error: a verb or flag pitmaster does not
@@ -1301,12 +1394,12 @@ group:
   - api
 ```
 
-`--on`, `--tag` and `--attest` are command line only: the config reader cannot
-represent a repeated flag whose values may contain a comma. `--group` and
-`--forge` are repeated on the command line — `--group store --group api` — and
-a comma does **not** split one: `--group store,api` asks for a single group of
-that name, which nothing carries the tag for. In a config file they are a list,
-as above.
+`--on`, `--with`, `--tag` and `--attest` are command line only: the config
+reader cannot represent a repeated flag whose values may contain a comma.
+`--group` and `--forge` are repeated on the command line — `--group store
+--group api` — and a comma does **not** split one: `--group store,api` asks for
+a single group of that name, which nothing carries the tag for. In a config file
+they are a list, as above.
 
 ### What a caller parses
 
@@ -1355,12 +1448,12 @@ totals:
   forced: 0
   removed: 1
 freshness:
-  events: 33
+  events: 35
   origin:
     state: ahead
     local: e4ce9ef97f9fb1ded1c5b9fd6d9b4b55d668a505
     last_heard: dd18744862e8d927d155ee88d30c3dff593919ca
-    unpublished: 22
+    unpublished: 24
     untaken: 0
   sync:
     shipments: 0
@@ -1368,12 +1461,16 @@ freshness:
     last: ""
 ```
 
-A task also carries `claimant` where somebody holds it, and `forced` with
-`forced_over` naming every refusal an override waived, lapsed ones included. Every count is written
-even when it is zero, so a reader never has to tell an absent count from a count
-of none. A removed task is listed with the rest, since a caller looking for an id
-has to find it, and `totals.removed` is the one count it is in: `tasks` and every
-other total leave it out, so the list can be longer than `tasks` says.
+A blocked task says by what: `blocked_on` lists the dependencies that are not
+done, and `blocked_by_conflict` the tasks in progress that it conflicts with. A
+task in progress carries `in_progress_beside` where a task it conflicts with is
+in progress too. A task also carries `claimant` where somebody holds it, and
+`forced` with `forced_over` naming every refusal an override waived, lapsed ones
+included. Every count is written even when it is zero, so a reader never has to
+tell an absent count from a count of none. A removed task is listed with the
+rest, since a caller looking for an id has to find it, and `totals.removed` is
+the one count it is in: `tasks` and every other total leave it out, so the list
+can be longer than `tasks` says.
 
 `freshness` is the two lines a person reads, as values a caller branches on
 rather than prose it would have to match — and a caller needs it more than a
@@ -1384,7 +1481,7 @@ which is the tip at the moment of the read and not whatever the branch holds by
 the time you parse this — several agents append to one board, so the two are
 different questions and this is the one you can act on. `last_heard` is the
 commit this copy last heard origin's branch was at: `dd18744…`, the tip `push`
-published twenty-two events ago.
+published twenty-four events ago.
 
 `sync.last_at` is the position of the last shipment in the log, counting from
 one, and zero where there is no shipment — so a `last_at` of zero means "none"
@@ -1494,7 +1591,7 @@ $ pitmaster status --detail
 1 of 6 accepted (17%)
 ██████████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
 0 merged and unaccepted, 3 in progress, 1 ready, 1 blocked, 0 draft
-origin   as this copy last heard, 22 events unpublished: push publishes them
+origin   as this copy last heard, 24 events unpublished: push publishes them
 sync     no shipment recorded
 removed  1 task
   api-v0  old clients still get the untyped error body  that client has moved off it
@@ -1527,7 +1624,7 @@ unfinished work after it had already been accepted. The seventh task the
 walkthrough added is the one it removed, and it is in none of those counts.
 
 Its `origin` line is the point of that line, demonstrated on the guide's own
-board: twenty-two events have been recorded since `push` ran, and nothing has
+board: twenty-four events have been recorded since `push` ran, and nothing has
 published one of them. Anybody reading the clone from the section above sees a
 two-task board that looks complete. `pitmaster push` is the only thing that
 changes that, and the line is the only thing that says it is owed.
@@ -1562,11 +1659,13 @@ means it: the trailer is one line anybody can copy.
   nothing it is exit `2`. Do not set `PITMASTER_FORCE`: it is not read, and that
   is deliberate.
 - **Do not assume an override you recorded covers the next act.** Only a
-  dependency's does — `blocked` and `undeclared`, which are about another task.
-  Every other fact is about this task's own completeness and is asked again, so a
-  forced `start` on a task with no criteria still meets `incomplete` at the
-  close. `show --output text` writes `carries to every gate that asks` or `asked
-  again at every gate` against each override that stands; read that line rather
+  dependency's does — `blocked` and `undeclared` — because it settles that the
+  work goes ahead without that task. Every other fact is how things stood when
+  somebody acted and is asked again, so a forced `start` on a task with no
+  criteria still meets `incomplete` at the close, and one forced past a
+  `conflict` meets it at the next start. `show --output text` writes `carries to
+  every gate that asks`, `asked again at every gate` or, of a criterion, `asked
+  again at every close` against each override that stands; read that line rather
   than inferring from the name.
 - Record each result when it happens, naming the tree it ran against, rather than
   assembling them at close time against trees that have since moved.

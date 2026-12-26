@@ -2,7 +2,9 @@ package task
 
 import (
 	"fmt"
+	"maps"
 	"slices"
+	"strings"
 )
 
 // Status is a task's derived state. It is folded from the log and never
@@ -23,8 +25,10 @@ const (
 	// yet about what finishing it means.
 	StatusDraft Status = "draft"
 
-	// StatusBlocked is a task a dependency holds, and StatusReady a task whose
-	// dependencies are all done and that nobody has started. Neither is a
+	// StatusBlocked is a task another task holds: a dependency that is not done,
+	// or one it conflicts with that is in progress. StatusReady is a task whose
+	// dependencies are all done, that conflicts with nothing in progress, and
+	// that nobody has started. Neither is a
 	// judgment the status fold reaches on its own: both are claims about the
 	// task's criteria and its dependencies, which are folded beside the status
 	// and are read together by Board.Status. The table below still answers for
@@ -148,6 +152,8 @@ type Removal struct {
 // know.
 func Fold(events []Event) Board {
 	folded := make(map[string]*folding, len(events))
+	var between conflicts
+	var meant waivers
 	for i := range events {
 		e := &events[i]
 		if e.Task == "" {
@@ -164,13 +170,16 @@ func Fold(events []Event) Board {
 			folded[key] = f
 		}
 		f.apply(e)
+		between.apply(e)
+		meant.apply(e, f.state.Status)
 	}
+	between.share(folded)
 	// Every task's status and what holds it are decided here, once, rather
 	// than when somebody asks: a board folded from a log that holds a
 	// dependency cycle has to be renderable, and a question answered by
 	// recursion at query time would run the stack out on one (board.go,
 	// resolve).
-	b := Board{tasks: folded}
+	b := Board{tasks: folded, waived: meant.waived}
 	b.resolve()
 	return b
 }
@@ -284,7 +293,8 @@ func (f *folding) record(e *Event) {
 		f.state.Removal = Removal{Actor: e.Actor, Reason: e.Reason}
 	case Restored:
 		f.state.Removal = Removal{}
-	case Added, Depended, Undepended, CriteriaSet, Tagged, Untagged, Stopped, Recorded, Retracted:
+	case Added, Depended, Undepended, Conflicted, Unconflicted, CriteriaSet, Tagged, Untagged,
+		Stopped, Recorded, Retracted:
 		// These carry nothing about where the task stands beyond the status
 		// the table decides and the definition the other table writes.
 	}
@@ -300,7 +310,7 @@ type defEffect func(f *folding, e *Event)
 // where the task stands -- a dependency added to a shipped task is the same
 // dependency -- and a table keyed by the pair would repeat one answer eight
 // times for every kind, which is how the rules that are not "nothing" get lost
-// among a hundred and twenty rows.
+// among a hundred and thirty rows.
 var definitions = map[EventKind]defEffect{
 	// The whole definition, which is what `add` writes. A second Added is
 	// refused before it is written (Board.Validate); one that reached the log
@@ -377,6 +387,123 @@ var definitions = map[EventKind]defEffect{
 	// dependencies and the results recorded against it are where they were.
 	Removed:  nothingDefined,
 	Restored: nothingDefined,
+
+	// A conflict is part of two tasks' definitions, and this table writes to the
+	// one an event names. The board's set of pairs is what holds them (conflicts).
+	Conflicted:   nothingDefined,
+	Unconflicted: nothingDefined,
+}
+
+// conflict is two tasks that may not be in progress together, by their
+// comparison forms in order, so that one pair has one value whichever end it was
+// typed from.
+type conflict struct{ a, b string }
+
+// conflictOf is the conflict between two tasks.
+func conflictOf(id, with string) conflict {
+	a, b := NormalizeID(id), NormalizeID(with)
+	if b < a {
+		a, b = b, a
+	}
+	return conflict{a: a, b: b}
+}
+
+// conflicts is every conflict the log declares and has not dropped, in the order
+// they were declared.
+//
+// It is kept beside the tasks while the log is folded and handed to them
+// afterwards, because an event names one task and the fact is about two. Written
+// to the task the event names, it would be a one-way edge a second reader had to
+// know to look for from the other end; written to both as it was met, it would
+// invent an entry for an id nothing has added yet.
+type conflicts []conflict
+
+// apply folds one event into the set. A conflict declared twice is one conflict
+// and dropping one that is not held is nothing, as with a dependency; a task
+// cannot conflict with itself. The verbs refuse all three.
+func (c *conflicts) apply(e *Event) {
+	for _, with := range e.Conflicts {
+		pair := conflictOf(e.Task, with)
+		switch {
+		case e.Kind == Conflicted && pair.a != pair.b && !slices.Contains(*c, pair):
+			*c = append(*c, pair)
+		case e.Kind == Unconflicted:
+			*c = slices.DeleteFunc(*c, func(held conflict) bool { return held == pair })
+		}
+	}
+}
+
+// share writes each conflict into both of the definitions it is part of, in the
+// board's spelling of the other. An end the board holds nothing for has no
+// definition to write to, and the end that has one names it by its comparison
+// form, no event having said how it is spelled.
+func (c *conflicts) share(tasks map[string]*folding) {
+	spelling := func(key string) string {
+		if f, held := tasks[key]; held {
+			return f.def.ID
+		}
+		return key
+	}
+	for _, pair := range *c {
+		if f, held := tasks[pair.a]; held {
+			f.def.Conflicts = append(f.def.Conflicts, spelling(pair.b))
+		}
+		if f, held := tasks[pair.b]; held {
+			f.def.Conflicts = append(f.def.Conflicts, spelling(pair.a))
+		}
+	}
+}
+
+// waivers is which conflicts somebody has waived for as long as the two tasks are
+// now in progress together.
+//
+// ForcedOver does not answer that. It keeps every override for good, and one of a
+// conflict is of a single overlap: the one its own act began. The next may come of
+// a retraction, which nobody forced, and the name recorded for an earlier one
+// would hide it.
+type waivers struct {
+	// pending is the refusals overridden since the last act. An override is
+	// appended ahead of the act it lets through, so the act they are for is the
+	// next event.
+	pending []string
+
+	waived map[conflict]struct{}
+}
+
+// apply folds one event into the set, status being where it left its task. A
+// waiver goes in with the act that puts the two in progress together, a start or
+// the declaring of the conflict, and out once either of them is not.
+func (w *waivers) apply(e *Event, status Status) {
+	if e.Kind == Forced {
+		w.pending = append(w.pending, e.Overrides)
+		return
+	}
+	pending := w.pending
+	w.pending = nil
+	if status != StatusInProgress {
+		key := NormalizeID(e.Task)
+		maps.DeleteFunc(w.waived, func(c conflict, _ struct{}) bool { return c.a == key || c.b == key })
+		return
+	}
+	var kind RefusalKind
+	switch e.Kind {
+	case Started:
+		kind = RefusalConflict
+	case Conflicted:
+		kind = RefusalViolated
+	default:
+		return
+	}
+	for _, name := range pending {
+		over, with, _ := strings.Cut(name, refusalSep)
+		if RefusalKind(over) != kind {
+			continue
+		}
+		if w.waived == nil {
+			w.waived = make(map[conflict]struct{})
+		}
+		w.waived[conflictOf(e.Task, with)] = struct{}{}
+	}
 }
 
 // foldResults records each result against the criterion it names.
@@ -496,48 +623,54 @@ var transitions = map[pair]outcome{
 	// A task no Added event ever defined. Its events are kept and their facts
 	// recorded, but no status is reported: one here would be a definition this
 	// package invented. Only being added gives such a task a status.
-	{statusUnadded, Added}:       to(StatusDraft),
-	{statusUnadded, Depended}:    keep,
-	{statusUnadded, Undepended}:  keep,
-	{statusUnadded, CriteriaSet}: keep,
-	{statusUnadded, Tagged}:      keep,
-	{statusUnadded, Untagged}:    keep,
-	{statusUnadded, Started}:     keep,
-	{statusUnadded, Stopped}:     keep,
-	{statusUnadded, Recorded}:    keep,
-	{statusUnadded, Closed}:      keep,
-	{statusUnadded, Shipped}:     keep,
-	{statusUnadded, Retracted}:   keep,
-	{statusUnadded, Forced}:      keep,
-	{statusUnadded, Removed}:     keep,
-	{statusUnadded, Restored}:    keep,
+	{statusUnadded, Added}:        to(StatusDraft),
+	{statusUnadded, Depended}:     keep,
+	{statusUnadded, Undepended}:   keep,
+	{statusUnadded, Conflicted}:   keep,
+	{statusUnadded, Unconflicted}: keep,
+	{statusUnadded, CriteriaSet}:  keep,
+	{statusUnadded, Tagged}:       keep,
+	{statusUnadded, Untagged}:     keep,
+	{statusUnadded, Started}:      keep,
+	{statusUnadded, Stopped}:      keep,
+	{statusUnadded, Recorded}:     keep,
+	{statusUnadded, Closed}:       keep,
+	{statusUnadded, Shipped}:      keep,
+	{statusUnadded, Retracted}:    keep,
+	{statusUnadded, Forced}:       keep,
+	{statusUnadded, Removed}:      keep,
+	{statusUnadded, Restored}:     keep,
 
 	// Added, and whether anybody has written down what finishing it means is
 	// the definition's half of the question rather than the log's order.
-	{StatusDraft, Added}:       keep, // a second definition says nothing new about where the task stands
-	{StatusDraft, Depended}:    keep,
-	{StatusDraft, Undepended}:  keep,
-	{StatusDraft, CriteriaSet}: keep,
-	{StatusDraft, Tagged}:      keep,
-	{StatusDraft, Untagged}:    keep,
-	{StatusDraft, Started}:     to(StatusInProgress),
-	{StatusDraft, Stopped}:     keep, // no claim to give up
-	{StatusDraft, Recorded}:    keep,
-	{StatusDraft, Closed}:      to(StatusDone),
-	{StatusDraft, Shipped}:     to(StatusShipped),
-	{StatusDraft, Retracted}:   keep, // no judgment to withdraw
-	{StatusDraft, Forced}:      keep,
-	{StatusDraft, Removed}:     offTheBoard,
-	{StatusDraft, Restored}:    keep, // no removal to undo, here and under every status but removed
+	{StatusDraft, Added}:        keep, // a second definition says nothing new about where the task stands
+	{StatusDraft, Depended}:     keep,
+	{StatusDraft, Undepended}:   keep,
+	{StatusDraft, Conflicted}:   keep,
+	{StatusDraft, Unconflicted}: keep,
+	{StatusDraft, CriteriaSet}:  keep,
+	{StatusDraft, Tagged}:       keep,
+	{StatusDraft, Untagged}:     keep,
+	{StatusDraft, Started}:      to(StatusInProgress),
+	{StatusDraft, Stopped}:      keep, // no claim to give up
+	{StatusDraft, Recorded}:     keep,
+	{StatusDraft, Closed}:       to(StatusDone),
+	{StatusDraft, Shipped}:      to(StatusShipped),
+	{StatusDraft, Retracted}:    keep, // no judgment to withdraw
+	{StatusDraft, Forced}:       keep,
+	{StatusDraft, Removed}:      offTheBoard,
+	{StatusDraft, Restored}:     keep, // no removal to undo, here and under every status but removed
 
-	// Held by a dependency. The status fold does not put a task here (see
+	// Held by another task. The status fold does not put a task here (see
 	// StatusBlocked); these rows answer for a board that reports it.
-	{StatusBlocked, Added}:       keep,
-	{StatusBlocked, Depended}:    keep,
-	{StatusBlocked, Undepended}:  keep,
-	{StatusBlocked, CriteriaSet}: keep,
-	{StatusBlocked, Tagged}:      keep,
-	{StatusBlocked, Untagged}:    keep,
+	{StatusBlocked, Added}:        keep,
+	{StatusBlocked, Depended}:     keep,
+	{StatusBlocked, Undepended}:   keep,
+	{StatusBlocked, Conflicted}:   keep,
+	{StatusBlocked, Unconflicted}: keep,
+	{StatusBlocked, CriteriaSet}:  keep,
+	{StatusBlocked, Tagged}:       keep,
+	{StatusBlocked, Untagged}:     keep,
 	// The start gate refuses a blocked task. The fold is not the gate and does
 	// not re-judge what the log says happened.
 	{StatusBlocked, Started}:   to(StatusInProgress),
@@ -551,30 +684,34 @@ var transitions = map[pair]outcome{
 	{StatusBlocked, Restored}:  keep,
 
 	// Startable and unclaimed.
-	{StatusReady, Added}:       keep,
-	{StatusReady, Depended}:    keep,
-	{StatusReady, Undepended}:  keep,
-	{StatusReady, CriteriaSet}: keep,
-	{StatusReady, Tagged}:      keep,
-	{StatusReady, Untagged}:    keep,
-	{StatusReady, Started}:     to(StatusInProgress),
-	{StatusReady, Stopped}:     keep,
-	{StatusReady, Recorded}:    keep,
-	{StatusReady, Closed}:      to(StatusDone),
-	{StatusReady, Shipped}:     to(StatusShipped),
-	{StatusReady, Retracted}:   keep,
-	{StatusReady, Forced}:      keep,
-	{StatusReady, Removed}:     offTheBoard,
-	{StatusReady, Restored}:    keep,
+	{StatusReady, Added}:        keep,
+	{StatusReady, Depended}:     keep,
+	{StatusReady, Undepended}:   keep,
+	{StatusReady, Conflicted}:   keep,
+	{StatusReady, Unconflicted}: keep,
+	{StatusReady, CriteriaSet}:  keep,
+	{StatusReady, Tagged}:       keep,
+	{StatusReady, Untagged}:     keep,
+	{StatusReady, Started}:      to(StatusInProgress),
+	{StatusReady, Stopped}:      keep,
+	{StatusReady, Recorded}:     keep,
+	{StatusReady, Closed}:       to(StatusDone),
+	{StatusReady, Shipped}:      to(StatusShipped),
+	{StatusReady, Retracted}:    keep,
+	{StatusReady, Forced}:       keep,
+	{StatusReady, Removed}:      offTheBoard,
+	{StatusReady, Restored}:     keep,
 
 	// Being worked on.
-	{StatusInProgress, Added}:       keep,
-	{StatusInProgress, Depended}:    keep,
-	{StatusInProgress, Undepended}:  keep,
-	{StatusInProgress, CriteriaSet}: keep,
-	{StatusInProgress, Tagged}:      keep,
-	{StatusInProgress, Untagged}:    keep,
-	{StatusInProgress, Started}:     to(StatusInProgress), // the later start holds it, because the log's order decides
+	{StatusInProgress, Added}:        keep,
+	{StatusInProgress, Depended}:     keep,
+	{StatusInProgress, Undepended}:   keep,
+	{StatusInProgress, Conflicted}:   keep,
+	{StatusInProgress, Unconflicted}: keep,
+	{StatusInProgress, CriteriaSet}:  keep,
+	{StatusInProgress, Tagged}:       keep,
+	{StatusInProgress, Untagged}:     keep,
+	{StatusInProgress, Started}:      to(StatusInProgress), // the later start holds it, because the log's order decides
 	// Giving up a claim. Without this row a claim could never be given up, and
 	// an implementer dying mid-task -- routine here -- would leave the task in
 	// progress for ever, reachable only through a force.
@@ -588,12 +725,14 @@ var transitions = map[pair]outcome{
 	{StatusInProgress, Restored}:  keep,
 
 	// Merged, and nobody has accepted it.
-	{StatusShipped, Added}:       keep,
-	{StatusShipped, Depended}:    keep,
-	{StatusShipped, Undepended}:  keep,
-	{StatusShipped, CriteriaSet}: keep,
-	{StatusShipped, Tagged}:      keep,
-	{StatusShipped, Untagged}:    keep,
+	{StatusShipped, Added}:        keep,
+	{StatusShipped, Depended}:     keep,
+	{StatusShipped, Undepended}:   keep,
+	{StatusShipped, Conflicted}:   keep,
+	{StatusShipped, Unconflicted}: keep,
+	{StatusShipped, CriteriaSet}:  keep,
+	{StatusShipped, Tagged}:       keep,
+	{StatusShipped, Untagged}:     keep,
 	// The acceptance path, and it is legal: accepting a merged task starts by
 	// taking it up, which is how a task somebody else shipped gets accepted.
 	{StatusShipped, Started}: to(StatusInProgress),
@@ -611,12 +750,14 @@ var transitions = map[pair]outcome{
 	// Accepted. Only a withdrawal and a removal take a task out of done: a
 	// status an ordinary event could leave would make acceptance reversible with
 	// nothing in the log saying it had been reversed.
-	{StatusDone, Added}:       keep,
-	{StatusDone, Depended}:    keep,
-	{StatusDone, Undepended}:  keep,
-	{StatusDone, CriteriaSet}: keep,
-	{StatusDone, Tagged}:      keep,
-	{StatusDone, Untagged}:    keep,
+	{StatusDone, Added}:        keep,
+	{StatusDone, Depended}:     keep,
+	{StatusDone, Undepended}:   keep,
+	{StatusDone, Conflicted}:   keep,
+	{StatusDone, Unconflicted}: keep,
+	{StatusDone, CriteriaSet}:  keep,
+	{StatusDone, Tagged}:       keep,
+	{StatusDone, Untagged}:     keep,
 	// The gates refuse a start, a record and a close of a done task, so those
 	// rows answer for a log an older binary wrote: a start changes the claimant
 	// and not the judgment, a record changes an answer and not the judgment, and
@@ -636,20 +777,22 @@ var transitions = map[pair]outcome{
 	// status. The gates refuse a start, a record and a close here and sync
 	// records no shipment, so those rows answer for a log something else wrote:
 	// a start and a close leave no claim and no pin, for offTheBoard's reason.
-	{StatusRemoved, Added}:       keep,
-	{StatusRemoved, Depended}:    keep,
-	{StatusRemoved, Undepended}:  keep,
-	{StatusRemoved, CriteriaSet}: keep,
-	{StatusRemoved, Tagged}:      keep,
-	{StatusRemoved, Untagged}:    keep,
-	{StatusRemoved, Started}:     offTheBoard,
-	{StatusRemoved, Stopped}:     keep,
-	{StatusRemoved, Recorded}:    keep,
-	{StatusRemoved, Closed}:      offTheBoard,
-	{StatusRemoved, Shipped}:     keep,
-	{StatusRemoved, Retracted}:   keep,
-	{StatusRemoved, Forced}:      keep,
-	{StatusRemoved, Removed}:     keep,
+	{StatusRemoved, Added}:        keep,
+	{StatusRemoved, Depended}:     keep,
+	{StatusRemoved, Undepended}:   keep,
+	{StatusRemoved, Conflicted}:   keep,
+	{StatusRemoved, Unconflicted}: keep,
+	{StatusRemoved, CriteriaSet}:  keep,
+	{StatusRemoved, Tagged}:       keep,
+	{StatusRemoved, Untagged}:     keep,
+	{StatusRemoved, Started}:      offTheBoard,
+	{StatusRemoved, Stopped}:      keep,
+	{StatusRemoved, Recorded}:     keep,
+	{StatusRemoved, Closed}:       offTheBoard,
+	{StatusRemoved, Shipped}:      keep,
+	{StatusRemoved, Retracted}:    keep,
+	{StatusRemoved, Forced}:       keep,
+	{StatusRemoved, Removed}:      keep,
 	// Draft is the fold's word for "ask the definition", which Board.Status
 	// does: the task comes back a draft, blocked or ready.
 	{StatusRemoved, Restored}: to(StatusDraft),
@@ -667,12 +810,12 @@ var statuses = []Status{
 var kinds = []EventKind{
 	Added, Depended, Undepended, CriteriaSet, Tagged, Untagged,
 	Started, Stopped, Recorded, Closed, Shipped, Retracted, Forced,
-	Removed, Restored,
+	Removed, Restored, Conflicted, Unconflicted,
 }
 
 // Both tables are checked the moment the package loads, rather than whenever a
-// log happens to reach a hole in one. A hand-written table of a hundred and
-// twenty rows is exactly the place a pair goes missing, and the fold's contract
+// log happens to reach a hole in one. A hand-written table of more than a
+// hundred rows is exactly the place a pair goes missing, and the fold's contract
 // is that no combination is left to a default.
 func init() {
 	for _, status := range statuses {

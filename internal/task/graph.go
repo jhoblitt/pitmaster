@@ -21,6 +21,9 @@ import (
 // repository's plan files for the edges and this rendering replaced a generator
 // that drew them; both are gone (design, "Considered and rejected"). Nothing
 // here parses anything: the edges are Def.Dependencies as the fold left them.
+//
+// The conflicts are drawn in the same picture and never as the same line. An
+// arrow says what goes first, and two tasks that conflict have no first.
 
 // GraphLanguage is the language a dependency graph is written in.
 //
@@ -80,6 +83,10 @@ type graph struct {
 	// Edges are the dependencies, in the order the nodes hold them.
 	Edges []graphEdge
 
+	// Conflicts are the pairs of nodes that may not be in progress together,
+	// each once, from the node that comes first in the picture.
+	Conflicts []graphEdge
+
 	// Loops are the dependency cycles the board is holding, once each, each
 	// naming its tasks in order with the first repeated at the end
 	// (board.go, Loop) -- by the NODES' refs, not by their ids.
@@ -113,8 +120,8 @@ type graphNode struct {
 	Label string
 }
 
-// graphEdge is one dependency, from the task that waits to the task it waits
-// on, named by the nodes' refs.
+// graphEdge is one line, named by the nodes' refs: a dependency, from the task
+// that waits to the task it waits on, or a conflict, whose ends are in no order.
 type graphEdge struct{ From, To string }
 
 // newGraph builds the picture from the board.
@@ -134,6 +141,13 @@ func newGraph(b Board) graph {
 				continue
 			}
 			g.Edges = append(g.Edges, graphEdge{From: refs[NormalizeID(id)], To: refs[NormalizeID(on)]})
+		}
+		for _, with := range def.Conflicts {
+			// Both definitions hold the conflict, so the first of the two draws
+			// it. A removed task is no node and has no ref.
+			if to, drawn := refs[NormalizeID(with)]; drawn && NormalizeID(id) < NormalizeID(with) {
+				g.Conflicts = append(g.Conflicts, graphEdge{From: refs[NormalizeID(id)], To: to})
+			}
 		}
 	}
 	for _, loop := range graphLoops(b) {
@@ -261,27 +275,35 @@ func graphLoops(b Board) [][]string {
 // write-time refusal's own arrow (board.go, cycleArrow), so that the loop a
 // push was refused for and the loop a picture shows read alike.
 const (
-	graphArrowNote = "an arrow points from a task to what it waits on"
-	graphEmptyNote = "the board holds no task"
-	graphLoopNote  = "a dependency cycle, which no node in it can leave: "
+	graphArrowNote    = "an arrow points from a task to what it waits on"
+	graphConflictNote = "a broken line with no arrow joins two tasks that may not be in progress together"
+	graphEmptyNote    = "the board holds no task"
+	graphLoopNote     = "a dependency cycle, which no node in it can leave: "
 )
 
 // graphNotes is the comment lines a document opens with: what it holds, how to
-// read an arrow, and every cycle.
+// read its lines, and every cycle. The conflicts are counted and explained only
+// where one is drawn, a note about a line that is not there being one to look
+// for.
 //
 // EVERY BYTE THIS RETURNS IS THIS PROGRAM'S OWN. The counts are integers, the
 // sentences are constants, and a loop is named by its nodes' refs (graph.Loops).
 // Nothing a comment carries goes through an escaper, because nothing a comment
 // carries came from outside this process.
 func graphNotes(g graph) []string {
-	notes := []string{
-		fmt.Sprintf("pitmaster: %s, %s",
-			counted(len(g.Nodes), "task", "tasks"), counted(len(g.Edges), "dependency", "dependencies")),
+	held := fmt.Sprintf("pitmaster: %s, %s",
+		counted(len(g.Nodes), "task", "tasks"), counted(len(g.Edges), "dependency", "dependencies"))
+	if len(g.Conflicts) > 0 {
+		held += ", " + counted(len(g.Conflicts), "conflict", "conflicts")
 	}
+	notes := []string{held}
 	if len(g.Nodes) == 0 {
 		return append(notes, graphEmptyNote)
 	}
 	notes = append(notes, graphArrowNote)
+	if len(g.Conflicts) > 0 {
+		notes = append(notes, graphConflictNote)
+	}
 	for _, loop := range g.Loops {
 		notes = append(notes, graphLoopNote+strings.Join(loop, cycleArrow))
 	}
@@ -307,6 +329,9 @@ func writeMermaid(out io.Writer, g graph) {
 	for _, edge := range g.Edges {
 		fmt.Fprintf(out, "  %s --> %s\n", edge.From, edge.To)
 	}
+	for _, edge := range g.Conflicts {
+		fmt.Fprintf(out, "  %s -.- %s\n", edge.From, edge.To)
+	}
 }
 
 // writeDOT writes the graph as Graphviz DOT.
@@ -322,6 +347,11 @@ func writeDOT(out io.Writer, g graph) {
 	}
 	for _, edge := range g.Edges {
 		fmt.Fprintf(out, "  %s -> %s;\n", edge.From, edge.To)
+	}
+	for _, edge := range g.Conflicts {
+		// constraint=false keeps a conflict from ranking one task above the
+		// other, which is how this layout says that one waits.
+		fmt.Fprintf(out, "  %s -> %s [dir=none, style=dashed, constraint=false];\n", edge.From, edge.To)
 	}
 	fmt.Fprintln(out, "}")
 }

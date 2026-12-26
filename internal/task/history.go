@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -75,6 +76,7 @@ type Happening struct {
 	Title        string      `yaml:"title,omitempty"`
 	Tags         []Tag       `yaml:"tags,omitempty"`
 	Dependencies []string    `yaml:"dependencies,omitempty"`
+	Conflicts    []string    `yaml:"conflicts,omitempty"`
 	Criteria     []Criterion `yaml:"criteria,omitempty"`
 	Results      []Result    `yaml:"results,omitempty"`
 
@@ -96,16 +98,26 @@ type Happening struct {
 // `T-9`: an id is compared case-insensitively everywhere else, and a history
 // that answered "nothing happened" to a spelling `show` answers would be the
 // one reading of the log that disagrees with the rest.
+//
+// An event that declares or drops a conflict is about both of its tasks, and is
+// in the history of each: left to the end that was typed, the other would hold a
+// conflict that nothing in its own account put there.
 func NewChronicle(events []Event, id string) Chronicle {
 	c := Chronicle{Task: strings.TrimSpace(id)}
 	want := NormalizeID(c.Task)
 	for i := range events {
-		if want != "" && NormalizeID(events[i].Task) != want {
-			continue
+		if want == "" || concerns(&events[i], want) {
+			c.Events = append(c.Events, happened(events[i]))
 		}
-		c.Events = append(c.Events, happened(events[i]))
 	}
 	return c
+}
+
+// concerns reports whether an event is about a task: it names the task, or it
+// declares or drops a conflict with it.
+func concerns(e *Event, id string) bool {
+	return SameID(e.Task, id) ||
+		slices.ContainsFunc(e.Conflicts, func(with string) bool { return SameID(with, id) })
 }
 
 // happened renders one event, dropping the two fields that are plumbing.
@@ -118,6 +130,7 @@ func happened(e Event) Happening {
 		Title:        e.Title,
 		Tags:         e.Tags,
 		Dependencies: e.Dependencies,
+		Conflicts:    e.Conflicts,
 		Criteria:     e.Criteria,
 		Results:      e.Results,
 		Overrides:    e.Overrides,
@@ -223,7 +236,9 @@ func RenderHistory(w io.Writer, events []Event, id string) error {
 	for i := range c.Events {
 		h := &c.Events[i]
 		line := []string{fmt.Sprintf("  %-*s", width, h.Kind), Safe(h.Actor)}
-		if c.Task == "" {
+		if !SameID(h.Task, c.Task) {
+			// Every line of the whole board's account, and in one task's a
+			// conflict declared from the other end.
 			line = append(line, Safe(h.Task))
 		}
 		if summary := summarize(h); summary != "" {
@@ -252,6 +267,9 @@ func summarize(h *Happening) string {
 	}
 	if len(h.Dependencies) > 0 {
 		parts = append(parts, "on "+list(h.Dependencies))
+	}
+	if len(h.Conflicts) > 0 {
+		parts = append(parts, "with "+list(h.Conflicts))
 	}
 	if len(h.Criteria) > 0 {
 		names := make([]string, 0, len(h.Criteria))

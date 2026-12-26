@@ -93,7 +93,7 @@ board says does not exist -- a mistyped id, usually, or a task that was removed,
 which the message says. As warnings it reports the questions for a human: work
 merged and unaccepted, criteria that moved since the acceptance pinned them, an
 override that has not lapsed, a withdrawn judgment somebody had already built
-on.
+on, two tasks that conflict in progress together with no override covering it.
 
 What it does NOT report, and will not:
 

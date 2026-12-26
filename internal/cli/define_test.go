@@ -277,7 +277,7 @@ criteria:
 				}
 			},
 			Entry("a misspelled task key", "id: T-9\ntitel: the third\n",
-				`"titel"`, "line 2", "id, title, tags, dependencies, criteria"),
+				`"titel"`, "line 2", "id, title, tags, dependencies, conflicts, criteria"),
 			Entry("a misspelled criterion key",
 				"id: T-9\ntitle: t\ncriteria:\n  - name: done\n    txt: it is done\n",
 				`"txt"`, "criterion 1", "name, text, command"),
@@ -292,6 +292,44 @@ criteria:
 				file("c.yaml", "task: S1\ncriteria:\n  - name: one\n    text: the first\n"))...)
 			Expect(got.code).To(Equal(2), "error: %v", got.err)
 			Expect(got.err.Error()).To(ContainSubstring(`"task"`))
+		})
+	})
+
+	// The second of two lists under one key was dropped, and the verb said it had
+	// taken the file.
+	Describe("a key stated twice is refused", func() {
+		DescribeTable("in every file a verb reads, naming the key and both lines, with nothing written",
+			func(rest []string, body string, matches ...string) {
+				Expect(invoke(args("start", "S1")...).code).To(Equal(0))
+				before := tip()
+				got := invoke(args(append(rest, "-f", file("f.yaml", body))...)...)
+				Expect(got.code).To(Equal(2), "error: %v", got.err)
+				for _, match := range matches {
+					Expect(got.err).To(MatchError(ContainSubstring(match)))
+				}
+				Expect(tip()).To(Equal(before))
+			},
+			Entry("two lists of tasks joined end to end", []string{"add"},
+				"tasks:\n  - {id: T-8, title: one}\ntasks:\n  - {id: T-9, title: two}\n", `"tasks" twice`, "line 1", "line 3"),
+			Entry("two lists of criteria", []string{"criteria", "S1"},
+				"criteria:\n  - {name: one, text: t}\ncriteria:\n  - {name: two, text: t}\n", `"criteria" twice`, "line 1", "line 3"),
+			Entry("two lists of results, as record reads them", []string{"record", "S1"},
+				"results:\n  - {criterion: suite, data: {exit: 0}}\nresults:\n  - {criterion: suite, data: {exit: 1}}\n",
+				`"results" twice`, "line 1", "line 3"),
+			Entry("two lists of results, as close reads them", []string{"close", "S1"},
+				"results:\n  - {criterion: suite, data: {exit: 0}}\nresults:\n  - {criterion: suite, data: {exit: 1}}\n",
+				`"results" twice`, "line 1", "line 3"),
+			Entry("a key of one task", []string{"add"}, "id: T-9\ntitle: one\ntitle: two\n", `"title" twice`, "line 2", "line 3"),
+			Entry("a key far down in a result's data", []string{"record", "S1"},
+				"results:\n  - criterion: suite\n    data:\n      runs:\n        - exit: 0\n          exit: 1\n", `"exit" twice`, "line 5", "line 6"),
+			Entry("the second time through an alias", []string{"record", "S1"},
+				"results:\n  - criterion: suite\n    data: {&k exit: 0, *k : 1}\n", `"exit" twice`, "line 3"),
+		)
+
+		It("takes one key in two mappings, and a merged one stated over", func() {
+			got := invoke(args("record", "S1", "-f", file("r.yaml",
+				"results:\n  - criterion: suite\n    data: {base: &b {exit: 0}, run: {<<: *b, exit: 1}}\n"))...)
+			Expect(got.err).To(MatchError(task.ErrRefused), "read, and then refused by the gate: nobody has started S1")
 		})
 	})
 
@@ -313,7 +351,7 @@ criteria:
 			got := invoke(args("add", "-f", path)...)
 			Expect(got.code).To(Equal(2), "error: %v", got.err)
 			Expect(got.err.Error()).To(ContainSubstring("already holds T-9"))
-			Expect(got.err.Error()).To(ContainSubstring("an update is depend, criteria or tag"))
+			Expect(got.err.Error()).To(ContainSubstring("an update is depend, conflict, criteria or tag"))
 			Expect(tip()).To(Equal(before))
 		})
 

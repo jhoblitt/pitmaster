@@ -80,8 +80,14 @@ func newStartCmd(v *viper.Viper) *cobra.Command {
 
 The gate refuses a task the board does not hold, one already accepted, one that
 was removed, one nobody has written criteria for, one whose dependencies are not
-done, and one somebody else is already working on. Every refusal it raised is
-printed with the name an override records it under.
+done, one that conflicts with a task in progress, and one somebody else is
+already working on. Every refusal it raised is printed with the name an override
+records it under.
+
+Work that has merged is accepted by starting it and closing it, and a conflict
+does not hold that start: the work is finished, so taking it over to accept it
+puts nobody in the same code. status and reconcile say while it lasts that the
+two are in progress together.
 
 A start that lands prints the task's brief, which is what show prints: a
 re-dispatched implementer is never locked out of a brief by the claim it
@@ -101,13 +107,14 @@ take up, and the way past is retract, which is what withdraws an acceptance. A
 removed one is work nobody is to do, and the way past is restore, which says
 somebody will.
 
-Only a dependency's override reaches the acceptance gate. blocked and undeclared
-are about another task, which nothing done here changes, so a dependency forced
-past here is one the close finds covered. Every other fact is about this task's
-own completeness and is asked again: a start forced past "nobody wrote down what
-finishing this means" still meets that refusal at the close, because writing them
-is what was expected in between. The brief this prints says which each override
-is.`,
+Only a dependency's override reaches a later act. Forcing past blocked or
+undeclared settles that the work goes ahead without that task, so the close finds
+it covered. Every other fact is how things stood when somebody acted, and is asked
+again: a start forced past "nobody wrote down what finishing this means" still
+meets that refusal at the close, because writing them is what was expected in
+between, and one forced past a conflict covers that start alone. Stopped and taken
+up again while the other task is in progress, it is refused again. The brief this
+prints says which each override that still stands is.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id := args[0]
@@ -546,7 +553,12 @@ func newRetractCmd(v *viper.Viper) *cobra.Command {
 It does not cascade. A dependent whose own work had already started is
 reported and left exactly as it is: whether that work has to be redone is a
 judgment for a person, and a program that un-accepted a chain of tasks would
-be taking it.`,
+be taking it.
+
+A task it conflicts with is reported too, where that one is in progress and this
+one goes back to being so. The two are then in progress together with nobody
+having forced it, and status, show and reconcile say so until one of them is
+not: stop gives one of them back.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id := args[0]
@@ -568,18 +580,25 @@ be taking it.`,
 			}
 			out := cmd.OutOrStdout()
 			fmt.Fprintf(out, "withdrew the judgment on %s: %s\n", r.Task, why)
-			if len(r.Dependents) == 0 {
-				return nil
-			}
-			fmt.Fprintf(out, "these had already started on it, and nothing was done to them:\n")
-			for _, dep := range r.Dependents {
-				fmt.Fprintf(out, "  %s  %s  %s\n", dep.Task, statusName(dep.Status), dep.Claimant)
-			}
+			reported(out, "these had already started on it, and nothing was done to them:", r.Dependents)
+			reported(out, "it is in progress again beside these, which it conflicts with:", r.Beside)
 			return nil
 		},
 	}
 	cmd.Flags().String("reason", "", "why the judgment no longer stands (PITMASTER_REASON)")
 	return cmd
+}
+
+// reported lists the tasks a retraction leaves for a person to decide about,
+// under what they have in common, and is nothing where there are none.
+func reported(w io.Writer, heading string, tasks []task.Dependent) {
+	if len(tasks) == 0 {
+		return
+	}
+	fmt.Fprintln(w, heading)
+	for _, t := range tasks {
+		fmt.Fprintf(w, "  %s  %s  %s\n", t.Task, statusName(t.Status), t.Claimant)
+	}
 }
 
 // newRemoveCmd takes a task off the board.
@@ -605,12 +624,14 @@ It is for a task nobody has begun. It is refused, exit 1, for one that
   - something on the board depends on, naming every such task: they would wait
     on it for ever. undepend drops the edge, or remove them first.
 
+A conflict does not hold one here, since nothing waits on the task for it.
+
 There is no --force here. Merged work has no way off the board, and what gets
 past any of the others is an act of its own.
 
 A removed task takes no start, no result and no close, and nothing may come to
-depend on it. The verbs that say what a task is -- depend, undepend, criteria,
-tag and untag -- still work on it.`,
+depend on it or conflict with it. The verbs that say what a task is -- depend,
+undepend, unconflict, criteria, tag and untag -- still work on it.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id := args[0]
@@ -645,9 +666,10 @@ func newRestoreCmd(v *viper.Viper) *cobra.Command {
 		Long: `restore undoes a remove, as its own recorded act.
 
 The task goes back where its definition says: a draft where nobody has written
-criteria, blocked where something it depends on is not done, and ready
-otherwise. Its title, tags, criteria and dependencies, and every result recorded
-against it, are as they were.
+criteria, blocked where something it depends on is not done or something it
+conflicts with is in progress, and ready otherwise. Its title, tags, criteria,
+dependencies and conflicts, and every result recorded against it, are as they
+were.
 
 It is refused, exit 1, for a task that was not removed, and for one that depends
 on a task still removed, naming every such task: it would wait on them for ever.
@@ -705,6 +727,13 @@ waiting on. The legend under the rows names the marks the board draws. A row is
 given sixty cells, and where any group holds more tasks than that every group
 is drawn at one coarser scale, a whole number of tasks to the cell, which the
 legend states. A status that holds a task keeps a cell at any scale.
+
+A task is ready where a start of it would not be refused. One is blocked by a
+dependency that is not done or by a task in progress that it conflicts with, and
+its row under --detail says which: "waits on" the first, "conflicts with" the
+second. In the YAML they are blocked_on and blocked_by_conflict. Where two tasks
+that conflict are in progress together the row of each says "in progress beside"
+the other, which is in_progress_beside.
 
 --color says whether the marks are drawn in color: always, never, or auto,
 which is the default and colors a board written to a terminal and no other.
@@ -939,6 +968,9 @@ anything, and nothing in the repository's files is consulted: the edges are the
 dependencies depend and undepend wrote. A removed task is left out, and the
 edges it holds with it.
 
+Two tasks that conflict are joined by a broken line with no arrow, neither going
+first, and where the graph holds one a comment says what the line means.
+
 --language is mermaid, the default, or dot. It is a language and not a
 rendering, which is why this verb has no --output: yaml and text are two
 readings of one document, while Mermaid and DOT have their own grammars and
@@ -1009,10 +1041,14 @@ It emits YAML, the shape a definition is written in, with the same key names
 going out as coming in for every key that is settable.
 
 The output does not round-trip. It carries what the log derived as well -- the
-task's state, each dependency's state, and whether each criterion has been
-answered -- and a definition read back refuses an unknown key, so feeding this
-output in is an error rather than a silent half-update. --spec emits the
-settable subset, which does round-trip, and is empty of anything derived.
+task's state, the state of each dependency and each conflict, and whether each
+criterion has been answered -- and a definition read back refuses an unknown
+key, so feeding this output in is an error rather than a silent half-update.
+--spec emits the settable subset, which does round-trip, and is empty of
+anything derived. A conflict is in the subset of both of its tasks, and the two
+in one file state it once. A task on the board leaves out one with a removed
+task, add taking no such conflict; a removed task's own subset states every one
+it has, so that it loads as the task it was.
 
 --output text prints the brief instead: the same facts laid out for a person,
 with whatever either gate refuses as things stand and the name an override
@@ -1081,9 +1117,10 @@ and the tool never interprets it, so the verb a person reads constantly does
 not print it and this one, asked for it, does.
 
 With no id, it reports every task's events in one list, each line naming the
-task. With an id, that task's alone, and an id the log holds nothing about is
-an empty history rather than an error, as show reports an unadded task rather
-than refusing.
+task. With an id, that task's alone -- a conflict declared or dropped from its
+other end included, that line naming the task it was typed on -- and an id the
+log holds nothing about is an empty history rather than an error, as show
+reports an unadded task rather than refusing.
 
 Order is the log's own, oldest first, and there are no times in it: an event
 carries no clock, so two copies of a board agree about order without agreeing
