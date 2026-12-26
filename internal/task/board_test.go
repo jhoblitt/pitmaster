@@ -1,7 +1,9 @@
 package task_test
 
 import (
+	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -137,18 +139,71 @@ var _ = Describe("the board", func() {
 			})).To(MatchError(ContainSubstring("withdraw the judgment")))
 		})
 
-		It("judges a batch in order, so a list may depend on itself", func() {
-			b := task.Fold(nil)
-			Expect(b.Validate([]task.Event{
-				added("S1", "the first"),
-				task.AddEvent(task.Def{ID: "S2", Title: "the second", Dependencies: []string{"S1"}}, "specs", ""),
-			})).To(Succeed())
+		Describe("a batch of new tasks", func() {
+			It("may depend on itself, whichever of the two comes first", func() {
+				b := task.Fold(nil)
+				Expect(b.Validate([]task.Event{depending("S1"), depending("S2", "S1")})).To(Succeed())
+				Expect(b.Validate([]task.Event{depending("S2", "S1"), depending("S1")})).To(Succeed())
+			})
 
-			// And the other way round, where the prerequisite comes after.
-			Expect(b.Validate([]task.Event{
-				task.AddEvent(task.Def{ID: "S2", Title: "the second", Dependencies: []string{"S1"}}, "specs", ""),
-				added("S1", "the first"),
-			})).To(MatchError(ContainSubstring("S1, which no definition declares")))
+			It("is refused as the cycle it is where it closes one, naming the loop", func() {
+				err := task.Fold([]task.Event{depending("S0")}).Validate([]task.Event{
+					depending("S1", "S3", "S0"), depending("S2", "S1"), depending("S3", "S2"),
+				})
+				Expect(err).To(MatchError(task.ErrRejected))
+				Expect(err).To(MatchError(ContainSubstring("cycle: S1 -> S3 -> S2 -> S1")))
+				Expect(err).NotTo(MatchError(ContainSubstring("no definition declares")))
+			})
+
+			It("is refused where a dependency is in neither the batch nor the board, saying which event", func() {
+				err := task.Fold(nil).Validate([]task.Event{
+					depending("S1", "S3"), depending("S2", "BC-99"), depending("S3"),
+				})
+				Expect(err).To(MatchError(task.ErrRejected))
+				Expect(err).To(MatchError(ContainSubstring("S2 would depend on BC-99, which no definition declares")))
+				rejection, found := errors.AsType[*task.Rejection](err)
+				Expect(found).To(BeTrue())
+				Expect(rejection.At).To(Equal(1))
+			})
+
+			It("is refused where a dependency was removed, listed before it or not", func() {
+				b := task.Fold([]task.Event{depending("S0"), removed("S0", "not wanted")})
+				Expect(b.Validate([]task.Event{depending("S1", "S0")})).To(MatchError(ContainSubstring("S0, which was removed")))
+			})
+
+			// A batch lands under one move of the branch, so a reader has all of it
+			// or none. This is what a log cut short by hand reads as: a task whose
+			// prerequisite is missing is held, never released.
+			It("holds more tasks the less of it is read, and never fewer", func() {
+				stated := func(id string, conflicts []string, on ...string) task.Def {
+					return task.Def{ID: id, Title: id, Dependencies: on, Conflicts: conflicts, Criteria: []task.Criterion{{Name: "c", Text: "t"}}}
+				}
+				// Each conflict a different way: with a task listed later, with one
+				// listed earlier, on both, and with one the board has already.
+				board := []task.Event{withCriteria("B1", "c")}
+				events := task.AddEvents([]task.Def{
+					stated("S3", nil, "S1", "S2"), stated("S2", nil, "S1"), stated("S4", []string{"S5"}), stated("S1", nil),
+					stated("S5", nil), stated("S6", []string{"S7", "S4"}), stated("S7", []string{"S6", "B1"}),
+				}, "specs", "")
+				Expect(task.Fold(board).Validate(events)).To(Succeed())
+
+				// What can be started, and what can be beside each task once it is.
+				startable := func(b []task.Event, after ...task.Event) []string {
+					folded := task.Fold(slices.Concat(b, after))
+					return slices.DeleteFunc(folded.IDs(), func(id string) bool { return len(task.StartRefusals(folded, id)) > 0 })
+				}
+				whole := slices.Concat(board, events)
+				Expect(startable(whole)).To(ConsistOf("B1", "S1", "S4", "S5", "S6", "S7"))
+				for n := range events {
+					part := slices.Concat(board, events[:n])
+					can := startable(part)
+					Expect(startable(whole)).To(ContainElements(can), "%d events in", n)
+					for _, first := range can {
+						Expect(startable(whole, act(first, task.Started))).
+							To(ContainElements(startable(part, act(first, task.Started))), "%d events in, after %s", n, first)
+					}
+				}
+			})
 		})
 
 		It("refuses evidence naming a criterion the task does not declare", func() {

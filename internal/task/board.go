@@ -415,6 +415,22 @@ func (b Board) Dependents(id string) []string {
 // out. A refusal and a crash must not look alike to a script.
 var ErrRejected = errors.New("the board will not take that")
 
+// Rejection is ErrRejected with the event it is about. The board's sentence
+// names a task, and what a reader of a file of forty has to find is an entry, so
+// the caller that turned entries into events is told which event it was.
+type Rejection struct {
+	// At is the event's index in the batch that was judged.
+	At int
+
+	// Err is what is wrong with it.
+	Err error
+}
+
+func (r *Rejection) Error() string { return ErrRejected.Error() + ": " + r.Err.Error() }
+
+// Unwrap is both halves, so that a Rejection is an ErrRejected.
+func (r *Rejection) Unwrap() []error { return []error{ErrRejected, r.Err} }
+
 // Validate refuses a batch of events the board cannot take, naming what is
 // wrong with the first one that is.
 //
@@ -423,12 +439,15 @@ var ErrRejected = errors.New("the board will not take that")
 // on a task no definition declares, a cycle, a duplicate id, a criterion on a
 // task that does not exist.
 //
-// The batch is judged as a whole and in order, against the board each earlier
-// event in it would have produced. That is what lets `add -f` write a list
-// whose third task depends on its first, and it is what makes "validated whole
-// and written whole" mean something: a defect on the three-hundredth line
-// leaves nothing written, rather than two hundred and ninety-nine tasks and no
-// way to tell which.
+// The batch is judged as a whole: each event in order, against the board each
+// earlier one would have produced, and the edges and the conflicts its new tasks
+// declare against the board all of it would leave. So a task of an `add -f` file
+// may depend on or conflict with any other task of the file, whichever is listed
+// first, and the graph is asked for a loop once every edge is in it: one closed
+// inside the file is reported as the loop it is, and not as an id nothing
+// declares. It is also what makes "validated whole and written whole" mean
+// something: a defect on the three-hundredth line leaves nothing written, rather
+// than two hundred and ninety-nine tasks and no way to tell which.
 //
 // What it does not judge is where a task stands. Whether a task may be started
 // or accepted is the gates' question, asked at the moment of the act and
@@ -437,15 +456,44 @@ var ErrRejected = errors.New("the board will not take that")
 // to wave through.
 func (b Board) Validate(events []Event) error {
 	w := b.working()
+	var early []int
 	for i := range events {
+		if events[i].Kind == Conflicted && addedIn(events[i+1:], events[i].Task) {
+			early = append(early, i)
+			continue
+		}
+		w.at = i
 		if err := w.admit(&events[i]); err != nil {
-			return fmt.Errorf("%w: %w", ErrRejected, err)
+			return &Rejection{At: i, Err: err}
+		}
+	}
+	for _, i := range early {
+		if err := w.admit(&events[i]); err != nil {
+			return &Rejection{At: i, Err: err}
+		}
+	}
+	for _, edge := range w.edges {
+		if err := w.declared(edge.id, edge.on); err != nil {
+			return &Rejection{At: edge.at, Err: err}
 		}
 	}
 	if err := w.cycles(); err != nil {
 		return fmt.Errorf("%w: %w", ErrRejected, err)
 	}
 	return nil
+}
+
+// addedIn reports whether one of these events adds the task. A conflict event with
+// that behind it in its batch is a new task's own (AddEvents), and is judged once
+// the batch has been: a task whose id is taken is refused as that, and not over a
+// conflict of the one that has the id.
+func addedIn(events []Event, id string) bool {
+	for i := range events {
+		if events[i].Kind == Added && SameID(events[i].Task, id) {
+			return true
+		}
+	}
+	return false
 }
 
 // working is the board's definitions as a batch of events would leave them: a
@@ -483,6 +531,18 @@ type working struct {
 	// touched is every task an event in the batch changed the edges of, which
 	// is where a cycle could have been closed.
 	touched []string
+
+	// at is the event being judged, and edges every dependency an Added event
+	// declared, which are asked about once the whole batch is in (Validate).
+	at    int
+	edges []addedEdge
+}
+
+// addedEdge is a dependency a new task was added with, and the event that
+// declared it.
+type addedEdge struct {
+	at     int
+	id, on string
 }
 
 // admit judges one event of the batch and applies it to the scratch copy.
@@ -551,9 +611,7 @@ func (w *working) add(e *Event) error {
 			held.ID, def.ID)
 	}
 	for _, on := range def.Dependencies {
-		if err := w.declared(def.ID, on); err != nil {
-			return err
-		}
+		w.edges = append(w.edges, addedEdge{at: w.at, id: def.ID, on: on})
 	}
 	w.defs[NormalizeID(def.ID)] = def
 	w.touch(def.ID)

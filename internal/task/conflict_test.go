@@ -500,15 +500,38 @@ var _ = Describe("a conflict", func() {
 			}
 		}
 
-		It("writes every task before the first conflict, so either may be listed first", func() {
+		It("writes a conflict ahead of the task that states it, and either may be listed first", func() {
 			events := task.AddEvents([]task.Def{one("V-27", "V-28"), one("V-28")}, "dana", "the plan")
 			kinds := make([]task.EventKind, 0, len(events))
 			for _, e := range events {
 				kinds = append(kinds, e.Kind)
 				Expect(e.Reason).To(Equal("the plan"))
 			}
-			Expect(kinds).To(Equal([]task.EventKind{task.Added, task.Added, task.Conflicted}))
+			Expect(kinds).To(Equal([]task.EventKind{task.Conflicted, task.Added, task.Added}))
 			Expect(task.Fold(nil).Validate(events)).To(Succeed())
+		})
+
+		It("is refused with the event of the task that states a conflict nothing defines", func() {
+			events := task.AddEvents([]task.Def{one("V-27", "V-28"), one("V-28", "BC-99"), one("V-30")}, "dana", "")
+			err := task.Fold(nil).Validate(events)
+			Expect(err).To(MatchError(ContainSubstring("BC-99, which no definition declares")))
+			rejection, found := errors.AsType[*task.Rejection](err)
+			Expect(found).To(BeTrue())
+			Expect(events[rejection.At].Task).To(Equal("V-28"))
+		})
+
+		It("is refused as a duplicate where the board has the id already, whatever it says of conflicts", func() {
+			events := task.AddEvents([]task.Def{one("V-30"), one("V-27", "V-28"), one("V-28")}, "dana", "")
+			for _, board := range [][]task.Event{
+				{withCriteria("V-27", "c")},
+				{withCriteria("V-27", "c"), withCriteria("V-28", "c"), conflicted("V-27", "V-28")},
+			} {
+				err := task.Fold(board).Validate(events)
+				Expect(err).To(MatchError(ContainSubstring("the board already holds V-27, so adding V-27")))
+				rejection, found := errors.AsType[*task.Rejection](err)
+				Expect(found).To(BeTrue())
+				Expect(events[rejection.At]).To(And(HaveField("Kind", task.Added), HaveField("Task", "V-27")))
+			}
 		})
 
 		It("writes one stated on both tasks once", func() {

@@ -38,12 +38,15 @@ func AddEvent(def Def, actor, reason string) Event {
 }
 
 // AddEvents is what `add` writes for the tasks one call states: an Added event
-// for each, and behind all of them a Conflicted event for each task that states
-// conflicts.
+// for each, in the order they were stated, which is the order the board got them
+// in, and ahead of it a Conflicted event where the task states conflicts.
 //
-// The conflicts come last because a conflict has no order. Either task may go
-// first, so either may be listed first, and every task of the file is on the
-// board by the time the first conflict is judged.
+// A dependency and a conflict may both name a task that comes later. The batch is
+// judged whole and lands whole (Board.Validate, (*Log).AppendAt), so no reader
+// ever has a part of it. Somebody who moves the branch back into the middle of one
+// by hand does, and the order is what keeps that part from letting a task start
+// that the whole holds: an edge is in the event that adds the task, and a conflict
+// is in the log before the second of its two tasks is, whichever of them states it.
 //
 // A pair stated from both ends is one fact and is written once. Both ends is how
 // `show --spec` gives it, each task's document carrying the other, and refusing
@@ -51,9 +54,6 @@ func AddEvent(def Def, actor, reason string) Event {
 // task naming another twice in its own list is left for the board to refuse.
 func AddEvents(defs []Def, actor, reason string) []Event {
 	events := make([]Event, 0, len(defs))
-	for i := range defs {
-		events = append(events, AddEvent(defs[i], actor, reason))
-	}
 	statedBy := make(map[conflict]string)
 	for i := range defs {
 		var with []string
@@ -68,6 +68,7 @@ func AddEvents(defs []Def, actor, reason string) []Event {
 		if len(with) > 0 {
 			events = append(events, ConflictEvent(defs[i].ID, with, actor, reason))
 		}
+		events = append(events, AddEvent(defs[i], actor, reason))
 	}
 	return events
 }
@@ -146,9 +147,9 @@ func UntagEvent(id string, keys []string, actor, reason string) Event {
 //
 // A list is validated whole and written whole. A defect on the three-hundredth
 // line of a file leaves nothing written, rather than two hundred and
-// ninety-nine tasks and no way to tell which -- and since the batch is judged
-// in order against the board each earlier event in it would have produced, a
-// file whose third task depends on its first is one somebody can write.
+// ninety-nine tasks and no way to tell which -- and since the edges are judged
+// against the board the whole batch would leave, a task of a file may depend on
+// any other of the file, listed before it or after.
 //
 // The append is one compare-and-swap for the whole batch, however many events
 // it carries (log.go, (*Log).AppendAt), so a lost race leaves the board
