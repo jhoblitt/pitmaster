@@ -91,9 +91,10 @@ It reports DISAGREEMENT and never absence. A merged pull request whose trailer
 names a task on no board is an error, because the body asserts a task the
 board says does not exist -- a mistyped id, usually, or a task that was removed,
 which the message says. As warnings it reports the questions for a human: work
-merged and unaccepted, criteria that moved since the acceptance pinned them, an
-override that has not lapsed, a withdrawn judgment somebody had already built
-on, two tasks that conflict in progress together with no override covering it.
+merged and unaccepted, with who withdrew its acceptance where it had one,
+criteria that moved since the acceptance pinned them, an override that has not
+lapsed, a withdrawn judgment somebody had already built on, two tasks that
+conflict in progress together with no override covering it.
 
 What it does NOT report, and will not:
 

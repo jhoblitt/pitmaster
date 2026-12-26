@@ -1354,7 +1354,42 @@ results:
 
 			got := invoke(args("stop", "S1", "--reason", "the agent died")...)
 			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
+			Expect(got.stdout).To(Equal("S1 is back in the queue: the agent died\n"))
 			Expect(invoke(args("start", "S1")...).code).To(Equal(0), "the task is startable again")
+		})
+
+		// Merged work is in no queue, and one whose acceptance was withdrawn is
+		// not one nobody has got to yet: something was found wrong with it.
+		It("says that merged work stays merged when it is given up, and who withdrew its acceptance", func() {
+			did := func(verb ...string) string {
+				GinkgoHelper()
+				got := invoke(args(verb...)...)
+				Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
+				return got.stdout
+			}
+			const (
+				merged    = "\n  merged    and still to be accepted or reworked\n"
+				withdrawn = "\n  accepted  withdrawn by \"the specs\": \"the code has to change\"\n"
+			)
+			Expect(did("start", "S1")).NotTo(Or(ContainSubstring(merged), ContainSubstring("withdrawn")))
+			l, err := task.OpenLog(repo, task.BranchRef(task.DefaultBranch))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(l.AppendAt(l.Tip(), task.Event{Task: "S1", Kind: task.Shipped, Actor: task.SyncActor, Reason: "o/r#1 merged"})).To(Succeed())
+
+			Expect(did("start", "S1")).To(And(ContainSubstring(merged), Not(ContainSubstring("withdrawn"))))
+			Expect(did("stop", "S1", "--reason", "sam will")).To(Equal(
+				"S1 is still merged, and waits to be accepted or reworked: sam will\n"))
+
+			did("start", "S1")
+			did("close", "S1", "--attest", "suite=read", "--attest", "diff=read")
+			Expect(did("show", "S1", "--output", "text")).NotTo(ContainSubstring(merged))
+			did("retract", "S1", "--reason", "the code has to change")
+			Expect(did("stop", "S1", "--reason", "sam will")).To(Equal(
+				"S1 is still merged, and waits to be accepted or reworked: sam will\n" +
+					"its acceptance was withdrawn by the specs: \"the code has to change\"\n"))
+			Expect(did("show", "S1", "--output", "text")).To(And(
+				HavePrefix("S1  shipped\n"), ContainSubstring(merged), ContainSubstring(withdrawn)))
+			Expect(did("start", "S1")).To(And(ContainSubstring(merged), ContainSubstring(withdrawn)))
 		})
 
 		It("withdraws a judgment and reports the dependents that had started", func() {

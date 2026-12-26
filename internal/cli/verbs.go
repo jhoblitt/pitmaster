@@ -153,11 +153,13 @@ prints says which each override that still stands is.`,
 func newStopCmd(v *viper.Viper) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "stop <id>",
-		Short: "give up a claim, putting the task back in the queue",
+		Short: "give up a claim, so that somebody else can take the task up",
 		Long: `stop frees a claim, so a dead agent is not a reason to force.
 
-It withdraws the claim and nothing else: work that had already merged stays
-merged and unaccepted, and withdrawing an acceptance is the retract verb.`,
+It withdraws the claim and nothing else, and the task is back in the queue. A
+task whose work had already merged is not: it stays merged, and waits to be
+accepted or reworked. Where its acceptance was withdrawn, stop says by whom and
+why. Withdrawing an acceptance is the retract verb.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id := args[0]
@@ -165,8 +167,7 @@ merged and unaccepted, and withdrawing an acceptance is the retract verb.`,
 			if err != nil {
 				return err
 			}
-			why, err := required(v, "reason",
-				"giving up a claim records why the task is going back in the queue")
+			why, err := required(v, "reason", "giving up a claim records why")
 			if err != nil {
 				return err
 			}
@@ -177,11 +178,20 @@ merged and unaccepted, and withdrawing an acceptance is the retract verb.`,
 			if err := task.Stop(l, d, id, who, why); err != nil {
 				return err
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "%s is back in the queue: %s\n", id, why)
+			out := cmd.OutOrStdout()
+			st := d.Board().State(id)
+			if !st.Merged {
+				fmt.Fprintf(out, "%s is back in the queue: %s\n", id, why)
+				return nil
+			}
+			fmt.Fprintf(out, "%s is still merged, and waits to be accepted or reworked: %s\n", id, why)
+			if st.Withdrawal != nil {
+				fmt.Fprintf(out, "its acceptance was %s\n", st.Withdrawal)
+			}
 			return nil
 		},
 	}
-	cmd.Flags().String("reason", "", "why the task is going back in the queue (PITMASTER_REASON)")
+	cmd.Flags().String("reason", "", "why the claim is given up (PITMASTER_REASON)")
 	return cmd
 }
 

@@ -256,7 +256,17 @@ type Task struct {
 
 	Criteria []Obligation `yaml:"criteria,omitempty"`
 
-	Claimant          string   `yaml:"claimant,omitempty"`
+	Claimant string `yaml:"claimant,omitempty"`
+
+	// Merged reports that the log records a merge of the task's work. The state
+	// says so only until somebody takes the task up to accept it or to rework it.
+	Merged bool `yaml:"merged,omitempty"`
+
+	// AcceptanceWithdrawn is who took the task's acceptance back and why, where
+	// nobody has accepted it since: what is wrong with work that was once called
+	// finished.
+	AcceptanceWithdrawn *Withdrawal `yaml:"acceptance_withdrawn,omitempty"`
+
 	Forced            bool     `yaml:"forced,omitempty"`
 	ForcedOver        []string `yaml:"forced_over,omitempty"`
 	BlockedOn         []string `yaml:"blocked_on,omitempty"`
@@ -352,9 +362,12 @@ func NewTask(b Board, id string) Task {
 		Tags:       def.Tags,
 		Priority:   def.Priority,
 		Claimant:   state.Claimant,
+		Merged:     state.Merged,
 		Forced:     state.Forced,
 		ForcedOver: state.ForcedOver,
 		Defined:    declared,
+
+		AcceptanceWithdrawn: state.Withdrawal,
 	}
 	for _, on := range def.Dependencies {
 		t.Dependencies = append(t.Dependencies, Dependency{ID: b.Spelling(on), State: b.Status(on)})

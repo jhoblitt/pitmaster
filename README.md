@@ -336,7 +336,9 @@ defined: true
 
 `defined: true` says an `add` brought this id into being. The log can hold
 events about an id nothing ever added — a dependency naming one, say — and such
-a task reads `defined: false`.
+a task reads `defined: false`. `merged: true` is there once the task's work has
+merged, whatever its state is since, and `acceptance_withdrawn`, with the
+`actor` and the `reason`, from a `retract` until the task is accepted again.
 
 One criterion is still unanswered, so the acceptance gate refuses:
 
@@ -874,6 +876,9 @@ started typo
 ...
 ```
 
+A task whose work has merged does not go back in the queue. `stop` leaves it
+`shipped`, to be accepted or reworked by whoever takes it up next, and says so.
+
 **Reopening an accepted task** is `retract`, which withdraws the judgment and
 nothing else. It does not cascade: whatever had already started on the strength
 of that judgment is reported and left exactly as it is, because unwinding other
@@ -899,6 +904,10 @@ each dependent is its **claimant**, not whoever closed it: the fold keeps the
 claim of a task that has since been accepted, and the claimant is who to ask
 about work that may now have to be redone. Who accepted it, and why, is in that
 task's `history`.
+
+Until the task is accepted again, `show` and the brief say who withdrew the
+acceptance and why, so whoever takes it up next reads what was wrong with it.
+Where the work has merged, `stop` and `reconcile` say it too.
 
 **What happened, and who did it,** is `history`. The board and `show` report
 where a task stands, which is what a gate decides against; this reports the
@@ -1413,7 +1422,7 @@ a task that merges nothing never enters it.
 | `blocked` | another task holds it: a dependency that is not done, or a task it conflicts with that is in progress |
 | `ready` | its dependencies are done, nothing it conflicts with is in progress, and nobody has claimed it; which ready task to start is `next`'s to say |
 | `in_progress` | somebody holds the claim |
-| `shipped` | the work merged and nobody has accepted it; `sync` alone records this, and only a task whose work merged is ever in it |
+| `shipped` | the work merged and nobody has accepted it, or its acceptance was withdrawn; `sync` alone records this, and only a task whose work merged is ever in it |
 | `done` | accepted against its criteria, until a `retract` takes it back out |
 | `removed` | nobody is going to do it, so it is counted nowhere, until a `restore` puts it back |
 | `unadded` | the board holds no such task |

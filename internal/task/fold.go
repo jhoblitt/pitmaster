@@ -108,6 +108,11 @@ type State struct {
 	// un-ships (reconcile.go, Sync).
 	Merged bool
 
+	// Withdrawal is who took back the task's acceptance and why, from the event
+	// that did it, and nil where none was taken back or a later close accepted the
+	// task again.
+	Withdrawal *Withdrawal
+
 	// Removal is what the latest Removed event says, and empty once a Restored
 	// one has answered it. It speaks for a task whose Status is StatusRemoved.
 	Removal Removal
@@ -116,6 +121,17 @@ type State struct {
 	// cleared: an exception that disappears on the next ordinary event is an
 	// exception nobody can audit.
 	Forced bool
+}
+
+// Withdrawal is who took back a task's acceptance, and why.
+type Withdrawal struct {
+	Actor  string `yaml:"actor"`
+	Reason string `yaml:"reason"`
+}
+
+// String says both, for the end of a message about the acceptance.
+func (w *Withdrawal) String() string {
+	return fmt.Sprintf("withdrawn by %s: %s", claimantName(w.Actor), recordedReason(w.Reason))
 }
 
 // Removal is who took a task off the board, and why.
@@ -255,6 +271,7 @@ func (f *folding) apply(e *Event) {
 		if next == statusUnadded {
 			next = StatusDraft
 		}
+		f.state.Withdrawal = &Withdrawal{Actor: e.Actor, Reason: e.Reason}
 	case out.merged != statusUnadded && f.state.Merged:
 		next = out.merged
 	case next == statusUnadded:
@@ -284,6 +301,7 @@ func (f *folding) record(e *Event) {
 		f.state.Claimant = e.Actor
 	case Closed:
 		f.state.CriteriaPin = e.CriteriaPin
+		f.state.Withdrawal = nil
 	case Forced:
 		f.state.Forced = true
 		// One override is one event, so a --force that waived three refusals

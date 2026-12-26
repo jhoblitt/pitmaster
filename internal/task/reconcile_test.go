@@ -828,6 +828,22 @@ var _ = Describe("Reconcile", func() {
 			Expect(recOne(recReconcile(recRecords(given...), lk), task.FindingUnaccepted).Msg).To(ContainSubstring("jhoblitt/rgw-go#669"))
 		})
 
+		It("says who withdrew its acceptance and why, where it had one", func() {
+			events := []task.Event{
+				{Task: "V22", Kind: task.Shipped, Actor: task.SyncActor, Reason: recPR(669).String() + " merged"},
+				{Task: "V22", Kind: task.Started, Actor: "dana"},
+				{Task: "V22", Kind: task.Closed, Actor: "dana"},
+				{Task: "V22", Kind: task.Retracted, Actor: "sam", Reason: "the code\nhas to change"},
+				{Task: "V22", Kind: task.Stopped, Actor: "dana", Reason: "somebody else will"},
+			}
+			Expect(recOne(recReconcile(recRecords(events...), lk), task.FindingUnaccepted).Msg).To(Equal(
+				"V22 merged in jhoblitt/rgw-go#669 and waits to be accepted or reworked," +
+					` its acceptance withdrawn by sam: "the code\nhas to change"`))
+			events[3].Reason = ""
+			Expect(recOne(recReconcile(recRecords(events...), lk), task.FindingUnaccepted).Msg).To(
+				HaveSuffix("withdrawn by sam: no reason was recorded"))
+		})
+
 		It("keeps it below error severity, so a board with work awaiting acceptance is not red", func() {
 			findings := recReconcile(recRecords(
 				task.Event{Task: "V22", Kind: task.Shipped, Actor: task.SyncActor, Reason: recPR(669).String() + " merged"},

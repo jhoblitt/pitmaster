@@ -58,6 +58,12 @@ func writeBrief(w io.Writer, b task.Board, id string) {
 	if st.Claimant != "" {
 		fmt.Fprintf(w, "  claimant  %s\n", task.Whole(st.Claimant))
 	}
+	if st.Merged && b.Status(id) != task.StatusDone {
+		fmt.Fprintf(w, "  merged    and still to be accepted or reworked\n")
+	}
+	if st.Withdrawal != nil {
+		fmt.Fprintf(w, "  accepted  withdrawn by %s: %s\n", task.Whole(st.Withdrawal.Actor), task.Whole(st.Withdrawal.Reason))
+	}
 	if st.Status == task.StatusRemoved {
 		fmt.Fprintf(w, "  removed   by %s: %s\n", task.Whole(st.Removal.Actor), task.Whole(st.Removal.Reason))
 	}

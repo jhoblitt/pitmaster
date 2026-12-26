@@ -931,7 +931,7 @@ func Stop(l *Log, d Folded, id, actor, reason string) error {
 		return err
 	}
 	if strings.TrimSpace(reason) == "" {
-		return errors.New("giving up a claim records why the task is going back in the queue, and no reason was given")
+		return errors.New("giving up a claim records why, and no reason was given")
 	}
 	if st := d.board.State(id); st.Claimant == "" || (st.Status != StatusInProgress && st.Status != StatusShipped) {
 		return fmt.Errorf("%w: %s is %s and nobody holds it", ErrRefused, Safe(id), statusName(d.board.Status(id)))

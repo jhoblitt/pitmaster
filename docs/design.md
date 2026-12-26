@@ -191,6 +191,12 @@ to accept it and gives it back with `stop` puts it back there: it is still merge
 and still unaccepted, and `ready` would offer it as work to do. `removed` is a
 task nobody is going to do — "Taking a task off the board", below.
 
+**A withdrawn acceptance is said until the task is accepted again**, with who
+withdrew it and why. `show`, the brief, `stop` and `reconcile` carry it. The
+status does not tell the two apart: merged work is `shipped` whether nobody has
+got to it or somebody found it wanting, and whoever takes it up next needs to
+know which, and what was wrong.
+
 **`blocked` is a task another task holds**, whichever of the two ways: a
 dependency that is not done, or a conflicting task that is in progress. What
 `ready` promises is that a start would not be refused, so a task held only by a
@@ -715,7 +721,7 @@ to a command this tool removed.
 **A disagreement is not an error.** `reconcile` compares the log against the
 forge and reports where two sources disagree about the world: a merged pull
 request whose trailer names a task the board does not hold or one that was
-removed, a task recorded shipped, work merged and never accepted. It reports too
+removed, a task recorded shipped, work merged and unaccepted. It reports too
 where the log alone holds something nobody has decided about, such as two
 conflicting tasks in progress together. None of that is
 malformed; it is two records of reality differing, and it wants a person rather
@@ -818,7 +824,7 @@ will not accept, so the output does not round-trip. `show --spec` emits the
 settable subset. `status` renders the board for a person, with `--output yaml`
 for a caller. On its own it prints the summary — how much is accepted and where
 the rest stands, how fresh the board is, a row for every group, and the work
-that merged with nobody having accepted it — and `--detail` adds a line for
+that merged and stands unaccepted — and `--detail` adds a line for
 every task: those are the part that grows with the board, and the summary is
 what a person runs it for. The YAML carries every task either way, one that was
 removed included, whose state says so and which `totals` counts under `removed`
