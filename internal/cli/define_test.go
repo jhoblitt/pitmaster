@@ -114,7 +114,125 @@ criteria:
 			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
 			Expect(got.stdout).To(Equal("added 3 tasks: T-1, T-2, T-3\n"))
 			Expect(defOf("T-3").DependsOn("T-1")).To(BeTrue(),
-				"the batch is judged in order against the board each earlier event would have produced")
+				"the edges are judged against the board the whole batch would leave")
+		})
+
+		It("takes them in any order, a dependency being on any task of the file or the board", func() {
+			got := invoke(args("add", "-f", file("phase.yaml", `tasks:
+  - {id: T-1, title: the last to start, dependencies: [T-3, S1], conflicts: [T-2]}
+  - {id: T-2, title: the second, dependencies: [t-3], conflicts: [T-1]}
+  - {id: T-3, title: the first to start}
+`))...)
+			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
+			Expect(got.stdout).To(Equal("added 3 tasks: T-1, T-2, T-3\n"))
+			Expect(defOf("T-1").Dependencies).To(Equal([]string{"T-3", "S1"}))
+			Expect(defOf("T-2").DependsOn("T-3")).To(BeTrue())
+			Expect(defOf("T-2").Conflicts).To(Equal([]string{"T-1"}))
+		})
+
+		It("refuses a loop inside the file as the cycle it is", func() {
+			before := tip()
+			got := invoke(args("add", "-f", file("phase.yaml", `tasks:
+  - {id: T-1, title: the first, dependencies: [T-3]}
+  - {id: T-2, title: the second, dependencies: [T-1]}
+  - {id: T-3, title: the third, dependencies: [T-2]}
+`))...)
+			Expect(got.code).To(Equal(2), "error: %v", got.err)
+			Expect(got.err).To(MatchError(ContainSubstring("adding the 3 tasks in")))
+			Expect(got.err).To(MatchError(ContainSubstring("cycle: T-1 -> T-3 -> T-2 -> T-1")))
+			Expect(tip()).To(Equal(before))
+		})
+
+		// One move of the branch is what lets a task name one written after it:
+		// nobody can read the log with the first in it and not the second.
+		It("lands in one move of the branch, however many tasks it holds", func() {
+			moves := func() int {
+				return len(strings.Split(git(repo, "reflog", "show", task.BranchRef(task.DefaultBranch)), "\n"))
+			}
+			before := moves()
+			Expect(invoke(args("add", "-f", file("phase.yaml", `tasks:
+  - {id: T-1, title: the first, dependencies: [T-2], conflicts: [T-3]}
+  - {id: T-2, title: the second}
+  - {id: T-3, title: the third}
+`))...).code).To(Equal(0))
+			Expect(moves()).To(Equal(before + 1))
+		})
+
+		Describe("of several documents", func() {
+			It("is one load, whatever each of them holds", func() {
+				got := invoke(args("add", "-f", file("phase.yaml", `---
+id: T-1
+title: the first
+dependencies: [T-3]
+---
+tasks:
+  - {id: T-2, title: the second}
+  - {id: T-3, title: the third, dependencies: [T-4]}
+---
+# nothing here
+---
+id: T-4
+title: the fourth
+---
+`))...)
+				Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
+				Expect(got.stdout).To(Equal("added 4 tasks: T-1, T-2, T-3, T-4\n"))
+				Expect(defOf("T-1").DependsOn("T-3")).To(BeTrue())
+			})
+
+			DescribeTable("writes nothing when an entry is refused, naming the document and the entry",
+				func(second string, matches ...string) {
+					before := tip()
+					got := invoke(args("add", "-f", file("phase.yaml", "id: T-1\ntitle: t\n---\n---\n"+second))...)
+					Expect(got.code).To(Equal(2), "error: %v", got.err)
+					for _, match := range matches {
+						Expect(got.err).To(MatchError(ContainSubstring(match)))
+					}
+					Expect(tip()).To(Equal(before))
+				},
+				Entry("a key nothing is written with", "id: T-2\ntitel: t\n",
+					"the task in document 3 of", `"titel"`, "line 6"),
+				Entry("one in a list", "tasks:\n  - {id: T-2, title: t}\n  - {id: T-3}\n",
+					"task 2 of document 3 of", "states no title"),
+				Entry("a dependency nothing declares", "tasks:\n  - {id: T-2, title: t}\n  - {id: T-3, title: t, dependencies: [BC-9]}\n",
+					"adding task 2 of document 3 of", "BC-9, which no definition declares"),
+				Entry("a conflict nothing declares", "tasks:\n  - {id: T-2, title: t}\n  - {id: T-3, title: t, conflicts: [BC-9]}\n",
+					"adding task 2 of document 3 of", "BC-9, which no definition declares"),
+				Entry("one behind a task that states a conflict",
+					"tasks:\n  - {id: T-2, title: t, conflicts: [T-1]}\n  - {id: T-3, title: t, dependencies: [BC-9]}\n",
+					"adding task 2 of document 3 of", "BC-9, which no definition declares"),
+				Entry("an id an earlier document used", "id: t-1\ntitle: t\n",
+					"adding the task in document 3 of", "already holds T-1"),
+			)
+
+			It("says nothing of documents where only one of them states anything", func() {
+				got := invoke(args("add", "-f", file("one.yaml", "---\nid: T-1\ntitel: t\n---\n"))...)
+				Expect(got.err).To(MatchError(ContainSubstring("the task in ")))
+				Expect(got.err).NotTo(MatchError(ContainSubstring("document")))
+			})
+
+			// The settable half of a whole board, joined and read back. The ids sort
+			// in another order than the dependencies run.
+			It("reads what show --spec wrote for every task, joined by ---, onto an empty board", func() {
+				Expect(invoke(args("add", "-f", file("phase.yaml", list(`  - id: A-3
+    title: the last
+    tags: {unit: A}
+    dependencies: [T-1, S2]
+    conflicts: [T-2]
+`)))...).code).To(Equal(0))
+				ids := []string{"A-3", "S1", "S2", "T-1", "T-2"}
+				specs := make([]string, 0, len(ids))
+				for _, id := range ids {
+					specs = append(specs, invoke(args("show", id, "--spec")...).stdout)
+				}
+
+				another := emptyRepo()
+				got := invokeWithStdin(strings.Join(specs, "---\n"), "--repo", another, "--actor", "the specs", "add", "-f", "-")
+				Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
+				for i, id := range ids {
+					Expect(invoke("--repo", another, "show", id, "--spec").stdout).To(Equal(specs[i]))
+				}
+			})
 		})
 
 		It("reads standard input for -", func() {
@@ -137,12 +255,31 @@ criteria:
 			Entry("one that states a list at the top", "- id: T-9\n  title: t\n", "is a list"),
 			Entry("one whose tasks: holds a mapping", "tasks:\n  T-9: t\n", "rather than a list"),
 			Entry("one whose tasks: holds nothing", "tasks: []\n", "holds no task"),
-			Entry("a second document, whose tasks nothing would read",
-				"id: T-9\ntitle: t\n---\nid: T-10\ntitle: t\n", "more than one YAML document"),
+			Entry("one whose documents are all empty", "---\n---\n# nothing here\n---\n", "states nothing"),
+			Entry("a second document that is a value", "id: T-9\ntitle: t\n---\nnull\n", "document 2 of", "is a value"),
+			Entry("a second document that does not parse", "id: T-9\ntitle: t\n---\nid: [\n", "document 2 of", "does not read as YAML"),
+			Entry("a second document that states a key twice", "id: T-9\ntitle: t\n---\nid: T-10\ntitle: t\ntitle: u\n", "document 2 of", `"title" twice`),
+			Entry("a second document that names an anchor of the first", "id: T-9\ntitle: &t one\n---\nid: T-10\ntitle: *t\n",
+				"document 2 of", `the anchor "t" on line 5`),
 			Entry("a task with no id", "title: the retired-shard check\n", "names no id"),
 			Entry("a task with no title", "id: T-9\n", "states no title"),
 			Entry("an entry of a list that is not a mapping", list("  - T-3\n"), "task 3", "is a value"),
 		)
+
+		It("names a file of one document by its name alone, where that does not parse", func() {
+			path := file("t.yaml", "id: [\n")
+			got := invoke(args("add", "-f", path)...)
+			Expect(got.code).To(Equal(2), "error: %v", got.err)
+			Expect(got.err).To(MatchError(HavePrefix(path + " does not read as YAML")))
+		})
+
+		It("reads an anchor within its own document, whatever another calls one", func() {
+			got := invoke(args("add", "-f", file("t.yaml",
+				"id: T-9\ntitle: &t one\ntags: {name: *t}\n---\nid: T-10\ntitle: &t two\ntags: {name: *t}\n"))...)
+			Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
+			Expect(defOf("T-9").Tags).To(HaveKeyWithValue("name", "one"))
+			Expect(defOf("T-10").Tags).To(HaveKeyWithValue("name", "two"))
+		})
 
 		It("refuses the id and title on the command line beside -f", func() {
 			got := invoke(args("add", "-f", file("t.yaml", "id: T-9\ntitle: t\n"), "T-10", "another")...)
@@ -186,7 +323,7 @@ criteria:
 			Entry("an id the file itself already used",
 				"  - id: t-1\n    title: another first\n", "already holds T-1"),
 			Entry("an id the board already holds",
-				"  - id: S1\n    title: a second S1\n", "adding the 3 tasks in", "already holds S1"),
+				"  - id: S1\n    title: a second S1\n", "adding task 3 of", "already holds S1"),
 			Entry("a dependency no definition declares",
 				"  - id: T-3\n    title: the third\n    dependencies: [T-404]\n", "T-404", "no definition declares"),
 			Entry("a dependency on itself",
@@ -333,6 +470,22 @@ criteria:
 		})
 	})
 
+	// Each of these is one list about one task, so a second document has no
+	// meaning a reader could take, and skipping it would say nothing.
+	DescribeTable("a file of criteria or of results holds one document",
+		func(rest []string, body string) {
+			Expect(invoke(args("start", "S1")...).code).To(Equal(0))
+			before := tip()
+			got := invoke(args(append(rest, "-f", file("two.yaml", body+"---\n"+body))...)...)
+			Expect(got.code).To(Equal(2), "error: %v", got.err)
+			Expect(got.err).To(MatchError(ContainSubstring("more than one YAML document")))
+			Expect(tip()).To(Equal(before))
+		},
+		Entry("as criteria reads it", []string{"criteria", "S1"}, "criteria:\n  - {name: one, text: the first}\n"),
+		Entry("as record reads it", []string{"record", "S1"}, "results:\n  - {criterion: suite, data: {exit: 0}}\n"),
+		Entry("as close reads it", []string{"close", "S1"}, "results:\n  - {criterion: suite, data: {exit: 0}}\n"),
+	)
+
 	// Nothing stores where a file was.
 	Describe("the content is recorded, never the path", func() {
 		It("holds the task after the file it came from is deleted", func() {
@@ -341,6 +494,16 @@ criteria:
 
 			Expect(os.Remove(path)).To(Succeed())
 			Expect(defOf("T-9").Title).To(Equal("the retired-shard check"))
+		})
+
+		It("is a duplicate-id error for tasks that state a conflict too", func() {
+			path := file("two.yaml", "tasks:\n  - {id: T-1, title: a, conflicts: [T-2]}\n  - {id: T-2, title: b}\n")
+			Expect(invoke(args("add", "-f", path)...).code).To(Equal(0))
+
+			got := invoke(args("add", "-f", path)...)
+			Expect(got.code).To(Equal(2), "error: %v", got.err)
+			Expect(got.err).To(MatchError(And(ContainSubstring("adding task 1 of"), ContainSubstring("already holds T-1"))))
+			Expect(got.err).NotTo(MatchError(ContainSubstring("already conflicts")))
 		})
 
 		It("is a duplicate-id error when the same file is fed again, not an update", func() {

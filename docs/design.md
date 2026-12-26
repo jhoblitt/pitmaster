@@ -132,7 +132,8 @@ itself when one is wrong.
 
 **Appended compare-and-swap.** A write names the tip it expected. A lost race
 is not retried: the writer re-reads and decides again, because the decision it
-made may no longer be the right one.
+made may no longer be the right one. A call that writes several events moves the
+branch once, so no reader ever has some of them.
 
 **Written only by pitmaster.** The log branch is not a place to push commits
 by hand. pitmaster refuses to operate on a log whose head it did not write, so
@@ -635,17 +636,48 @@ ninety-nine tasks and no way to tell which. That list is how a planning session
 adds forty tasks at once — it still writes a file, and pitmaster is still the
 only thing that writes state.
 
+**The order of a file means nothing.** A task in it may depend on, or conflict
+with, any task the board holds or the file states, before it or after. What waits
+on what is the graph's to say, and a file that had to be sorted by hand would be
+asking its author for an answer it already contains. So the edges of a file are
+judged against the board the whole of it would leave, and a loop inside it is
+refused as the cycle it is, naming its tasks. An id that is on neither is refused
+by the entry that names it.
+
+The log holds the tasks in the order the file states them, and so it can hold one
+before the task it waits on. Three things make that sound:
+
+- **No reader has the one without the other.** The batch moves the branch once
+  ("State"), and a push or a pull moves it to where a batch ended.
+- **The fold asks nothing on the way.** It resolves what waits on what when every
+  event is in, and it always has, so an older pitmaster reads such a log as it
+  reads any other. It is only *writing* one that it refuses.
+- **A log cut short holds more and releases nothing.** Somebody who moves the
+  branch by hand into the middle of a batch is left with a task that waits on an
+  id the board does not hold, which is `undeclared` and never starts, and with
+  every conflict between the tasks that are there.
+
+Sorting the batch so that a prerequisite is always written first would buy nothing
+over that, and would lose the order somebody planned in.
+
+**A file may be several YAML documents**, separated by `---`, each one task or a
+`tasks:` list, and all of them together are one load. It is how the `show --spec`
+output of several tasks becomes one file with nothing indented by hand. An empty
+document is nothing, so a `---` in front of the first or behind the last costs
+nothing. A file of criteria or of results is one list about one task, and a second
+document there is refused rather than skipped.
+
 **The content is recorded, never the path.** Nothing stores where a file was.
 Editing or deleting it afterwards changes nothing, and re-running it is a
 duplicate-id error rather than an update; an update is `depend`, `conflict`,
 `criteria` or `tag`, each its own recorded act.
 
-**A conflict in a file is written as an event of its own**, the one the `conflict`
-verb writes, behind the events that add the tasks. It is a fact about two tasks
-and so belongs to neither one's origin, and an `added` event that carried it would
-be one an older binary could not read. Coming last also makes the order of the
-file immaterial to it, as the relation is: a conflict may name a task listed
-further down. Stated on both tasks of the pair it is one conflict and written
+**A conflict in a file is written as an event of its own**, the one the
+`conflict` verb writes. It is a fact about two tasks and so belongs to neither
+one's origin, and an `added` event that carried it would be one an older binary
+could not read. It is written ahead of the task that states it, and so ahead of
+one of its two tasks at least, which is what puts it in any part of the log that
+has them both. Stated on both tasks of the pair it is one conflict and written
 once, because each task's `show --spec` states it, and the two fed back together
 have to say what the board said.
 

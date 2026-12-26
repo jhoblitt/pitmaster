@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -78,15 +79,18 @@ task is a draft the board shows rather than something nobody wrote down.
       command: go test ./internal/schedule -run TestShardSum
 
 or a list of them under tasks:, which is how a planning session puts forty on
-the board at once. A list is validated whole and written whole: a defect on
-the three-hundredth entry leaves nothing written, and the refusal names which
-entry it was. An unknown key is refused rather than ignored, and so is one stated
-twice.
+the board at once. A file may hold several YAML documents separated by ---, each
+of them either, and an empty one is nothing: show --spec of several tasks joined
+by --- is such a file. All of it is validated whole and written whole: a defect
+on the three-hundredth entry leaves nothing written, and the refusal names which
+document and entry it was. An unknown key is refused rather than ignored, and so
+is one stated twice.
 
-A dependency names a task the board holds or one listed above it. A conflict may
-name one listed below it as well, neither of the two going first, and stating it
-on both of them states it once. Conflicts are written as events of their own
-behind the tasks, as the conflict verb writes them.
+Order does not matter. A dependency or a conflict names any task the board holds
+or the file states, above it or below. Dependencies that close a loop are
+refused, naming it. A conflict stated on both of its tasks is one conflict.
+Conflicts are written as events of their own, as the conflict verb writes them,
+each ahead of the task that states it.
 
 The content is recorded and the path is not, so editing the file afterwards
 changes nothing and feeding the same one again is a duplicate-id error rather
@@ -103,7 +107,7 @@ what brings it back.`,
 			if err != nil {
 				return err
 			}
-			defs, err := added(v, cmd, args)
+			tasks, err := added(v, cmd, args)
 			if err != nil {
 				return err
 			}
@@ -114,63 +118,85 @@ what brings it back.`,
 			// One reason for the batch: a file of forty tasks is one act somebody
 			// took for one reason, and forty sentences typed at a command line
 			// would be the same sentence forty times.
-			if err := task.Define(l, d, task.AddEvents(defs, who, reason(v))...); err != nil {
-				if len(defs) == 1 {
+			events := task.AddEvents(tasks.defs, who, reason(v))
+			if err := task.Define(l, d, events...); err != nil {
+				if len(tasks.defs) == 1 {
 					// Every message the board makes about one task names it,
 					// so a prefix here would say the id a third time.
 					return err
 				}
+				if where, found := tasks.refused(err, events); found {
+					return fmt.Errorf("adding %s: %w", where, err)
+				}
 				return fmt.Errorf("adding the %s in %s: %w",
-					count(len(defs), "task", "tasks"), strings.TrimSpace(v.GetString("file")), err)
+					count(len(tasks.defs), "task", "tasks"), strings.TrimSpace(v.GetString("file")), err)
 			}
-			fmt.Fprintln(cmd.OutOrStdout(), addition(defs))
+			fmt.Fprintln(cmd.OutOrStdout(), addition(tasks.defs))
 			return nil
 		},
 	}
 	flags := cmd.Flags()
-	flags.StringP("file", "f", "", "a file stating one task, or a list of them under tasks:, or - for standard input")
+	flags.StringP("file", "f", "", "a file stating one task or a list of them under tasks:, in each YAML document it holds, or - for standard input")
 	flags.StringArray("tag", nil, "<key>=<value> to label the task with, repeatable")
 	addReasonFlag(cmd)
 	return cmd
 }
 
-// added is the definitions the call states: the file it names, or the id and
-// title on the command line.
+// refused is where the entry is that the board would not take, and whether it was
+// one entry's doing: a loop is several tasks' and names them itself.
+func (s *statement) refused(err error, events []task.Event) (string, bool) {
+	rejection, found := errors.AsType[*task.Rejection](err)
+	if !found {
+		return "", false
+	}
+	// The entry is as many in as there are tasks added before the event refused, a
+	// conflict being ahead of the task that states it (task.AddEvents).
+	at := 0
+	for i := range events[:rejection.At] {
+		if events[i].Kind == task.Added {
+			at++
+		}
+	}
+	return s.where[at], true
+}
+
+// added is the tasks the call states: the file it names, or the id and title on
+// the command line.
 //
 // A flag the call cannot act on is refused rather than ignored. Reading an id
 // beside a file, or a --tag beside a file that states its own tags, and acting
 // on one of them anyway, is how a caller learns that pitmaster took half of
 // what it said.
-func added(v *viper.Viper, cmd *cobra.Command, args []string) ([]task.Def, error) {
+func added(v *viper.Viper, cmd *cobra.Command, args []string) (statement, error) {
 	src := strings.TrimSpace(v.GetString("file"))
 	tags, err := repeated(cmd, "tag")
 	if err != nil {
-		return nil, err
+		return statement{}, err
 	}
 	switch {
 	case src == "" && len(args) == 0:
-		return nil, usagef("add takes a task's id and its title, or -f naming a file that states one task or a list of them")
+		return statement{}, usagef("add takes a task's id and its title, or -f naming a file that states one task or a list of them")
 	case src != "" && len(args) > 0:
-		return nil, usagef("add reads the task from %s, so the id and title given here would be ignored", src)
+		return statement{}, usagef("add reads the task from %s, so the id and title given here would be ignored", src)
 	case src != "" && len(tags) > 0:
-		return nil, usagef("add reads the task from %s, its tags included, so --tag would be ignored", src)
+		return statement{}, usagef("add reads the task from %s, its tags included, so --tag would be ignored", src)
 	case src != "":
 		return readTasks(src, cmd.InOrStdin())
 	case len(args) < 2:
-		return nil, usagef("a task goes on the board with a title, and none was given")
+		return statement{}, usagef("a task goes on the board with a title, and none was given")
 	}
 	id, title := strings.TrimSpace(args[0]), strings.TrimSpace(args[1])
 	switch {
 	case id == "":
-		return nil, usagef("a task goes on the board under an id, and none was given")
+		return statement{}, usagef("a task goes on the board under an id, and none was given")
 	case title == "":
-		return nil, usagef("a task goes on the board with a title, and none was given")
+		return statement{}, usagef("a task goes on the board with a title, and none was given")
 	}
 	labels, err := pairs(tags, "--tag")
 	if err != nil {
-		return nil, err
+		return statement{}, err
 	}
-	return []task.Def{{ID: id, Title: title, Tags: labels}}, nil
+	return statement{defs: []task.Def{{ID: id, Title: title, Tags: labels}}}, nil
 }
 
 // addition is what an add that landed says: the task and its title, or the

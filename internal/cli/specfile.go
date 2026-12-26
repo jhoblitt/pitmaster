@@ -58,8 +58,8 @@ var (
 	resultKeys    = []string{"criterion", "tree", "data"}
 )
 
-// The keys that hold a list. A file states one task, or `tasks:` holding a
-// sequence of them; a criteria file states `criteria:`, the same key a task
+// The keys that hold a list. A document of tasks states one, or `tasks:` holding
+// a sequence of them; a criteria file states `criteria:`, the same key a task
 // carries its own criteria under, so a block moves between the two unedited;
 // and a results file states `results:`, which is what `record` and `close -f`
 // both read.
@@ -93,48 +93,70 @@ func readSource(src string, stdin io.Reader) ([]byte, error) {
 	return data, nil
 }
 
-// readTasks reads the tasks a file states: one mapping, or `tasks:` holding a
-// sequence of them.
+// statement is the tasks one call states, in the order it states them, and where
+// each of them is, in the words a refusal names it by.
+type statement struct {
+	defs  []task.Def
+	where []string
+}
+
+// readTasks reads the tasks a file states, over every YAML document in it.
 //
 // Nothing is written until every entry has been read, so a file whose
 // three-hundredth task is malformed puts none of the other two hundred and
 // ninety-nine on the board.
-func readTasks(src string, stdin io.Reader) ([]task.Def, error) {
+func readTasks(src string, stdin io.Reader) (statement, error) {
 	data, err := readSource(src, stdin)
 	if err != nil {
-		return nil, err
+		return statement{}, err
 	}
-	root, err := document(data, src)
+	docs, err := documents(data, src)
 	if err != nil {
-		return nil, err
+		return statement{}, err
 	}
+	var all statement
+	for _, doc := range docs {
+		if err := all.read(doc); err != nil {
+			return statement{}, err
+		}
+	}
+	return all, nil
+}
+
+// read adds the tasks one document states: a mapping that is one task, or
+// `tasks:` holding a sequence of them.
+func (s *statement) read(doc located) error {
+	root, src := doc.root, doc.where
 	list, listed := mappingKey(root, tasksKey)
 	if !listed {
-		def, defErr := readTask(root, "the task in "+src)
-		if defErr != nil {
-			return nil, defErr
-		}
-		return []task.Def{def}, nil
+		return s.add(root, "the task in "+src)
 	}
 	// The list form holds `tasks:` and nothing else. A file mixing it with a
 	// task's own keys is one somebody wrote two ways at once, and taking
 	// either half would be taking a guess.
-	if keyErr := knownKeys(root, src, []string{tasksKey}); keyErr != nil {
-		return nil, keyErr
+	if err := knownKeys(root, src, []string{tasksKey}); err != nil {
+		return err
 	}
 	entries, err := sequence(list, src, tasksKey, "task")
 	if err != nil {
-		return nil, err
+		return err
 	}
-	defs := make([]task.Def, 0, len(entries))
 	for i, entry := range entries {
-		def, defErr := readTask(entry, fmt.Sprintf("task %d of %s", i+1, src))
-		if defErr != nil {
-			return nil, defErr
+		if err := s.add(entry, fmt.Sprintf("task %d of %s", i+1, src)); err != nil {
+			return err
 		}
-		defs = append(defs, def)
 	}
-	return defs, nil
+	return nil
+}
+
+// add reads one task mapping and where it is.
+func (s *statement) add(n *yaml.Node, where string) error {
+	def, err := readTask(n, where)
+	if err != nil {
+		return err
+	}
+	s.defs, s.where = append(s.defs, def), append(s.where, where)
+	return nil
 }
 
 // readCriteria reads the acceptance criteria a file states, which is the whole
@@ -314,12 +336,98 @@ func unreadable(err error) string {
 	return strings.Join(lines, "; ")
 }
 
-// document reads the one YAML document a file holds.
+// located is one YAML document of a file, and the words a refusal names it by:
+// the file's own name, where it holds one document.
+type located struct {
+	root  *yaml.Node
+	where string
+}
+
+// documents reads every YAML document of a file that states tasks.
 //
-// A second document is refused rather than ignored. A decoder reads the first
-// and stops, so a file whose tasks sit after a `---` would be read as the ones
-// before it and nothing would say the rest had been skipped -- which is the
-// silence an unknown key is refused for.
+// `---` opens a document as often as it separates two, so one that states nothing
+// is nothing: what `show --spec` prints for several tasks may be joined with it
+// before, between or after them. Such a document is still counted, a number a
+// reader has to find being the one they get by counting.
+func documents(data []byte, src string) ([]located, error) {
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	var docs []located
+	for n := 1; ; n++ {
+		where := fmt.Sprintf("document %d of %s", n, src)
+		var doc yaml.Node
+		if err := dec.Decode(&doc); errors.Is(err, io.EOF) {
+			break
+		} else if err != nil {
+			if n == 1 {
+				where = src
+			}
+			return nil, rejectionf("%s does not read as YAML: %s", where, unreadable(err))
+		}
+		if alias := borrowed(&doc, make(map[*yaml.Node]bool)); alias != nil {
+			return nil, rejectionf("%s names the anchor %s on line %d, and an anchor of one document is not another's to name",
+				where, task.Shown(alias.Value), alias.Line)
+		}
+		if len(doc.Content) == 1 && !statesNothing(doc.Content[0]) {
+			docs = append(docs, located{root: doc.Content[0], where: where})
+		}
+	}
+	switch len(docs) {
+	case 0:
+		return nil, rejectionf("%s states nothing", src)
+	case 1:
+		docs[0].where = src
+	}
+	for _, doc := range docs {
+		if err := mapping(doc.root, doc.where); err != nil {
+			return nil, err
+		}
+	}
+	return docs, nil
+}
+
+// statesNothing reports a document with nothing in it, which reads as a null
+// nobody wrote. One somebody wrote, `null` or `~`, is a value like any other.
+func statesNothing(root *yaml.Node) bool {
+	return root.Kind == yaml.ScalarNode && root.Tag == "!!null" && root.Value == ""
+}
+
+// borrowed is the first alias under n that names an anchor its own document does
+// not hold ahead of it, and nil where there is none.
+//
+// An anchor's scope ends with its document. The decoder keeps one set of them for
+// a whole file, so it would fill a document in from one it has nothing to do with,
+// and the same document would not read in a file of its own.
+func borrowed(n *yaml.Node, held map[*yaml.Node]bool) *yaml.Node {
+	if n.Kind == yaml.AliasNode {
+		if held[n.Alias] {
+			return nil
+		}
+		return n
+	}
+	if n.Anchor != "" {
+		held[n] = true
+	}
+	for _, child := range n.Content {
+		if alias := borrowed(child, held); alias != nil {
+			return alias
+		}
+	}
+	return nil
+}
+
+// mapping refuses a document that is not one, or that states a key twice.
+func mapping(root *yaml.Node, where string) error {
+	if root.Kind != yaml.MappingNode {
+		return rejectionf("%s is a %s, and a file states its keys as a mapping", where, kindName(root))
+	}
+	return statedOnce(root, where)
+}
+
+// document reads the one YAML document a file of criteria or of results holds.
+//
+// Such a file is one list about one task, so a second document is refused rather
+// than ignored. A decoder reads the first and stops, and nothing would say the
+// rest had been skipped -- which is the silence an unknown key is refused for.
 func document(data []byte, src string) (*yaml.Node, error) {
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	var doc yaml.Node
@@ -332,8 +440,7 @@ func document(data []byte, src string) (*yaml.Node, error) {
 	var next yaml.Node
 	switch err := dec.Decode(&next); {
 	case err == nil:
-		return nil, rejectionf("%s holds more than one YAML document, and only the first would be read: state a list under %s: instead",
-			src, tasksKey)
+		return nil, rejectionf("%s holds more than one YAML document, and only the first would be read: state the whole list in one", src)
 	case !errors.Is(err, io.EOF):
 		return nil, rejectionf("%s does not read as YAML: %s", src, unreadable(err))
 	}
@@ -341,10 +448,7 @@ func document(data []byte, src string) (*yaml.Node, error) {
 		return nil, rejectionf("%s states nothing", src)
 	}
 	root := doc.Content[0]
-	if root.Kind != yaml.MappingNode {
-		return nil, rejectionf("%s is a %s, and a file states its keys as a mapping", src, kindName(root))
-	}
-	if err := statedOnce(root, src); err != nil {
+	if err := mapping(root, src); err != nil {
 		return nil, err
 	}
 	return root, nil
