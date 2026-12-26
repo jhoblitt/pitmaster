@@ -1163,8 +1163,15 @@ sync    no shipment recorded
 ```
 
 Merged work nobody has accepted is not on the list, though `start` takes it:
-that is how somebody takes it over to accept it. `status` is where to look for
-it.
+that is how somebody takes it over to accept it. Where a task waits for that
+acceptance, `next` names the merged work under the list, with the task that
+waits, if the task is more urgent than everything listed or waits for nothing
+else. What helps there is not to start the next line of the list but to take the
+merged work up with `start` and accept it with `close`. Where somebody withdrew
+an earlier acceptance the line says who and why, since the work may have to be
+reworked first. Where nobody wrote its criteria the line says `no criteria`, and
+`start` and `close` both refuse it until they are written. `status` lists all
+merged work nobody has accepted, waited for or not.
 
 A pitmaster older than `next` refuses a log that holds a priority, as below for
 a removal.
@@ -1635,9 +1642,12 @@ freshness:
 written; `inherited_from` names the task the first comes from where that is
 another. `left_out` holds the tasks that could start and give way to one they
 conflict with, which `conflicts_with` names: a task on the list, or a more
-urgent one that is not on it because a conflict holds it too. `held`, there only
-when `tasks` is empty, holds the ones nearest to a start, in `status`'s own
-keys. `waived` on a task names the refusals an override already covers.
+urgent one that is not on it because a conflict holds it too. `unaccepted` holds
+the merged work to accept, with the tasks in `waited_for_by`, `no_criteria`
+where nothing is written down to accept it by, and any `acceptance_withdrawn` as
+`show` has it. `held`, there only when `tasks` is empty, holds the ones nearest
+to a start, in `status`'s own keys. `waived` on a task names the refusals an
+override already covers.
 
 `history --output yaml` is the events. Each carries the task, its `kind`, its
 `actor`, the `event` id that is the trailer of the commit that appended it, and

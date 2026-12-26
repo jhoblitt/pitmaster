@@ -180,6 +180,38 @@ var _ = Describe("prioritize and next", func() {
 			Expect(ok("show", "side", "--output", "text")).NotTo(ContainSubstring("hold up"))
 		})
 
+		It("names merged work that a more urgent task waits for, and who withdrew its acceptance", func() {
+			l, err := task.OpenLog(repo, task.BranchRef(task.DefaultBranch))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(l.AppendAt(l.Tip(), task.Event{Task: "base", Kind: task.Shipped, Actor: task.SyncActor, Reason: "o/r#1 merged"})).To(Succeed())
+			const (
+				heading = "\n\nmerged, to be taken up with start and accepted with close, or reworked where the acceptance was withdrawn\n"
+				line    = "  base  90  the base  for urgent, its own is 0  waited for by urgent"
+			)
+			Expect(ok("next", "--limit", "1")).To(HavePrefix("side  20  the side road" + heading + line + "\n\norigin"))
+
+			ok("start", "base")
+			Expect(ok("next")).NotTo(ContainSubstring("to be accepted"))
+			ok("close", "base", "--attest", "c=read")
+			ok("retract", "base", "--reason", "it leaks")
+			ok("stop", "base", "--reason", "sam will")
+			Expect(ok("next")).To(ContainSubstring(line + "  acceptance withdrawn by dana: \"it leaks\"\n"))
+			Expect(ok("next", "--output", "yaml")).To(ContainSubstring(`unaccepted:
+  - id: base
+    title: the base
+    tags:
+      unit: a
+    priority: 0
+    effective_priority: 90
+    inherited_from: urgent
+    waited_for_by:
+      - urgent
+    acceptance_withdrawn:
+      actor: dana
+      reason: it leaks
+`))
+		})
+
 		It("is one document for a program", func() {
 			got := ok("next", "--output", "yaml")
 			Expect(got).To(HavePrefix(`tasks:

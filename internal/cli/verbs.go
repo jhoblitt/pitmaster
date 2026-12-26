@@ -874,6 +874,11 @@ criteria are written, nobody holds it, it is not done or removed, and nothing it
 conflicts with is in progress. next and start ask one function, so what the one
 lists the other takes. The exception is work that has merged. start lets somebody
 take that over to accept it, and next leaves it out, there being nothing to do.
+It is named under the list where a task waits for its acceptance, if that task is
+more urgent than everything listed or waits for nothing else: take it up with
+start and accept it with close. The line says what waits, who withdrew an earlier
+acceptance and why, as the work may have to be reworked first, and where there
+are no criteria, which both verbs ask for.
 
 The list can be started as a whole. Of two startable tasks that conflict, the one
 that sorts first is on it, and the other is under it, by name, with the task that
@@ -915,9 +920,9 @@ the board can each be told to start one task: pull first, and push after a start
 Two starts through one repository cannot both land, and the one that lost runs
 next again.
 
---output yaml is the same list for a program: tasks, left_out and held, each task
-with its priority, effective_priority and inherited_from. It writes nothing and
-needs no actor.`,
+--output yaml is the same list for a program: tasks, left_out, unaccepted and
+held, the tasks of the first three with their priority, effective_priority and
+inherited_from. It writes nothing and needs no actor.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			opts, err := nextOpts(cmd, v)
