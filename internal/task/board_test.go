@@ -16,7 +16,7 @@ var _ = Describe("the board", func() {
 			b := task.Fold([]task.Event{added("T-9", "the first")})
 			err := b.Validate([]task.Event{added("t-9", "the second")})
 			Expect(err).To(MatchError(ContainSubstring("already holds T-9")))
-			Expect(err).To(MatchError(ContainSubstring("an update is depend, criteria or tag")))
+			Expect(err).To(MatchError(ContainSubstring("an update is depend, conflict, criteria or tag")))
 		})
 
 		It("refuses a dependency on a task the board does not hold", func() {

@@ -547,7 +547,7 @@ func (w *working) add(e *Event) error {
 		// Case-insensitively: `t-9` and `T-9` are one task, and a board may not
 		// hold both. The spelling already on the board is named, because the
 		// difference between the two is the whole of what somebody has to see.
-		return fmt.Errorf("the board already holds %s, so adding %s would be a second task with one id: an update is depend, criteria or tag",
+		return fmt.Errorf("the board already holds %s, so adding %s would be a second task with one id: an update is depend, conflict, criteria or tag",
 			held.ID, def.ID)
 	}
 	for _, on := range def.Dependencies {

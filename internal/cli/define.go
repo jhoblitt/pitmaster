@@ -14,15 +14,16 @@ import (
 )
 
 // The verbs that write what a task IS: its id, its title, its tags, what it
-// depends on, and the acceptance criteria that say what finishing it means.
+// depends on, what it conflicts with, and the acceptance criteria that say what
+// finishing it means.
 // Where it stands is the other half, and it is in verbs.go.
 //
 // Each of them composes events and hands the whole batch to task.Define, which
 // judges it against the board and appends it under one compare-and-swap. That
 // is what makes a call atomic: `depend S2 --on S1 --on S3` writes both edges or
 // neither, and a file of three hundred tasks whose last one is malformed writes
-// none of them. `depend` is the exception and hands its event to task.Depend
-// instead, for the one reason below.
+// none of them. `depend` and `conflict` are the exceptions and hand their events
+// to task.Depend and task.Conflict instead, for the one reason below.
 //
 // What is wrong with a DEFINITION is never a gate's answer. Whether a task may
 // be started or accepted is a question about where it stands, asked at the
@@ -31,10 +32,10 @@ import (
 // override should be able to wave through, so it is an error and the exit code
 // is 2 (task/board.go, ErrRejected; exit.go).
 //
-// `depend` alone asks both. The edge it writes is judged as a definition like
-// any other, and then a gate answers for the edge arriving on work that has
-// already begun -- which is a question about where the task stands and so
-// forceable, where everything above it is not (task/gate.go, Depend).
+// Those two alone ask both. What one writes is judged as a definition like any
+// other, and then a gate answers for its arriving on work that has already begun
+// -- which is a question about where the task stands and so forceable, where
+// everything above it is not (task/gate.go, Depend, Conflict).
 //
 // Every one of them takes --reason, and none of them requires it. An event
 // names the task, what happened, who did it and WHY, and the reason the
@@ -57,11 +58,11 @@ func newAddCmd(v *viper.Viper) *cobra.Command {
 		Short: "put a task on the board",
 		Long: `add brings a task into existence, with its id and its title.
 
-Capture costs one command and never a pull request. What the task depends on
-and what finishing it means are the depend, criteria and tag verbs, each its
-own recorded act, and until criteria exist the task is a draft the board shows
-rather than something nobody wrote down. --tag <key>=<value> states a tag at
-the same time, repeatable.
+Capture costs one command and never a pull request. What the task depends on,
+what it conflicts with and what finishing it means are the depend, conflict,
+criteria and tag verbs, each its own recorded act, and until criteria exist the
+task is a draft the board shows rather than something nobody wrote down.
+--tag <key>=<value> states a tag at the same time, repeatable.
 
 -f reads a file instead, holding one task:
 
@@ -70,6 +71,7 @@ the same time, repeatable.
   tags:
     unit: T
   dependencies: [T-7]
+  conflicts: [V-28]
   criteria:
     - name: shard-sum
       text: the shard column sums all 32 shards
@@ -81,9 +83,15 @@ the three-hundredth entry leaves nothing written, and the refusal names which
 entry it was. An unknown key is refused rather than ignored, and so is one stated
 twice.
 
+A dependency names a task the board holds or one listed above it. A conflict may
+name one listed below it as well, neither of the two going first, and stating it
+on both of them states it once. Conflicts are written as events of their own
+behind the tasks, as the conflict verb writes them.
+
 The content is recorded and the path is not, so editing the file afterwards
 changes nothing and feeding the same one again is a duplicate-id error rather
-than an update. An update is depend, undepend, criteria, tag or untag.
+than an update. An update is depend, undepend, conflict, unconflict, criteria,
+tag or untag.
 
 Ids are compared case-insensitively: a board that holds T-9 may not also hold
 t-9, and the spelling given here is the one everything echoes back. A removed
@@ -103,15 +111,10 @@ what brings it back.`,
 			if err != nil {
 				return err
 			}
-			why := reason(v)
-			events := make([]task.Event, 0, len(defs))
-			for _, def := range defs {
-				// One reason for the batch: a file of forty tasks is one act
-				// somebody took for one reason, and forty sentences typed at a
-				// command line would be the same sentence forty times.
-				events = append(events, task.AddEvent(def, who, why))
-			}
-			if err := task.Define(l, d, events...); err != nil {
+			// One reason for the batch: a file of forty tasks is one act somebody
+			// took for one reason, and forty sentences typed at a command line
+			// would be the same sentence forty times.
+			if err := task.Define(l, d, task.AddEvents(defs, who, reason(v))...); err != nil {
 				if len(defs) == 1 {
 					// Every message the board makes about one task names it,
 					// so a prefix here would say the id a third time.
@@ -186,10 +189,10 @@ func addition(defs []task.Def) string {
 
 // newDependCmd makes a task wait for another.
 //
-// It is the one definition verb that asks a gate, which is why it does not go
-// through task.Define: what a task depends on is part of what it IS, and an
-// edge arriving on work that has already begun is a question about where the
-// task stands (task/gate.go, Depend).
+// It asks a gate, which is why it does not go through task.Define: what a task
+// depends on is part of what it IS, and an edge arriving on work that has
+// already begun is a question about where the task stands (task/gate.go,
+// Depend).
 func newDependCmd(v *viper.Viper) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "depend <id> --on <other>",
@@ -227,7 +230,7 @@ declaring it.`,
 			if err != nil {
 				return err
 			}
-			on, err := edges(cmd)
+			on, err := edges(cmd, "on", "the dependency is on")
 			if err != nil {
 				return err
 			}
@@ -279,7 +282,7 @@ changes nothing is a mistyped id nearly every time.`,
 			if err != nil {
 				return err
 			}
-			on, err := edges(cmd)
+			on, err := edges(cmd, "on", "the dependency is on")
 			if err != nil {
 				return err
 			}
@@ -301,18 +304,130 @@ changes nothing is a mistyped id nearly every time.`,
 	return cmd
 }
 
-// edges is the dependencies a call names, which both edge verbs read the same
-// way. They no longer share a body: depend asks a gate and undepend does not,
-// so what they have in common is this argument and not the act.
-func edges(cmd *cobra.Command) ([]string, error) {
-	on, err := repeated(cmd, "on")
+// newConflictCmd keeps two tasks from being in progress together.
+//
+// It asks a gate as depend does and goes to task.Conflict for the same reason.
+func newConflictCmd(v *viper.Viper) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "conflict <id> --with <other>",
+		Short: "keep two tasks from being in progress together",
+		Long: `conflict records that two tasks may not be in progress at the same time.
+
+It is for two tasks that change the same code. Neither waits for the other, so
+either may go first, and while one is in progress start refuses the other as
+conflict:<id>. The board shows the one held as blocked, and says by what. That
+ends when the task in progress is closed, when its work merges, or when stop
+gives it back; one whose acceptance is retracted is in progress again and holds
+the other again. A task whose own work has merged is not held: starting it is how
+finished work comes to be accepted.
+
+A conflict is symmetric. It is declared once, on either of the two, and show and
+history carry it on both; unconflict drops it from either. It is not a
+dependency: it makes no cycle, and it does not keep a task from being removed.
+
+--with is repeatable, and every conflict it names is written in one act: either
+all of them or none. A conflict of a task with itself, with an id the board does
+not hold, or one the two already have is an error, and so is one where either of
+the two was removed.
+
+Between two tasks that are both in progress it is refused, as violated:<other>:
+what it forbids is already so. --force <why> waives that and records the
+override, which leaves the task marked !forced. Both stay in progress, and the
+next start of either meets the conflict like any other. The other way past is to
+stop one of them first.
+
+Two starts at the same moment through one repository cannot both land. Two
+clones can each start one, and neither sees the other's until one of them pulls:
+the board is a branch, and a copy knows what it last took.`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			id := args[0]
+			who, err := actor(v)
+			if err != nil {
+				return err
+			}
+			with, err := edges(cmd, "with", "the conflict is with")
+			if err != nil {
+				return err
+			}
+			force, err := forced(cmd)
+			if err != nil {
+				return err
+			}
+			l, d, err := opened(v)
+			if err != nil {
+				return err
+			}
+			b := d.Board()
+			waived, err := task.Conflict(l, d, id, with, who, reason(v), force)
+			if err != nil {
+				return err
+			}
+			out := cmd.OutOrStdout()
+			override(out, b, id, waived, force)
+			fmt.Fprintf(out, "%s now conflicts with %s\n", defined(b, id), named(b, with))
+			return nil
+		},
+	}
+	cmd.Flags().StringArray("with", nil, "a task it may not be in progress beside, repeatable")
+	addReasonFlag(cmd)
+	addForceFlag(cmd)
+	return cmd
+}
+
+// newUnconflictCmd drops a conflict.
+func newUnconflictCmd(v *viper.Viper) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "unconflict <id> --with <other>",
+		Short: "drop a conflict, as its own recorded act",
+		Long: `unconflict lets two tasks be in progress together again.
+
+Either of the two may be named first, whichever the conflict was declared on:
+there is one conflict and dropping it drops it for both. --with is repeatable.
+
+Nothing is erased, as with undepend: the event that declared the conflict stays
+in the log. One the two do not have is an error, an act that changes nothing
+being a mistyped id nearly every time. It works on a removed task.`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			id := args[0]
+			who, err := actor(v)
+			if err != nil {
+				return err
+			}
+			with, err := edges(cmd, "with", "the conflict is with")
+			if err != nil {
+				return err
+			}
+			l, d, err := opened(v)
+			if err != nil {
+				return err
+			}
+			b := d.Board()
+			if err := task.Define(l, d, task.UnconflictEvent(id, with, who, reason(v))); err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "%s no longer conflicts with %s\n", defined(b, id), named(b, with))
+			return nil
+		},
+	}
+	cmd.Flags().StringArray("with", nil, "a task to drop the conflict with, repeatable")
+	addReasonFlag(cmd)
+	return cmd
+}
+
+// edges is the other tasks a call names under a repeated flag, which the verbs
+// that relate two tasks all read the same way. subject finishes the sentence a
+// call that named none is refused with.
+func edges(cmd *cobra.Command, flag, subject string) ([]string, error) {
+	ids, err := repeated(cmd, flag)
 	if err != nil {
 		return nil, err
 	}
-	if len(on) == 0 {
-		return nil, usagef("--on names the task the dependency is on, and none was given")
+	if len(ids) == 0 {
+		return nil, usagef("--%s names the task %s, and none was given", flag, subject)
 	}
-	return on, nil
+	return ids, nil
 }
 
 // newCriteriaCmd says what finishing a task means.
@@ -551,7 +666,7 @@ Nothing is erased either way -- the event that set the tag stays in the log.`,
 func reason(v *viper.Viper) string { return strings.TrimSpace(v.GetString("reason")) }
 
 // addReasonFlag gives a definition verb the flag that records why, so that one
-// wording and one environment variable serve all six.
+// wording and one environment variable serve all of them.
 func addReasonFlag(cmd *cobra.Command) {
 	cmd.Flags().String("reason", "", "why this was done, recorded on the event (PITMASTER_REASON)")
 }

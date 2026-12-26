@@ -61,6 +61,7 @@ func writeBrief(w io.Writer, b task.Board, id string) {
 
 	writeCriteria(w, b, named, def, declared)
 	writeDependencies(w, b, named, def)
+	writeConflicts(w, b, def)
 	writeExceptions(w, b, named)
 }
 
@@ -161,6 +162,27 @@ func writeDependencies(w io.Writer, b task.Board, id string, def task.Def) {
 	}
 }
 
+// writeConflicts writes the tasks this one may not be in progress beside, each
+// with where it stands: the one in progress is the one that holds this task, and
+// the start gate names it below. It writes nothing for a task with no conflict,
+// as the brief writes no tags line for one with no tags.
+func writeConflicts(w io.Writer, b task.Board, def task.Def) {
+	if len(def.Conflicts) == 0 {
+		return
+	}
+	fmt.Fprintf(w, "\nconflicts\n")
+	for _, with := range def.Conflicts {
+		fmt.Fprintf(w, "  %s  %s\n", task.Safe(with), statusName(b.Status(with)))
+	}
+	if beside := b.Beside(def.ID); len(beside) > 0 {
+		named := make([]string, 0, len(beside))
+		for _, with := range beside {
+			named = append(named, task.Safe(with))
+		}
+		fmt.Fprintf(w, "in progress beside  %s\n", strings.Join(named, ", "))
+	}
+}
+
 // writeExceptions writes the overrides that still stand and what each gate
 // refuses as things are. A refusal is printed with the name an override records
 // it under, so forcing past one is a copy rather than a guess.
@@ -180,10 +202,13 @@ func writeDependencies(w io.Writer, b task.Board, id string, def task.Def) {
 // `start:blocked:D-1` against `close:blocked:D-1` by eye to work out which gate
 // an exception had reached.
 //
-// A `violated` override is never in the first list. Its refusal is about an
-// edge somebody is about to declare, which no reading of a board can raise, so
-// nothing here reports what `depend --force` waived -- `history` does, and the
+// A `violated` override is never in the first list. Its refusal is about an edge
+// or a conflict somebody is about to declare, which no reading of a board can
+// raise, so nothing here reports what `depend --force` or `conflict --force`
+// waived -- `history` does, and the
 // row's `!forced` says the state rests on one (task/gate.go, RefusalViolated).
+// Nor is a `conflict` or a `claimed` one, which covered a start that has landed
+// (task/gate.go, Unlapsed).
 func writeExceptions(w io.Writer, b task.Board, id string) {
 	if standing := task.Unlapsed(b, id); len(standing) > 0 {
 		fmt.Fprintf(w, "\noverrides that still stand\n")
@@ -215,6 +240,9 @@ func writeExceptions(w io.Writer, b task.Board, id string) {
 func reach(name string) string {
 	if task.Carries(name) {
 		return "carries to every gate that asks"
+	}
+	if strings.HasPrefix(name, string(task.RefusalUncovered)+":") {
+		return "asked again at every close"
 	}
 	return "asked again at every gate"
 }

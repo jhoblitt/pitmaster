@@ -53,7 +53,7 @@ import (
 // with a tag this list does not name is refused here, which is the safe
 // direction and says the key by name.
 var (
-	taskKeys      = []string{"id", "title", "tags", "dependencies", "criteria"}
+	taskKeys      = []string{"id", "title", "tags", "dependencies", "conflicts", "criteria"}
 	criterionKeys = []string{"name", "text", "command"}
 	resultKeys    = []string{"criterion", "tree", "data"}
 )

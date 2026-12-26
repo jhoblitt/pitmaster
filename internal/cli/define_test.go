@@ -277,7 +277,7 @@ criteria:
 				}
 			},
 			Entry("a misspelled task key", "id: T-9\ntitel: the third\n",
-				`"titel"`, "line 2", "id, title, tags, dependencies, criteria"),
+				`"titel"`, "line 2", "id, title, tags, dependencies, conflicts, criteria"),
 			Entry("a misspelled criterion key",
 				"id: T-9\ntitle: t\ncriteria:\n  - name: done\n    txt: it is done\n",
 				`"txt"`, "criterion 1", "name, text, command"),
@@ -351,7 +351,7 @@ criteria:
 			got := invoke(args("add", "-f", path)...)
 			Expect(got.code).To(Equal(2), "error: %v", got.err)
 			Expect(got.err.Error()).To(ContainSubstring("already holds T-9"))
-			Expect(got.err.Error()).To(ContainSubstring("an update is depend, criteria or tag"))
+			Expect(got.err.Error()).To(ContainSubstring("an update is depend, conflict, criteria or tag"))
 			Expect(tip()).To(Equal(before))
 		})
 
