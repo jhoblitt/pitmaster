@@ -529,7 +529,9 @@ duplicate-id error rather than an update; an update is `depend`, `criteria` or
 
 **An unknown key is refused**, for the reason a configuration reader refuses
 one: a misspelled key that is silently ignored leaves a field empty and nobody
-notices.
+notices. **So is a key one mapping states twice**, in every file a verb reads.
+Two lists of tasks joined end to end are a mapping with two `tasks:` keys, and
+taking either would drop the other's tasks in silence.
 
 `show` emits YAML, including derived fields — `state`, each dependency's state,
 and each criterion's `obligation` — which `add` will not accept, so the output

@@ -572,11 +572,11 @@ log and the branch, not about any task on them.
 dependencies and criteria. An entry needs an `id`; `title`, `tags`,
 `dependencies` and `criteria` are optional, a criterion needs a `name` and
 `text` and may carry a `command`, and a key none of those names is refused
-rather than ignored. A list is validated whole and written whole: a defect on
-the three-hundredth entry leaves nothing written, and the refusal names the
-entry. A single task is the same keys at the top of the file with no `tasks:`
-over them — `id: V33`, `title: the verdict function`, and so on — which is the
-shape `show --spec` writes.
+rather than ignored, as is one stated twice. A list is validated whole and
+written whole: a defect on the three-hundredth entry leaves nothing written, and
+the refusal names the entry. A single task is the same keys at the top of the
+file with no `tasks:` over them — `id: V33`, `title: the verdict function`, and
+so on — which is the shape `show --spec` writes.
 
 ```console
 $ cat > tasks.yaml <<'YAML'

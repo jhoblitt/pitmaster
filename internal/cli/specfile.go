@@ -344,7 +344,44 @@ func document(data []byte, src string) (*yaml.Node, error) {
 	if root.Kind != yaml.MappingNode {
 		return nil, rejectionf("%s is a %s, and a file states its keys as a mapping", src, kindName(root))
 	}
+	if err := statedOnce(root, src); err != nil {
+		return nil, err
+	}
 	return root, nil
+}
+
+// statedOnce refuses a key that any mapping of a file holds twice, however far
+// down it is.
+//
+// YAML allows no such mapping, and the decoder says so of the ones it decodes.
+// The keys that hold a list are read off the nodes instead (mappingKey), and there
+// the first of two lists would be taken and the second dropped with nothing said,
+// which is what two files joined end to end are.
+func statedOnce(n *yaml.Node, src string) error {
+	if n.Kind == yaml.MappingNode {
+		lines := make(map[string]int, len(n.Content)/2)
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			key := n.Content[i]
+			name := key
+			if name.Kind == yaml.AliasNode {
+				name = name.Alias
+			}
+			if name.Kind != yaml.ScalarNode {
+				continue
+			}
+			if first, stated := lines[name.Value]; stated {
+				return rejectionf("%s holds the key %s twice, on line %d and again on line %d, where a key is stated once",
+					src, task.Shown(name.Value), first, key.Line)
+			}
+			lines[name.Value] = key.Line
+		}
+	}
+	for _, child := range n.Content {
+		if err := statedOnce(child, src); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // sequence is the entries a list key holds, refusing a key that holds

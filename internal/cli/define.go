@@ -78,7 +78,8 @@ the same time, repeatable.
 or a list of them under tasks:, which is how a planning session puts forty on
 the board at once. A list is validated whole and written whole: a defect on
 the three-hundredth entry leaves nothing written, and the refusal names which
-entry it was. An unknown key is refused rather than ignored.
+entry it was. An unknown key is refused rather than ignored, and so is one stated
+twice.
 
 The content is recorded and the path is not, so editing the file afterwards
 changes nothing and feeding the same one again is a duplicate-id error rather
