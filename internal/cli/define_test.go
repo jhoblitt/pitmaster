@@ -414,7 +414,7 @@ title: the fourth
 				}
 			},
 			Entry("a misspelled task key", "id: T-9\ntitel: the third\n",
-				`"titel"`, "line 2", "id, title, tags, dependencies, conflicts, criteria"),
+				`"titel"`, "line 2", "id, title, tags, dependencies, conflicts, priority, criteria"),
 			Entry("a misspelled criterion key",
 				"id: T-9\ntitle: t\ncriteria:\n  - name: done\n    txt: it is done\n",
 				`"txt"`, "criterion 1", "name, text, command"),

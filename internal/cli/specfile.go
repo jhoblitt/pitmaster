@@ -53,7 +53,7 @@ import (
 // with a tag this list does not name is refused here, which is the safe
 // direction and says the key by name.
 var (
-	taskKeys      = []string{"id", "title", "tags", "dependencies", "conflicts", "criteria"}
+	taskKeys      = []string{"id", "title", "tags", "dependencies", "conflicts", priorityKey, "criteria"}
 	criterionKeys = []string{"name", "text", "command"}
 	resultKeys    = []string{"criterion", "tree", "data"}
 )
@@ -68,6 +68,10 @@ const (
 	criteriaKey = "criteria"
 	resultsKey  = "results"
 )
+
+// priorityKey is the one key of a task that is read here and not by the decoder
+// (readPriority).
+const priorityKey = "priority"
 
 // taskKey is the key a file may NOT carry: every verb that acts on a task
 // names it as a positional argument and -f supplies the rest, so a task named
@@ -517,10 +521,15 @@ func readTask(n *yaml.Node, where string) (task.Def, error) {
 			}
 		}
 	}
+	priority, err := readPriority(n, where)
+	if err != nil {
+		return task.Def{}, err
+	}
 	var def task.Def
 	if err := n.Decode(&def); err != nil {
 		return task.Def{}, rejectionf("%s does not read: %s", where, unreadable(err))
 	}
+	def.Priority = priority
 	if strings.TrimSpace(def.ID) == "" {
 		return task.Def{}, rejectionf("%s names no id, and a task goes on the board under one", where)
 	}
@@ -528,6 +537,33 @@ func readTask(n *yaml.Node, where string) (task.Def, error) {
 		return task.Def{}, rejectionf("%s (%s) states no title", where, task.Safe(def.ID))
 	}
 	return def, nil
+}
+
+// readPriority reads the priority a task mapping states, and 0 where it states
+// none.
+//
+// The decoder is not asked. It takes a fraction for the whole number under it and
+// a key with no value for 0, and neither is what somebody wrote.
+func readPriority(n *yaml.Node, where string) (int64, error) {
+	value, stated := mappingKey(n, priorityKey)
+	if !stated {
+		return 0, nil
+	}
+	if value.Kind == yaml.AliasNode {
+		value = value.Alias
+	}
+	if value.Kind != yaml.ScalarNode {
+		return 0, rejectionf("%s states a %s for its %s, and it is a whole number", where, kindName(value), priorityKey)
+	}
+	// A quoted number is text, which every other reader of the file takes it for.
+	if value.ShortTag() == "!!str" {
+		return 0, rejectionf("%s states the text %s for its %s, and it is a whole number", where, task.Shown(value.Value), priorityKey)
+	}
+	priority, err := task.ParsePriority(value.Value)
+	if err != nil {
+		return 0, rejectionf("%s: %w", where, err)
+	}
+	return priority, nil
 }
 
 // readCriterion reads one criterion mapping.

@@ -63,7 +63,8 @@ Capture costs one command and never a pull request. What the task depends on,
 what it conflicts with and what finishing it means are the depend, conflict,
 criteria and tag verbs, each its own recorded act, and until criteria exist the
 task is a draft the board shows rather than something nobody wrote down.
---tag <key>=<value> states a tag at the same time, repeatable.
+--tag <key>=<value> states a tag at the same time, repeatable, and --priority <n>
+its priority, which is 0 for a task nobody gives one.
 
 -f reads a file instead, holding one task:
 
@@ -73,6 +74,7 @@ task is a draft the board shows rather than something nobody wrote down.
     unit: T
   dependencies: [T-7]
   conflicts: [V-28]
+  priority: 10
   criteria:
     - name: shard-sum
       text: the shard column sums all 32 shards
@@ -89,13 +91,14 @@ is one stated twice.
 Order does not matter. A dependency or a conflict names any task the board holds
 or the file states, above it or below. Dependencies that close a loop are
 refused, naming it. A conflict stated on both of its tasks is one conflict.
-Conflicts are written as events of their own, as the conflict verb writes them,
-each ahead of the task that states it.
+Priorities and conflicts are written as events of their own, as the prioritize
+and conflict verbs write them: a conflict ahead of the task that states it, a
+priority behind.
 
 The content is recorded and the path is not, so editing the file afterwards
 changes nothing and feeding the same one again is a duplicate-id error rather
-than an update. An update is depend, undepend, conflict, unconflict, criteria,
-tag or untag.
+than an update. An update is depend, undepend, conflict, unconflict, prioritize,
+criteria, tag or untag.
 
 Ids are compared case-insensitively: a board that holds T-9 may not also hold
 t-9, and the spelling given here is the one everything echoes back. A removed
@@ -138,6 +141,7 @@ what brings it back.`,
 	flags := cmd.Flags()
 	flags.StringP("file", "f", "", "a file stating one task or a list of them under tasks:, in each YAML document it holds, or - for standard input")
 	flags.StringArray("tag", nil, "<key>=<value> to label the task with, repeatable")
+	flags.String("priority", "0", "the task's priority, a whole number, a higher one being more urgent")
 	addReasonFlag(cmd)
 	return cmd
 }
@@ -180,6 +184,8 @@ func added(v *viper.Viper, cmd *cobra.Command, args []string) (statement, error)
 		return statement{}, usagef("add reads the task from %s, so the id and title given here would be ignored", src)
 	case src != "" && len(tags) > 0:
 		return statement{}, usagef("add reads the task from %s, its tags included, so --tag would be ignored", src)
+	case src != "" && cmd.Flags().Changed("priority"):
+		return statement{}, usagef("add reads the task from %s, its priority included, so --priority would be ignored", src)
 	case src != "":
 		return readTasks(src, cmd.InOrStdin())
 	case len(args) < 2:
@@ -196,7 +202,11 @@ func added(v *viper.Viper, cmd *cobra.Command, args []string) (statement, error)
 	if err != nil {
 		return statement{}, err
 	}
-	return statement{defs: []task.Def{{ID: id, Title: title, Tags: labels}}}, nil
+	urgency, err := priority(cmd, "priority")
+	if err != nil {
+		return statement{}, err
+	}
+	return statement{defs: []task.Def{{ID: id, Title: title, Tags: labels, Priority: urgency}}}, nil
 }
 
 // addition is what an add that landed says: the task and its title, or the
@@ -454,6 +464,72 @@ func edges(cmd *cobra.Command, flag, subject string) ([]string, error) {
 		return nil, usagef("--%s names the task %s, and none was given", flag, subject)
 	}
 	return ids, nil
+}
+
+// newPrioritizeCmd says how much a task matters beside the others.
+func newPrioritizeCmd(v *viper.Viper) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "prioritize <id> --to <n>",
+		Short: "set a task's priority, which orders what next lists",
+		Long: `prioritize sets how much a task matters beside the others.
+
+--to is a whole number, and a higher one is more urgent. A task nobody gave a
+priority has 0, so a negative one puts a task behind all of those. It replaces
+what the task had, and what it was before stays in the log with who set it and
+why.
+
+It is what next sorts by, and nothing else: no gate reads it, and a task of a low
+priority starts like any other. What an urgent task waits for need not be raised
+by hand. next counts a task as the highest among itself and everything waiting
+for it.`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			id := args[0]
+			who, err := actor(v)
+			if err != nil {
+				return err
+			}
+			if !cmd.Flags().Changed("to") {
+				return usagef("--to is required: it is the priority the task gets")
+			}
+			to, err := priority(cmd, "to")
+			if err != nil {
+				return err
+			}
+			l, d, err := opened(v)
+			if err != nil {
+				return err
+			}
+			if err := task.Define(l, d, task.PriorityEvent(id, to, who, reason(v))); err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "set the priority of %s to %d\n", defined(d.Board(), id), to)
+			return nil
+		},
+	}
+	cmd.Flags().String("to", "", "the priority, a whole number, a higher one being more urgent")
+	addReasonFlag(cmd)
+	return cmd
+}
+
+// priority reads the priority a flag states, and 0 where it was not given.
+//
+// It is read off the flag and not through viper: a PITMASTER_PRIORITY left in an
+// environment would give one to every task added there, with nothing on the
+// command line to say so.
+func priority(cmd *cobra.Command, name string) (int64, error) {
+	text, err := cmd.Flags().GetString(name)
+	if err != nil {
+		return 0, fmt.Errorf("reading --%s: %w", name, err)
+	}
+	if !cmd.Flags().Changed(name) {
+		return 0, nil
+	}
+	n, err := task.ParsePriority(text)
+	if err != nil {
+		return 0, usagef("--%s: %w", name, err)
+	}
+	return n, nil
 }
 
 // newCriteriaCmd says what finishing a task means.

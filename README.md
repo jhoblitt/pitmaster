@@ -4,9 +4,9 @@
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/jhoblitt/pitmaster/badge)](https://scorecard.dev/viewer/?uri=github.com/jhoblitt/pitmaster)
 
 pitmaster tracks tasks in a git repository. A task's id, title, tags,
-dependencies, conflicts and acceptance criteria live in an append-only event log
-on a branch of that same repository; its status is folded from the log rather
-than stored anywhere. One binary, no server, no database.
+dependencies, conflicts, priority and acceptance criteria live in an append-only
+event log on a branch of that same repository; its status is folded from the log
+rather than stored anywhere. One binary, no server, no database.
 
 Use it where "done" has to mean somebody accepted the work. A merge says code
 landed, not that anyone judged it finished; a checklist in a file goes stale;
@@ -20,6 +20,8 @@ and a plan file that anything with a file write can edit is not a gate.
   every acceptance criterion is answered. Either gate can be waived with
   `--force <why>`, and every refusal it waives is recorded as its own act in the
   log.
+- **It says what to start next.** `next` lists the tasks that can be started
+  now, the most urgent first, so nobody has to work it out from the board.
 - **It does not run a criterion's command, and does not verify a result.**
   `exit: 0` is a value it stores, not a check it made. What judges evidence is
   a person reading it before closing, and `show` says which criteria a command
@@ -196,6 +198,20 @@ the claim is no longer what holds the task, and who accepted it, with the
 evidence and the reason, is in `history`. There are no flags that filter the
 board by state or by claimant: `--output yaml` carries both fields on every
 task, and a caller selects on them.
+
+`status` is for seeing where the work stands. What to start is a question of its
+own, and `next` answers it:
+
+```console
+$ pitmaster next
+db-schema  0  the events table gets a version column
+
+origin  no origin is configured, so this board has never left this copy
+sync    no shipment recorded
+```
+
+The first line is the task to start first. The number is its priority, which
+nobody has set here; "What to start next", below, is where one matters.
 
 Starting the blocked one is refused, by name:
 
@@ -570,14 +586,15 @@ log and the branch, not about any task on them.
 ### Forty tasks at once
 
 `add -f` reads one task, or a list under `tasks:`, each with its tags,
-dependencies, conflicts and criteria. An entry needs an `id`; `title`, `tags`,
-`dependencies`, `conflicts` and `criteria` are optional, a criterion needs a
-`name` and `text` and may carry a `command`, and a key none of those names is
-refused rather than ignored, as is one stated twice. A file is validated whole
-and written whole: a defect on the three-hundredth entry leaves nothing written,
-and the refusal names the entry. A single task is the same keys at the top of
-the file with no `tasks:` over them — `id: V33`, `title: the verdict function`,
-and so on — which is the shape `show --spec` writes.
+dependencies, conflicts, priority and criteria. An entry needs an `id` and a
+`title`; `tags`, `dependencies`, `conflicts`, `priority` and `criteria` are
+optional, a criterion needs a `name` and `text` and may carry a `command`, and a
+key none of those names is refused rather than ignored, as is one stated twice.
+A file is validated whole and written whole: a defect on the three-hundredth
+entry leaves nothing written, and the refusal names the entry. A single task is
+the same keys at the top of the file with no `tasks:` over them — `id: V33`,
+`title: the verdict function`, and so on — which is the shape `show --spec`
+writes.
 
 ```console
 $ cat > tasks.yaml <<'YAML'
@@ -922,6 +939,7 @@ the commit that appended it, so `git log pitmaster-state` is what dates one.
 A task is defined by events like any other fact about it, so changing one is a
 verb rather than an edit. Feeding `add -f` again is a duplicate id, and the
 refusal says which verbs do the job: `depend`, `conflict`, `criteria` or `tag`.
+`prioritize` is one more, under "What to start next".
 
 ```console
 $ pitmaster tag db-schema area=store --reason "it is the store unit's after all"
@@ -1072,6 +1090,76 @@ holds can stand as `ready`. `unconflict` does not bring the older pitmaster
 back: the conflict it drops stays in the log. A log that never held one reads as
 it always did.
 
+### What to start next
+
+`next` lists every task that can be started now, the first to start on top, and
+`prioritize` is how you say what matters:
+
+```console
+$ pitmaster prioritize api-docs --to 10 --reason "the release notes link to it"
+set the priority of api-docs to 10
+
+$ pitmaster next
+api-errors  10  the API returns a typed error body  for api-docs, its own is 0
+
+origin  as this copy last heard, 20 events unpublished: push publishes them
+sync    no shipment recorded
+```
+
+A priority is a whole number, a higher one is more urgent, and a task nobody
+gave one has 0. A negative one goes behind all of those. `add --priority` sets
+it with the task, and so does `priority:` in a file. No gate reads it: `start`
+takes a task of any priority.
+
+**What an urgent task waits for is urgent.** `api-docs` cannot start before
+`api-errors` is done, so `api-errors` counts as 10, and the line says whose
+number that is. The same goes for a task held by a conflict: if the work in
+progress that holds it waits for another task, that one has to be done first, so
+it counts as the held one does. Nothing has to be raised by hand. Tasks with
+equal numbers go in the order the board got them.
+
+**The list can be started as a whole.** Everything on it is something `start`
+takes, and no two of its tasks conflict: of two that do, the one that sorts
+first is listed and the other is named under the list with what keeps it off. So
+with one free slot start the first line, and with three the first three.
+`--limit <n>` cuts the list to that many.
+
+**A less urgent task gives way to a more urgent one it conflicts with**, even
+where that one is not on the list, as long as nothing but conflicts keeps it
+off: with work in progress, or with a task above it on the list. Started now,
+the lesser one would keep it waiting after that work ends. So it is named under
+the list too, with the task it gives way to, and no task on the list is in the
+way of a more urgent one that is otherwise free to start. With nothing else to
+start the slot is idle until the running work ends. Tasks with equal numbers do
+not give way like this. Nor does anything give way to a task that also waits for
+a dependency or for criteria, or that is held by work which cannot be accepted
+yet, because it has no criteria or itself waits for an unfinished task. `start`
+takes the lesser task all the same, and its brief says what it holds up.
+
+`--tag unit=api` lists the tasks of one unit. Conflicts and priorities are still
+judged over the whole board, so somebody working through another unit is not
+handed a task that conflicts with one of yours.
+
+**With nothing to start it says why**, and exits `0`:
+
+```console
+$ pitmaster next --tag unit=store
+nothing to start
+
+nearest to a start
+  db-schema  in_progress  the events table gets a version column  dana
+
+origin  as this copy last heard, 20 events unpublished: push publishes them
+sync    no shipment recorded
+```
+
+Merged work nobody has accepted is not on the list, though `start` takes it:
+that is how somebody takes it over to accept it. `status` is where to look for
+it.
+
+A pitmaster older than `next` refuses a log that holds a priority, as below for
+a removal.
+
 ### Taking a task off the board
 
 A task nobody is going to do is neither finished nor unfinished work. Closing it
@@ -1090,7 +1178,7 @@ $ pitmaster status
 1 of 6 accepted (17%)
 ██████████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
 0 merged and unaccepted, 3 in progress, 1 ready, 1 blocked, 0 draft
-origin   as this copy last heard, 21 events unpublished: push publishes them
+origin   as this copy last heard, 22 events unpublished: push publishes them
 sync     no shipment recorded
 removed  1 task
 ...
@@ -1323,7 +1411,7 @@ a task that merges nothing never enters it.
 |---|---|
 | `draft` | defined, but nothing yet says what finishing it means |
 | `blocked` | another task holds it: a dependency that is not done, or a task it conflicts with that is in progress |
-| `ready` | its dependencies are done, nothing it conflicts with is in progress, and nobody has claimed it |
+| `ready` | its dependencies are done, nothing it conflicts with is in progress, and nobody has claimed it; which ready task to start is `next`'s to say |
 | `in_progress` | somebody holds the claim |
 | `shipped` | the work merged and nobody has accepted it; `sync` alone records this, and only a task whose work merged is ever in it |
 | `done` | accepted against its criteria, until a `retract` takes it back out |
@@ -1379,10 +1467,11 @@ is derived rather than typed.
 
 `--output` chooses a rendering, and `yaml` and `text` are its only two values.
 `show` emits `yaml` by default, because a task read back is read by something;
-`status` and `history` render `text` by default, because the flood bar and the
-account of what happened are written for a person. Any other value is a usage
-error naming the two. `graph` has none: Mermaid and DOT are languages rather
-than renderings, and `--language` is what chooses between them.
+`status`, `next` and `history` render `text` by default, because the flood bar,
+the line to start and the account of what happened are written to be read as
+they are. Any other value is a usage error naming the two. `graph` has none:
+Mermaid and DOT are languages rather than renderings, and `--language` is what
+chooses between them.
 
 **Where a flag's value comes from.** The command line first, then
 `PITMASTER_<FLAG>` in the environment, then a `--config` file. The environment
@@ -1412,13 +1501,15 @@ reader cannot represent a repeated flag whose values may contain a comma.
 `--group` and `--forge` are repeated on the command line — `--group store
 --group api` — and a comma does **not** split one: `--group store,api` asks for
 a single group of that name, which nothing carries the tag for. In a config file
-they are a list, as above.
+they are a list, as above. `--priority`, `--to` and `--limit` are command line
+only as well: one left in the environment would rank every task added there, or
+cut every list short, with nothing to say so.
 
 ### What a caller parses
 
-Three documents, and this is their shape. `show <id>` is the one above, under
-"Reading a task"; the other two are here, because a caller is told to read them
-and nothing else showed them.
+Four documents, and this is their shape. `show <id>` is the one above, under
+"Reading a task"; the other three are here, because a caller is told to read
+them and nothing else showed them.
 
 `status --output yaml` is every task the board was asked about, flat and in id
 order, then the counts. It is flat on purpose: each task carries its own tags,
@@ -1433,6 +1524,7 @@ tasks:
     state: blocked
     tags:
       unit: api
+    priority: 10
     blocked_on:
       - api-errors
     defined: true
@@ -1461,12 +1553,12 @@ totals:
   forced: 0
   removed: 1
 freshness:
-  events: 35
+  events: 36
   origin:
     state: ahead
     local: e4ce9ef97f9fb1ded1c5b9fd6d9b4b55d668a505
     last_heard: dd18744862e8d927d155ee88d30c3dff593919ca
-    unpublished: 24
+    unpublished: 25
     untaken: 0
   sync:
     shipments: 0
@@ -1494,7 +1586,7 @@ which is the tip at the moment of the read and not whatever the branch holds by
 the time you parse this — several agents append to one board, so the two are
 different questions and this is the one you can act on. `last_heard` is the
 commit this copy last heard origin's branch was at: `dd18744…`, the tip `push`
-published twenty-four events ago.
+published twenty-five events ago.
 
 `sync.last_at` is the position of the last shipment in the log, counting from
 one, and zero where there is no shipment — so a `last_at` of zero means "none"
@@ -1502,6 +1594,41 @@ and never "the first event". `sync.last` names the task that shipment was
 against. `freshness.events` is how many events the read decoded, which for a
 whole log is its length; `totals` counts what `--tag` asked about, because
 how fresh the log is, is not a property of any task on it.
+
+`next --output yaml` is the list, and an empty one is `tasks: []`:
+
+```console
+$ pitmaster next --output yaml
+tasks:
+  - id: api-errors
+    title: the API returns a typed error body
+    tags:
+      area: server
+      unit: api
+    priority: 0
+    effective_priority: 10
+    inherited_from: api-docs
+freshness:
+  events: 36
+  origin:
+    state: ahead
+    local: e4ce9ef97f9fb1ded1c5b9fd6d9b4b55d668a505
+    last_heard: dd18744862e8d927d155ee88d30c3dff593919ca
+    unpublished: 25
+    untaken: 0
+  sync:
+    shipments: 0
+    last_at: 0
+    last: ""
+```
+
+`effective_priority` is what a task sorts by and `priority` its own, both always
+written; `inherited_from` names the task the first comes from where that is
+another. `left_out` holds the tasks that could start and give way to one they
+conflict with, which `conflicts_with` names: a task on the list, or a more
+urgent one that is not on it because a conflict holds it too. `held`, there only
+when `tasks` is empty, holds the ones nearest to a start, in `status`'s own
+keys. `waived` on a task names the refusals an override already covers.
 
 `history --output yaml` is the events. Each carries the task, its `kind`, its
 `actor`, the `event` id that is the trailer of the commit that appended it, and
@@ -1604,7 +1731,7 @@ $ pitmaster status --detail
 1 of 6 accepted (17%)
 ██████████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░
 0 merged and unaccepted, 3 in progress, 1 ready, 1 blocked, 0 draft
-origin   as this copy last heard, 24 events unpublished: push publishes them
+origin   as this copy last heard, 25 events unpublished: push publishes them
 sync     no shipment recorded
 removed  1 task
   api-v0  old clients still get the untyped error body  that client has moved off it
@@ -1637,7 +1764,7 @@ unfinished work after it had already been accepted. The seventh task the
 walkthrough added is the one it removed, and it is in none of those counts.
 
 Its `origin` line is the point of that line, demonstrated on the guide's own
-board: twenty-four events have been recorded since `push` ran, and nothing has
+board: twenty-five events have been recorded since `push` ran, and nothing has
 published one of them. Anybody reading the clone from the section above sees a
 two-task board that looks complete. `pitmaster push` is the only thing that
 changes that, and the line is the only thing that says it is owed.
@@ -1650,6 +1777,12 @@ means it: the trailer is one line anybody can copy.
 
 - Set `PITMASTER_ACTOR` to something that identifies you. Every write is refused
   without it, and every event carries it.
+- **Start what `next` lists, from the top.** `pitmaster next --limit 1` is the
+  task for one free slot, and `--limit 3` three that can run side by side. Do
+  not choose from `status`: a task that is `ready` there may conflict with one
+  that goes first, and nothing there says which matters. If the order looks
+  wrong, `prioritize` with a `--reason` is how to change it. When `start` says
+  it lost a race, run `next` again.
 - `start <id>` is how you get the task statement. Read the brief it prints: it
   carries the criteria you must answer, which of them a command could settle,
   and the refusals standing against you.
@@ -1682,12 +1815,12 @@ means it: the trailer is one line anybody can copy.
   than inferring from the name.
 - Record each result when it happens, naming the tree it ran against, rather than
   assembling them at close time against trees that have since moved.
-- Parse `status --output yaml`, `show <id>` and `history <id> --output yaml`,
-  not the text renderings. The first two say where a task stands; the third says
-  what happened to it, with every result's `data`. Their shapes are under
-  "What a caller parses". Do not set `PITMASTER_OUTPUT` and expect `graph` to
-  follow it: a graph language is `--language`, which is the whole reason it is
-  not `--output`.
+- Parse `status --output yaml`, `next --output yaml`, `show <id>` and `history
+  <id> --output yaml`, not the text renderings. The first and the third say
+  where a task stands, the second what to start; the last says what happened to
+  it, with every result's `data`. Their shapes are under "What a caller parses".
+  Do not set `PITMASTER_OUTPUT` and expect `graph` to follow it: a graph
+  language is `--language`, which is the whole reason it is not `--output`.
 - **Read `freshness` before acting on a board.** `origin.state` says whether
   this copy is the current one, as of what it last heard; `unheard` and
   `no_remote` mean nobody else can see what you record here, and `behind` means

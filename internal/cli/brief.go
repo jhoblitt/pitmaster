@@ -52,6 +52,9 @@ func writeBrief(w io.Writer, b task.Board, id string) {
 	if labels := tagline(def.Tags); labels != "" {
 		fmt.Fprintf(w, "  tags      %s\n", labels)
 	}
+	if def.Priority != 0 {
+		fmt.Fprintf(w, "  priority  %d\n", def.Priority)
+	}
 	if st.Claimant != "" {
 		fmt.Fprintf(w, "  claimant  %s\n", task.Whole(st.Claimant))
 	}
@@ -180,6 +183,17 @@ func writeConflicts(w io.Writer, b task.Board, def task.Def) {
 			named = append(named, task.Safe(with))
 		}
 		fmt.Fprintf(w, "in progress beside  %s\n", strings.Join(named, ", "))
+	}
+	if up := task.HoldsUp(b, def.ID); len(up) > 0 {
+		named := make([]string, 0, len(up))
+		for _, with := range up {
+			named = append(named, task.Safe(with))
+		}
+		label := "would hold up"
+		if b.Status(def.ID) == task.StatusInProgress {
+			label = "holds up"
+		}
+		fmt.Fprintf(w, "%s  %s: more urgent, with nothing but conflicts in the way\n", label, strings.Join(named, ", "))
 	}
 }
 
