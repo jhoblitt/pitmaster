@@ -153,11 +153,13 @@ prints says which each override that still stands is.`,
 func newStopCmd(v *viper.Viper) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "stop <id>",
-		Short: "give up a claim, putting the task back in the queue",
+		Short: "give up a claim, so that somebody else can take the task up",
 		Long: `stop frees a claim, so a dead agent is not a reason to force.
 
-It withdraws the claim and nothing else: work that had already merged stays
-merged and unaccepted, and withdrawing an acceptance is the retract verb.`,
+It withdraws the claim and nothing else, and the task is back in the queue. A
+task whose work had already merged is not: it stays merged, and waits to be
+accepted or reworked. Where its acceptance was withdrawn, stop says by whom and
+why. Withdrawing an acceptance is the retract verb.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id := args[0]
@@ -165,8 +167,7 @@ merged and unaccepted, and withdrawing an acceptance is the retract verb.`,
 			if err != nil {
 				return err
 			}
-			why, err := required(v, "reason",
-				"giving up a claim records why the task is going back in the queue")
+			why, err := required(v, "reason", "giving up a claim records why")
 			if err != nil {
 				return err
 			}
@@ -177,11 +178,20 @@ merged and unaccepted, and withdrawing an acceptance is the retract verb.`,
 			if err := task.Stop(l, d, id, who, why); err != nil {
 				return err
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "%s is back in the queue: %s\n", id, why)
+			out := cmd.OutOrStdout()
+			st := d.Board().State(id)
+			if !st.Merged {
+				fmt.Fprintf(out, "%s is back in the queue: %s\n", id, why)
+				return nil
+			}
+			fmt.Fprintf(out, "%s is still merged, and waits to be accepted or reworked: %s\n", id, why)
+			if st.Withdrawal != nil {
+				fmt.Fprintf(out, "its acceptance was %s\n", st.Withdrawal)
+			}
 			return nil
 		},
 	}
-	cmd.Flags().String("reason", "", "why the task is going back in the queue (PITMASTER_REASON)")
+	cmd.Flags().String("reason", "", "why the claim is given up (PITMASTER_REASON)")
 	return cmd
 }
 
@@ -735,6 +745,9 @@ second. In the YAML they are blocked_on and blocked_by_conflict. Where two tasks
 that conflict are in progress together the row of each says "in progress beside"
 the other, which is in_progress_beside.
 
+Which of the ready tasks to start is next's to say: it knows their priorities,
+and which two of them conflict.
+
 --color says whether the marks are drawn in color: always, never, or auto,
 which is the default and colors a board written to a terminal and no other.
 NO_COLOR set to anything turns auto off, and so does a TERM of dumb. Accepted
@@ -847,6 +860,131 @@ the branch rather than about any task on it.`,
 	return cmd
 }
 
+// newNextCmd lists what to start.
+func newNextCmd(v *viper.Viper) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "next",
+		Short: "list the tasks to start now, the first to start on top",
+		Long: `next answers what to start. Whoever has a free slot starts the first line:
+
+  pitmaster next --limit 1
+
+A task is listed where start would let it through: its dependencies are done, its
+criteria are written, nobody holds it, it is not done or removed, and nothing it
+conflicts with is in progress. next and start ask one function, so what the one
+lists the other takes. The exception is work that has merged. start lets somebody
+take that over to accept it, and next leaves it out, there being nothing to do.
+
+The list can be started as a whole. Of two startable tasks that conflict, the one
+that sorts first is on it, and the other is under it, by name, with the task that
+keeps it off.
+
+A task gives way to a more urgent one it conflicts with even where that one is
+not on the list, as long as nothing but conflicts keeps it off: with work in
+progress, or with a task above it on the list. Started now, the lesser one would
+hold it up when that work ends. It is under the list too, so the list can be
+empty though a task could start. Between equal priorities nobody gives way like
+this, nor does anybody to a task held by work that cannot be accepted yet,
+because it has no criteria or itself waits for a task that is not done. start
+takes a task that gives way with nothing to force, and its brief says what it
+holds up.
+
+The order is by priority, the highest first, and among equals by when the board
+got the task. A task that others wait for counts as the highest among itself and
+every unfinished task waiting for it, directly or through others, so an urgent
+task is not held up behind something nobody marked urgent. A task that conflicts
+with work in progress waits for whatever that work waits for. The number on the
+line is the one it sorts by. Where that is not its own, the line says whose it is
+and what its own is.
+
+--limit <n> lists that many at most. --tag <key>=<value> lists the tasks carrying
+that tag, repeatable and ANDed. It narrows the list and nothing else: conflicts
+and priorities are judged over the whole board, so two callers each asking for a
+unit of their own are never handed two tasks that conflict.
+
+With nothing to start the list is empty, the call still exits 0, and what is
+printed instead is what holds the tasks nearest to a start: who is working on
+them, what they wait for, or that nobody has written their criteria.
+
+A task whose start somebody forced past a dependency, and then stopped, is listed
+where start would let it through again, though the board calls it blocked. The
+line says what it is past.
+
+The list ends with how fresh the board is, in status's two lines. Two copies of
+the board can each be told to start one task: pull first, and push after a start.
+Two starts through one repository cannot both land, and the one that lost runs
+next again.
+
+--output yaml is the same list for a program: tasks, left_out and held, each task
+with its priority, effective_priority and inherited_from. It writes nothing and
+needs no actor.`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			opts, err := nextOpts(cmd, v)
+			if err != nil {
+				return err
+			}
+			l, err := openLog(v)
+			if err != nil {
+				return err
+			}
+			// A log that does not read whole lists nothing, where status renders
+			// what it can. That is a report, and this is acted on.
+			events, err := l.Read()
+			if err != nil {
+				return err
+			}
+			opts.Freshness, err = task.ReadFreshness(l, events)
+			if err != nil {
+				return err
+			}
+			return task.WriteNext(cmd.OutOrStdout(), task.Fold(events), opts)
+		},
+	}
+	addOutputFlag(cmd, task.OutputText)
+	cmd.Flags().StringArray("tag", nil, "<key>=<value> a listed task must carry, repeatable and ANDed")
+	cmd.Flags().Int("limit", 0, "the most tasks to list, all of them by default")
+	return cmd
+}
+
+// nextOpts reads what one call of next asks for. The limit is read off the flag:
+// one left in an environment would cut every list short, with nothing to say so.
+func nextOpts(cmd *cobra.Command, v *viper.Viper) (task.NextOpts, error) {
+	out, err := output(v)
+	if err != nil {
+		return task.NextOpts{}, err
+	}
+	tags, err := tagged(cmd)
+	if err != nil {
+		return task.NextOpts{}, err
+	}
+	limit, err := cmd.Flags().GetInt("limit")
+	if err != nil {
+		return task.NextOpts{}, fmt.Errorf("reading --limit: %w", err)
+	}
+	if limit < 1 && cmd.Flags().Changed("limit") {
+		return task.NextOpts{}, usagef("--limit is how many tasks to list, and %d is none", limit)
+	}
+	return task.NextOpts{Output: out, Tags: tags, Limit: limit}, nil
+}
+
+// tagged reads the tags a verb narrows the board to.
+//
+// Two values for one key select nothing at all, every task carrying one value per
+// key, so the pair is refused rather than answered with an empty board (define.go,
+// pairs).
+func tagged(cmd *cobra.Command) ([]task.Tag, error) {
+	asked, err := repeated(cmd, "tag")
+	if err != nil {
+		return nil, err
+	}
+	tags, err := pairs(asked, "--tag")
+	if err != nil {
+		return nil, err
+	}
+	return task.TagsOf(tags), nil
+}
+
 // The answers --color takes.
 const (
 	colorAuto   = "auto"
@@ -918,14 +1056,7 @@ func boardOpts(cmd *cobra.Command, v *viper.Viper) (task.RenderOpts, error) {
 	if err != nil {
 		return task.RenderOpts{}, err
 	}
-	asked, err := repeated(cmd, "tag")
-	if err != nil {
-		return task.RenderOpts{}, err
-	}
-	// Two values for one key select nothing at all, every task carrying one
-	// value per key, so the pair is refused rather than answered with an empty
-	// board (define.go, pairs).
-	tags, err := pairs(asked, "--tag")
+	tags, err := tagged(cmd)
 	if err != nil {
 		return task.RenderOpts{}, err
 	}
@@ -935,7 +1066,7 @@ func boardOpts(cmd *cobra.Command, v *viper.Viper) (task.RenderOpts, error) {
 	}
 	opts := task.RenderOpts{
 		Output: out,
-		Tags:   task.TagsOf(tags),
+		Tags:   tags,
 		Group:  strings.TrimSpace(v.GetString("group-by")),
 		Groups: v.GetStringSlice("group"),
 		Detail: v.GetBool("detail"),

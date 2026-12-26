@@ -32,6 +32,11 @@ func restored(id string) task.Event {
 	return task.Event{Task: id, Kind: task.Restored, Actor: "the controller", Reason: "wanted after all"}
 }
 
+// withdrawn is a task's acceptance taken back.
+func withdrawn(id, reason string) task.Event {
+	return task.Event{Task: id, Kind: task.Retracted, Actor: "dana", Reason: reason}
+}
+
 // act is one event about a task that carries nothing but its kind.
 func act(id string, kind task.EventKind) task.Event {
 	return task.Event{Task: id, Kind: kind, Actor: "specs"}
@@ -179,6 +184,20 @@ var _ = Describe("the fold", func() {
 			Expect(live.State("T-9").Claimant).To(BeEmpty())
 		})
 
+		DescribeTable("puts merged work somebody took up and gave back where it was, which is unaccepted",
+			func(since ...task.Event) {
+				b := task.Fold(append([]task.Event{withCriteria("T-9", "c"), act("T-9", task.Started), act("T-9", task.Shipped)},
+					append(since, act("T-9", task.Stopped))...))
+				Expect(b.Status("T-9")).To(Equal(task.StatusShipped))
+				Expect(b.State("T-9").Claimant).To(BeEmpty())
+				Expect(rendered(b, task.RenderOpts{Output: task.OutputText})).To(ContainSubstring("merged and unaccepted (1)"))
+			},
+			Entry("to accept it", act("T-9", task.Started)),
+			Entry("a second time", act("T-9", task.Started), act("T-9", task.Stopped), act("T-9", task.Started)),
+			Entry("and accepted, the acceptance being withdrawn",
+				act("T-9", task.Started), act("T-9", task.Closed), act("T-9", task.Retracted)),
+		)
+
 		It("withdraws an acceptance back to the claim it was reached from", func() {
 			b := task.Fold([]task.Event{
 				withCriteria("T-9", "c"), act("T-9", task.Started), act("T-9", task.Closed),
@@ -187,6 +206,25 @@ var _ = Describe("the fold", func() {
 			Expect(b.Status("T-9")).To(Equal(task.StatusInProgress))
 			Expect(b.State("T-9").CriteriaPin).To(BeEmpty(), "the pin goes with the judgment")
 		})
+
+		DescribeTable("keeps who withdrew an acceptance, and why, until the task is accepted again",
+			func(want *task.Withdrawal, since ...task.Event) {
+				events := append([]task.Event{withCriteria("T-9", "c"), act("T-9", task.Started)}, since...)
+				Expect(task.Fold(events).State("T-9").Withdrawal).To(Equal(want))
+			},
+			Entry("accepted", nil, act("T-9", task.Closed)),
+			Entry("withdrawn", &task.Withdrawal{Actor: "dana", Reason: "it leaks"},
+				act("T-9", task.Closed), withdrawn("T-9", "it leaks")),
+			Entry("withdrawn and given back", &task.Withdrawal{Actor: "dana", Reason: "it leaks"},
+				act("T-9", task.Closed), withdrawn("T-9", "it leaks"), act("T-9", task.Stopped), act("T-9", task.Started)),
+			Entry("withdrawn and accepted again", nil,
+				act("T-9", task.Closed), withdrawn("T-9", "it leaks"), act("T-9", task.Closed)),
+			Entry("withdrawn a second time", &task.Withdrawal{Actor: "dana", Reason: "it still does"},
+				act("T-9", task.Closed), withdrawn("T-9", "it leaks"), act("T-9", task.Closed), withdrawn("T-9", "it still does")),
+			// No verb writes the second of these.
+			Entry("an event that met no acceptance", &task.Withdrawal{Actor: "dana", Reason: "it leaks"},
+				act("T-9", task.Closed), withdrawn("T-9", "it leaks"), withdrawn("T-9", "nothing to withdraw")),
+		)
 
 		It("keeps an override on the record for ever, and names every refusal it quoted", func() {
 			b := task.Fold([]task.Event{

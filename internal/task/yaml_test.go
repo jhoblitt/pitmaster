@@ -131,6 +131,20 @@ defined: true
 				To(Equal(strings.Replace(live, "state: ready", "state: removed", 1)))
 		})
 
+		It("reports a merge and a withdrawn acceptance, whatever state the task is in since", func() {
+			events := []task.Event{withCriteria("V22", "c"), act("V22", task.Started)}
+			Expect(shown(task.Fold(events), "V22")).NotTo(Or(ContainSubstring("merged"), ContainSubstring("withdrawn")))
+
+			events = append(events, act("V22", task.Shipped), act("V22", task.Started), act("V22", task.Closed))
+			Expect(shown(task.Fold(events), "V22")).To(And(ContainSubstring("\nmerged: true\n"), Not(ContainSubstring("withdrawn"))))
+
+			events = append(events, withdrawn("V22", "it leaks: badly"))
+			const said = "\nmerged: true\nacceptance_withdrawn:\n  actor: dana\n  reason: 'it leaks: badly'\n"
+			Expect(shown(task.Fold(events), "V22")).To(And(ContainSubstring("state: in_progress\n"), ContainSubstring(said)))
+			Expect(shown(task.Fold(append(events, act("V22", task.Stopped))), "V22")).
+				To(And(ContainSubstring("state: shipped\n"), ContainSubstring(said)))
+		})
+
 		It("answers about the task the id names, whatever case it was typed in", func() {
 			Expect(shown(board, "t-9")).To(Equal(shown(board, "T-9")),
 				"the defined spelling is what is echoed back")

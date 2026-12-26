@@ -73,12 +73,17 @@ type Happening struct {
 	// withdrawn, an override, and any definition verb given --reason.
 	Reason string `yaml:"reason,omitempty"`
 
-	Title        string      `yaml:"title,omitempty"`
-	Tags         []Tag       `yaml:"tags,omitempty"`
-	Dependencies []string    `yaml:"dependencies,omitempty"`
-	Conflicts    []string    `yaml:"conflicts,omitempty"`
-	Criteria     []Criterion `yaml:"criteria,omitempty"`
-	Results      []Result    `yaml:"results,omitempty"`
+	Title        string   `yaml:"title,omitempty"`
+	Tags         []Tag    `yaml:"tags,omitempty"`
+	Dependencies []string `yaml:"dependencies,omitempty"`
+	Conflicts    []string `yaml:"conflicts,omitempty"`
+
+	// Priority is the one a prioritized event set, 0 included, and is absent from
+	// every other kind.
+	Priority *int64 `yaml:"priority,omitempty"`
+
+	Criteria []Criterion `yaml:"criteria,omitempty"`
+	Results  []Result    `yaml:"results,omitempty"`
 
 	// Overrides is the refusal one override waived, by the name the fact goes
 	// under rather than the act that met it (task/gate.go, Refusal.Name). A
@@ -122,7 +127,7 @@ func concerns(e *Event, id string) bool {
 
 // happened renders one event, dropping the two fields that are plumbing.
 func happened(e Event) Happening {
-	return Happening{
+	h := Happening{
 		Task:         e.Task,
 		Kind:         e.Kind,
 		Actor:        e.Actor,
@@ -136,6 +141,10 @@ func happened(e Event) Happening {
 		Overrides:    e.Overrides,
 		Event:        e.ID(),
 	}
+	if e.Kind == Prioritized {
+		h.Priority = &e.Priority
+	}
+	return h
 }
 
 // asWritten copies the results with the numbers in their data rendered as the
@@ -270,6 +279,9 @@ func summarize(h *Happening) string {
 	}
 	if len(h.Conflicts) > 0 {
 		parts = append(parts, "with "+list(h.Conflicts))
+	}
+	if h.Priority != nil {
+		parts = append(parts, "to "+strconv.FormatInt(*h.Priority, 10))
 	}
 	if len(h.Criteria) > 0 {
 		names := make([]string, 0, len(h.Criteria))

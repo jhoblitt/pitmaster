@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -52,6 +53,11 @@ type Def struct {
 	// whichever end it was declared on, in the order they were declared and in
 	// the board's own spelling: half of them nobody wrote on this task.
 	Conflicts []string `json:"conflicts,omitzero" yaml:"conflicts,omitempty"`
+
+	// Priority is how much the task matters beside the others, higher being more,
+	// and 0 where nobody has said. No gate reads it. It orders what `next` lists,
+	// where a task also counts as whatever waits for it (next.go).
+	Priority int64 `json:"priority,omitzero" yaml:"priority,omitempty"`
 
 	// Criteria are the acceptance criteria: what finishing the task means.
 	// Ordered, and each is named.
@@ -317,6 +323,20 @@ func validTagPart(subject, whole, part string) error {
 		}
 	}
 	return nil
+}
+
+// ParsePriority reads a priority somebody wrote: a whole number in decimal, as
+// `add` and `prioritize` take one on the command line and a file states one.
+//
+// Decimal alone, so that the same characters are the same number in both. YAML
+// and Go each read `010` as eight, and neither reader expects it.
+func ParsePriority(text string) (int64, error) {
+	n, err := strconv.ParseInt(text, 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("the priority %s is not a whole number from %d to %d",
+			Shown(text), int64(math.MinInt64), int64(math.MaxInt64))
+	}
+	return n, nil
 }
 
 // ValidateDef refuses a definition pitmaster could not hold, naming the field

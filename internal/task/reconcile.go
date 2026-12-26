@@ -149,10 +149,11 @@ func (f Finding) Level() Severity {
 // The kinds of finding a reconciliation produces. The pull-request check's own
 // kinds sit beside them (check.go), and ExitCode reads either list.
 const (
-	// FindingUnaccepted reports a task whose work merged and whom nobody has
-	// accepted. It is a warning and not an error on purpose: eighteen of them
-	// are true on the day the migration lands, and a check that is red for
-	// the ordinary state of the board is a check people learn to ignore.
+	// FindingUnaccepted reports a task whose work merged and which stands
+	// unaccepted, its acceptance never given or withdrawn since. It is a warning
+	// and not an error on purpose: eighteen of them are true on the day the
+	// migration lands, and a check that is red for the ordinary state of the
+	// board is a check people learn to ignore.
 	FindingUnaccepted FindingKind = "unaccepted"
 
 	// FindingDrift reports a closed task whose acceptance criteria have moved
@@ -940,13 +941,17 @@ func reconcileMisnamed(b Board, misnamed []Misnamed) []Finding {
 // from its reviewed table. A check that cannot tell those apart would
 // manufacture exactly the errors this change removes. Asking it takes a
 // per-pull-request query the lookup does not make.
-func reconcileTask(b Board, h judgment, id string) []Finding {
+func reconcileTask(b Board, h history, id string) []Finding {
 	var findings []Finding
 	st := b.State(id)
 
 	if st.Status == StatusShipped {
-		findings = append(findings, report(FindingUnaccepted, id, "", fmt.Sprintf(
-			"%s merged in %s and nobody has accepted it", id, prList(h.shipped))))
+		msg := fmt.Sprintf("%s merged in %s and nobody has accepted it", id, prList(h.shipped))
+		if st.Withdrawal != nil {
+			msg = fmt.Sprintf("%s merged in %s and waits to be accepted or reworked, its acceptance %s",
+				id, prList(h.shipped), st.Withdrawal)
+		}
+		findings = append(findings, report(FindingUnaccepted, id, "", msg))
 	}
 
 	// A judgment that pinned nothing has nothing to compare.
@@ -959,10 +964,10 @@ func reconcileTask(b Board, h judgment, id string) []Finding {
 
 	for _, name := range Unlapsed(b, id) {
 		findings = append(findings, report(FindingForced, id, "", fmt.Sprintf(
-			"the override of %s on %s still stands: %s", name, id, forcedReason(h.forced[name]))))
+			"the override of %s on %s still stands: %s", name, id, recordedReason(h.forced[name]))))
 	}
 
-	if h.withdrawn {
+	if st.Withdrawal != nil {
 		for _, d := range StartedDependents(b, id) {
 			findings = append(findings, report(FindingDependent, d.Task, "", fmt.Sprintf(
 				"%s is %s and waits on %s, whose judgment was withdrawn and not reached again", d.Task, statusName(d.Status), id)))
@@ -980,35 +985,32 @@ func reconcileTask(b Board, h judgment, id string) []Finding {
 	return findings
 }
 
-// forcedReason is the reason a force recorded, for a message. A force this
-// package writes carries one; one written by hand may not.
+// recordedReason is the reason a force or a withdrawal recorded, for a message.
+// Those this package writes carry one; one written by hand may not.
 //
 // A reason is free-form text out of the log, which is a branch people push to,
-// so it is quoted and bounded: the id and the refusal name beside it in that
-// message are constrained by the decoder and this is not (event.go,
-// Event.validate; status.go, THE RULE).
-func forcedReason(reason string) string {
+// so it is quoted and bounded: the id and the name beside it in that message are
+// constrained by the decoder and this is not (event.go, Event.validate; status.go,
+// THE RULE).
+func recordedReason(reason string) string {
 	if strings.TrimSpace(reason) == "" {
 		return "no reason was recorded"
 	}
 	return Shown(reason)
 }
 
-// judgment is what the log's ORDER says about one task, which the fold does
-// not keep: whether it was ever accepted, whether a withdrawal came after that,
-// the pull requests its shipments name, and the reason of the latest force over
-// each refusal.
-type judgment struct {
-	accepted  bool
-	withdrawn bool
-	shipped   []PR
-	forced    map[string]string
+// history is what the log says about one task that the fold does not keep: the
+// pull requests its shipments name, and the reason of the latest force over each
+// refusal.
+type history struct {
+	shipped []PR
+	forced  map[string]string
 }
 
-// historyOf reads the log once for every task's judgment, keyed by the id's
+// historyOf reads the log once for every task's history, keyed by the id's
 // comparison form, as the board keys its tasks.
-func historyOf(events []Event) map[string]judgment {
-	out := make(map[string]judgment, len(events))
+func historyOf(events []Event) map[string]history {
+	out := make(map[string]history, len(events))
 	for i := range events {
 		e := &events[i]
 		if e.Task == "" {
@@ -1020,25 +1022,15 @@ func historyOf(events []Event) map[string]judgment {
 			h.forced = make(map[string]string)
 		}
 		switch e.Kind {
-		case Closed:
-			h.accepted = true
-			h.withdrawn = false
-		case Retracted:
-			// Only an acceptance is a judgment a dependent could have been
-			// released by. Giving up a claim is Stopped, and it released
-			// nothing.
-			if h.accepted {
-				h.withdrawn = true
-			}
 		case Shipped:
 			h.shipped = append(h.shipped, prsNamedIn(e.Reason)...)
 		case Forced:
 			if e.Overrides != "" {
 				h.forced[e.Overrides] = e.Reason
 			}
-		case Added, Depended, Undepended, Conflicted, Unconflicted, CriteriaSet, Tagged, Untagged,
-			Started, Stopped, Recorded, Removed, Restored:
-			// These say nothing about a judgment.
+		case Added, Depended, Undepended, Conflicted, Unconflicted, CriteriaSet, Tagged, Untagged, Prioritized,
+			Started, Stopped, Recorded, Closed, Retracted, Removed, Restored:
+			// What these say is in the fold.
 		}
 		out[key] = h
 	}

@@ -358,7 +358,7 @@ func (b Board) Contending(id string) []string {
 // the same code, what this one changed having landed.
 //
 // Merged is asked of the shipments in the log, as Remove asks it, and not of the
-// status: a start moves that off StatusShipped, and a stop does not put it back.
+// status, which later events move off StatusShipped while the merge stays true.
 func (b Board) HeldByConflict(id string) []string {
 	if b.State(id).Merged {
 		return nil
@@ -569,6 +569,9 @@ func (w *working) admit(e *Event) error {
 		return w.tag(e)
 	case Untagged:
 		return w.untag(e)
+	case Prioritized:
+		_, err := w.defined(e)
+		return err
 	case Recorded, Closed:
 		return w.results(e)
 	case Removed, Restored:

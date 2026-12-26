@@ -50,6 +50,7 @@ authority over what pitmaster consults.
 | `tags` | `key: value` pairs, Kubernetes label semantics, any number. |
 | `dependencies` | Task ids. Each must be **done** before this task may start. |
 | `conflicts` | Task ids. None may be **in progress** while this task is. |
+| `priority` | A whole number, a higher one more urgent, and 0 where nobody has set one. No gate reads it. |
 | `criteria` | The **acceptance criteria**: what finishing the task means. Ordered; each has a **name**, its text, and an optional command. |
 
 Status is not a field. It is the fold of the log.
@@ -81,7 +82,11 @@ puts back in progress holds again. Nor does a conflict hold the start of merged
 work. That start is how finished work is taken over to be accepted, and what it
 changed has landed, whoever is working beside it. Whether it merged is asked of
 the shipments in the log and not of the status, which a start moves on from
-`shipped` and a `stop` does not put back.
+`shipped`.
+
+**A priority is a number and nothing else**: no named levels, no scale to agree
+on, and a negative one for what can wait behind everything nobody ranked. What
+it is for is "What to start next", below.
 
 **A unit is a tag**, not a field. In the first consumer a unit was read from
 the plan file's *name*, so which unit a task belonged to depended on where
@@ -125,6 +130,10 @@ holds. Dropping the conflict does not bring the older binary back, because the
 event that declared it stays in the log. The alternative is the older binary
 starting the second of two tasks that may not overlap, with nothing to tell
 anybody that it had.
+
+A priority does the same from the first one set, and for a task added with one
+it is an event of its own behind the task's, so that an `added` event stays one
+every older binary reads.
 
 **Ordered by position in the log, never by time.** An event carries no
 timestamp field. Clocks disagree, and a log that sorts by them reorders
@@ -177,8 +186,16 @@ programming error that panics at startup rather than a silent default.
 
 Statuses are `draft`, `blocked`, `ready`, `in_progress`, `shipped`, `done` and
 `removed`. `shipped` is work that merged but that nobody has accepted — the state
-the first consumer's measurement proved must exist. `removed` is a task nobody is
-going to do — "Taking a task off the board", below.
+the first consumer's measurement proved must exist. Whoever takes such a task up
+to accept it and gives it back with `stop` puts it back there: it is still merged
+and still unaccepted, and `ready` would offer it as work to do. `removed` is a
+task nobody is going to do — "Taking a task off the board", below.
+
+**A withdrawn acceptance is said until the task is accepted again**, with who
+withdrew it and why. `show`, the brief, `stop` and `reconcile` carry it. The
+status does not tell the two apart: merged work is `shipped` whether nobody has
+got to it or somebody found it wanting, and whoever takes it up next needs to
+know which, and what was wrong.
 
 **`blocked` is a task another task holds**, whichever of the two ways: a
 dependency that is not done, or a conflicting task that is in progress. What
@@ -509,29 +526,142 @@ on the criteria an acceptance was made against. A `restore` puts a task back
 where its definition says, which is a task nobody holds and nobody has judged, so
 either one kept would come back as an account of work that status denies.
 
+## What to start next
+
+`next` lists the tasks to start now, the first to start on top. It exists so
+that nobody who drives pitmaster decides that from the board. An agent that
+reads `status`, takes the ready tasks and picks one has put a second judgment on
+top of the recorded one, with its own account of what is urgent and what may run
+beside what, and two agents have two. Whoever has a free slot runs one command
+and starts the first line.
+
+**A task is listed where `start` would let it through**, and the two ask one
+function, so neither can come to know something the other does not. An override
+that carries is part of that: a task somebody forced past a dependency and then
+stopped is listed, though the board calls it `blocked`, and its line says what
+it is past. There is one exception. `start` also lets somebody take over work
+that has merged, because that is how it comes to be accepted; there is nothing
+in it for a free slot to do, and `next` leaves it out.
+
+**The list can be started as a whole.** Two startable tasks can conflict, and
+either may go first, but not both. The one that sorts first is listed. The other
+is under the list with the task that keeps it off, since a task that is `ready`
+and silently missing is one somebody goes looking for. So several agents can
+each take a line of one list, and starting it a line at a time, asking again
+after each, comes to the same tasks.
+
+**The order is by priority, and among equals by which task the board got
+first.** A file is read in the order it was written, so a plan nobody ranked is
+worked through from its top.
+
+**A task counts as the highest priority among itself and everything that waits
+for it**, directly or through others. Somebody who marks a task urgent means the
+work it takes, and that begins with what it waits for. Sorted by its own number
+a prerequisite nobody ranked stands at 0, behind every task somebody ranked 1,
+and the urgent task waits behind all of them. The alternative is to raise each
+prerequisite by hand, and lower it again when the plan changes. A task that is
+done or removed waits for nothing and passes nothing on. Both numbers are shown,
+and whose the second is, because an order nobody can check is one an agent
+overrules.
+
+**To wait is to need another task done first**, and a dependency is not the only
+way to. A task held by a conflict with work in progress waits for that work to
+end, and the work cannot be accepted before what it waits for itself is done. So
+that counts as urgent too. Left at its own number it would stand behind every
+task somebody ranks above it, for as long as such tasks keep coming, and the
+urgent one behind it. The work in progress takes no number from the task it
+holds, being under way already. A conflict holds both ways, but which task waits
+for which is read off what is in progress and never off the numbers, so no two
+tasks outbid each other.
+
+**The priority is recorded and the order is derived.** How much a task matters
+is a judgment. It is made by somebody, for a reason, at a time, and nothing else
+in the log implies it, so it is an event like any other. What the order comes to
+is a fold of those judgments with the edges, the conflicts and what is in
+progress, and it changes with every start and every close. Stored, it would be a
+second record of all four, out of date by the next event.
+
+**No gate reads a priority.** `start` takes a task of any priority. A gate
+answers whether work may begin, and "something else matters more" is no reason
+it may not: a person who starts the second line has a reason, and an override
+recorded for it would be noise around the ones that matter.
+
+**A tag narrows the list and not the judgment.** What conflicts with what, and
+what a task inherits, are decided over the whole board. Two agents that each ask
+for their own unit would otherwise be handed the two halves of a conflict.
+
+**It says why there is nothing.** An empty list exits 0, being an answer, and
+names what holds the tasks nearest to a start: who is working on them, what they
+wait for, or that nobody has written their criteria. One that waits on another
+blocked task is left out, since what moves that one moves it.
+
+**It ends with how fresh the board is**, for the reason `status` does ("The
+freshness report"), and at the end, so that the first line is a task. It lists
+nothing from a log that is not whole, where `status` renders what it could read:
+that is a report, and this is acted on.
+
+**A task gives way to a more urgent one it conflicts with**, on the list or not,
+where nothing but conflicts keeps that one from starting. It may conflict with
+work in progress, or with a task above it on the list, which counts as in
+progress because the list is there to be started. Either way its turn comes when
+that work ends, and a lesser task started meanwhile would hold it up in its
+turn. So the lesser one is left out, under the list, with the task it gives way
+to, and no task on the list is in the way of a more urgent one that is otherwise
+free to start. The numbers compared are the ones the list sorts by. Of two
+equals that could both start the first is listed, and otherwise neither gives
+way, since nobody has said which matters more.
+
+**A place is kept only for a turn that will come.** A task that also waits for a
+dependency, or for its criteria, keeps nobody back: the end of a conflict does
+not let it start. Nor does one that conflicts with work in progress which could
+not be accepted with every criterion of it answered. There are two such kinds.
+
+- It waits for a task that is not done, and no override lets it go ahead of that
+  one. The other task may be the very one to be held back. It takes no override
+  to get there: an acceptance is withdrawn under work begun on it, and the task
+  is given back. Each would then wait for the other, and `next` would have
+  nothing to start for good.
+- It has no criteria, its start having been forced. It cannot be accepted until
+  somebody writes them, and nothing says that anybody will.
+
+**Giving way can cost a slot, and was chosen.** Where nothing else can start,
+the list is empty and whoever asked is idle until the running work ends, though
+there was a task to start. Along a chain of conflicts, each task less urgent
+than the one before, only the first is started, though the third could run
+beside it. Ten tasks in such a chain take ten rounds, each waiting for the one
+before to end, where two would do if every other one were started at once. The
+other way round the slot is filled and the urgent task waits for the lesser one
+as well, and then for the next one like it that was started meanwhile, and
+nothing on the board says that it is being passed over.
+
+Like the rest of the list it is advice. `start` takes the lesser task with
+nothing to force, since no gate reads a priority, and the brief of that task
+names the one it holds up.
+
 ## The verbs
 
 Working on a task: `add`, `start`, `stop`, `record`, `close`, `retract`,
 `remove`, `restore`, `show`, `history`, `depend`, `undepend`, `conflict`,
-`unconflict`, `criteria`, `tag`, `untag`.
+`unconflict`, `prioritize`, `criteria`, `tag`, `untag`.
 
-The board and the record: `init`, `status`, `graph`, `push`, `pull`, `sync`,
-`reconcile`, `check`.
+The board and the record: `init`, `status`, `next`, `graph`, `push`, `pull`,
+`sync`, `reconcile`, `check`.
 
 `init` creates the log branch, once and deliberately. No writing verb creates
 it as a side effect: a write that creates what it cannot find turns a mistyped
 branch name into a second, empty board beside the real one with nothing to say
 so.
 
-`add`, `depend`, `undepend`, `conflict`, `unconflict`, `criteria`, `tag` and
-`untag` write what a task is. Each refuses what it cannot accept: a dependency
-on a task no definition declares or on one that was removed, a cycle, a conflict
-of a task with itself or one the two already have, a duplicate id, a criterion
-on a task that does not exist. None of those is forceable, because what is wrong
-with a definition is not something an override should be able to wave through.
-`depend` and `conflict` are the two of them that also ask a gate, and the two
-questions are different: that the edge names a task the board holds is what the
-edge IS, and that it arrives on work already begun is where the task stands.
+`add`, `depend`, `undepend`, `conflict`, `unconflict`, `prioritize`, `criteria`,
+`tag` and `untag` write what a task is. Each refuses what it cannot accept: a
+dependency on a task no definition declares or on one that was removed, a cycle,
+a conflict of a task with itself or one the two already have, a duplicate id, a
+criterion on a task that does not exist. None of those is forceable, because
+what is wrong with a definition is not something an override should be able to
+wave through. `depend` and `conflict` are the two of them that also ask a gate,
+and the two questions are different: that the edge names a task the board holds
+is what the edge IS, and that it arrives on work already begun is where the task
+stands.
 
 **Every verb that acts on a task names it as a positional argument**, and `-f`
 supplies the rest. So `record T-9 -f results.yaml` and `close T-9 -f
@@ -544,6 +674,7 @@ pitmaster depend     <id> --on <other>
 pitmaster undepend   <id> --on <other>
 pitmaster conflict   <id> --with <other>
 pitmaster unconflict <id> --with <other>
+pitmaster prioritize <id> --to <n>
 pitmaster criteria   <id> --name <name> --text <text> [--command <cmd>]
 pitmaster criteria   <id> -f criteria.yaml
 pitmaster tag        <id> <key>=<value> [<key>=<value> ...]
@@ -590,7 +721,7 @@ to a command this tool removed.
 **A disagreement is not an error.** `reconcile` compares the log against the
 forge and reports where two sources disagree about the world: a merged pull
 request whose trailer names a task the board does not hold or one that was
-removed, a task recorded shipped, work merged and never accepted. It reports too
+removed, a task recorded shipped, work merged and unaccepted. It reports too
 where the log alone holds something nobody has decided about, such as two
 conflicting tasks in progress together. None of that is
 malformed; it is two records of reality differing, and it wants a person rather
@@ -693,7 +824,7 @@ will not accept, so the output does not round-trip. `show --spec` emits the
 settable subset. `status` renders the board for a person, with `--output yaml`
 for a caller. On its own it prints the summary — how much is accepted and where
 the rest stands, how fresh the board is, a row for every group, and the work
-that merged with nobody having accepted it — and `--detail` adds a line for
+that merged and stands unaccepted — and `--detail` adds a line for
 every task: those are the part that grows with the board, and the summary is
 what a person runs it for. The YAML carries every task either way, one that was
 removed included, whose state says so and which `totals` counts under `removed`
@@ -1163,6 +1294,10 @@ consults.
   origin is read from the remote-tracking ref for that reason, and says so.
 
 ## Considered and rejected
+
+**Choosing a task from `status`.** What the board offered before `next`. It
+shows which tasks are ready and not which of them matter, nor which two may not
+run together, so every reader supplied the rest.
 
 **Deriving state from merged pull requests.** Measured at 32% of merges
 carrying no attribution, and unable to represent work that merged without

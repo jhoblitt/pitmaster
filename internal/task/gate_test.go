@@ -521,7 +521,7 @@ var _ = Describe("the gates", func() {
 			Entry("shipped", task.StatusShipped, act("T-9", task.Shipped)),
 			Entry("shipped under a claim", task.StatusShipped, act("T-9", task.Started), act("T-9", task.Shipped)),
 			Entry("started since", task.StatusInProgress, act("T-9", task.Shipped), act("T-9", task.Started)),
-			Entry("started and given up since", task.StatusReady,
+			Entry("started and given up since", task.StatusShipped,
 				act("T-9", task.Shipped), act("T-9", task.Started), act("T-9", task.Stopped)),
 			Entry("accepted since", task.StatusDone,
 				act("T-9", task.Shipped), act("T-9", task.Started), act("T-9", task.Closed)),

@@ -47,7 +47,10 @@ import (
 // Version 4 is version 3 and the kinds Conflicted and Unconflicted, with the
 // field they carry. A binary that skipped one would call a task ready whose
 // start is refused, and would start it.
-const SchemaVersion = 4
+//
+// Version 5 is version 4 and the kind Prioritized, with the field it carries. A
+// binary that skipped one would put the tasks in an order the log does not say.
+const SchemaVersion = 5
 
 // MinSchemaVersion is the oldest schema this binary will read.
 //
@@ -119,6 +122,12 @@ const (
 	// Untagged removes every tag key it names, as Undepended removes a
 	// dependency and for the same reasons.
 	Untagged EventKind = "untagged"
+
+	// Prioritized sets the task's priority to the one it carries, replacing what
+	// it was. It is an event of its own under `add` too, for the second of
+	// Conflicted's reasons: an Added that carried one would lock an older binary
+	// out of a kind it reads.
+	Prioritized EventKind = "prioritized"
 
 	// Started records a task taken up: the claim the start gate guards.
 	Started EventKind = "started"
@@ -227,6 +236,7 @@ var verbs = map[EventKind]string{
 
 	Conflicted:   "conflict",
 	Unconflicted: "unconflict",
+	Prioritized:  "prioritize",
 }
 
 // schemas is the version an event of each kind is written at: the oldest that
@@ -255,6 +265,7 @@ var schemas = map[EventKind]int{
 
 	Conflicted:   4,
 	Unconflicted: 4,
+	Prioritized:  5,
 }
 
 func init() {
@@ -377,6 +388,10 @@ type Event struct {
 	// Conflicts are the task ids Conflicted declares a conflict with and
 	// Unconflicted drops one with.
 	Conflicts []string `json:"conflicts,omitzero"`
+
+	// Priority is the priority Prioritized sets. One set to 0 carries nothing
+	// here, 0 being what a task nobody gave a priority has.
+	Priority int64 `json:"priority,omitzero"`
 }
 
 // Tag is one `key: value` pair. Kubernetes label semantics: see ValidTag.
@@ -572,7 +587,8 @@ func (e Event) ID() string {
 // any. Framed as an empty list on the rest, it would rewrite the id of every
 // event written before there were conflicts, and with it every Parent quoting
 // one. The rendering stays injective: a reader who has cut every earlier field
-// is either at the end or at the count of this one.
+// is either at the end or at the count of this one. Priority follows it for the
+// same reason, behind its own name, which no count reads as.
 func (e Event) canonical() []byte {
 	buf := make([]byte, 0, 256)
 	buf = appendFramed(buf, idDomain)
@@ -618,6 +634,10 @@ func (e Event) canonical() []byte {
 		for _, with := range e.Conflicts {
 			buf = appendFramed(buf, with)
 		}
+	}
+	if e.Priority != 0 {
+		buf = appendFramed(buf, "priority")
+		buf = appendFramed(buf, strconv.FormatInt(e.Priority, 10))
 	}
 	return buf
 }

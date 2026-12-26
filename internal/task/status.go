@@ -163,6 +163,10 @@ type Row struct {
 	// chose for the picture.
 	Tags map[string]string `yaml:"tags,omitempty"`
 
+	// Priority is the task's own, and absent where it is 0. What `next` sorts the
+	// task by is that verb's to say (next.go).
+	Priority int64 `yaml:"priority,omitempty"`
+
 	Claimant string `yaml:"claimant,omitempty"`
 
 	// Forced reports that the task's state rests on an override, and it is
@@ -353,6 +357,7 @@ func newRow(b Board, id string) Row {
 		Title:    def.Title,
 		State:    b.Status(id),
 		Tags:     def.Tags,
+		Priority: def.Priority,
 		Claimant: state.Claimant,
 		Forced:   state.Forced,
 		// The state's list is already a copy (board.go, Board.State), and the

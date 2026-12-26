@@ -530,9 +530,9 @@ func (f Folded) Board() Board { return f.board }
 // StartRefusals is every reason the start gate refuses to take up a task. An
 // empty list is a start the gate allows.
 //
-// It is exported because it is the whole of the gate's judgment and two callers
-// need it: Start, which refuses on it or waives it, and the brief, which reports
-// it.
+// It is exported because it is the whole of the gate's judgment and three
+// callers need it: Start, which refuses on it or waives it; `next`, which lists
+// what it refuses nothing of; and the brief, which reports it.
 //
 // Every reason is listed rather than the first, and --force waives all of them
 // at once: an implementer meeting three of them needs all three in front of it
@@ -576,6 +576,16 @@ func StartRefusals(b Board, id string) []Refusal {
 			"%s is already being worked on by %s", id, claimantName(st.Claimant))})
 	}
 	return out
+}
+
+// startStanding is what a start of the task would be refused over now: every
+// refusal the gate raises that no recorded override covers.
+//
+// Start refuses on it and `next` lists the tasks it is empty for, so what the one
+// names the other takes. A second account of what can be started is how the two
+// would come to disagree.
+func startStanding(b Board, id string) []Refusal {
+	return notOverridden(StartRefusals(b, id), b.State(id).ForcedOver)
 }
 
 // CloseRefusals is every reason the acceptance gate refuses to accept a task:
@@ -634,6 +644,13 @@ func CloseRefusals(b Board, id string, recording []Result) []Refusal {
 			"nothing answers the criterion %q of %s: %s", c.Name, id, normalized(c.Text))})
 	}
 	return out
+}
+
+// closeStanding is what a close recording these results would be refused over now,
+// as startStanding is for a start. Close refuses on it, and `next` asks it whether
+// work in progress can end.
+func closeStanding(b Board, id string, recording []Result) []Refusal {
+	return notOverridden(CloseRefusals(b, id, recording), b.State(id).ForcedOver)
 }
 
 // alreadyAccepted is the refusal start, record and close raise about a task that
@@ -883,9 +900,7 @@ func Start(l *Log, d Folded, id, actor string, force Force) ([]string, error) {
 	if err := named(id, actor); err != nil {
 		return nil, err
 	}
-	st := d.board.State(id)
-	standing := notOverridden(StartRefusals(d.board, id), st.ForcedOver)
-	overrides, err := cleared(opStart, id, actor, force, standing)
+	overrides, err := cleared(opStart, id, actor, force, startStanding(d.board, id))
 	if err != nil {
 		return nil, err
 	}
@@ -910,13 +925,13 @@ func Start(l *Log, d Folded, id, actor string, force Force) ([]string, error) {
 // no force at all -- a force for the ordinary case is how an override becomes
 // standard procedure in week one -- and a stop on work that has already merged
 // leaves it merged and unaccepted rather than calling it startable (fold.go,
-// letGo).
+// unclaimed and letGo).
 func Stop(l *Log, d Folded, id, actor, reason string) error {
 	if err := named(id, actor); err != nil {
 		return err
 	}
 	if strings.TrimSpace(reason) == "" {
-		return errors.New("giving up a claim records why the task is going back in the queue, and no reason was given")
+		return errors.New("giving up a claim records why, and no reason was given")
 	}
 	if st := d.board.State(id); st.Claimant == "" || (st.Status != StatusInProgress && st.Status != StatusShipped) {
 		return fmt.Errorf("%w: %s is %s and nobody holds it", ErrRefused, Safe(id), statusName(d.board.Status(id)))
@@ -1058,9 +1073,7 @@ func Close(l *Log, d Folded, id, actor string, results []Result, force Force) ([
 	if err := resolving(l, id, results); err != nil {
 		return nil, err
 	}
-	st := d.board.State(id)
-	standing := notOverridden(CloseRefusals(d.board, id, results), st.ForcedOver)
-	overrides, err := cleared(opClose, id, actor, force, standing)
+	overrides, err := cleared(opClose, id, actor, force, closeStanding(d.board, id, results))
 	if err != nil {
 		return nil, err
 	}

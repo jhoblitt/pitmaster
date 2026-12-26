@@ -108,6 +108,11 @@ type State struct {
 	// un-ships (reconcile.go, Sync).
 	Merged bool
 
+	// Withdrawal is who took back the task's acceptance and why, from the event
+	// that did it, and nil where none was taken back or a later close accepted the
+	// task again.
+	Withdrawal *Withdrawal
+
 	// Removal is what the latest Removed event says, and empty once a Restored
 	// one has answered it. It speaks for a task whose Status is StatusRemoved.
 	Removal Removal
@@ -116,6 +121,17 @@ type State struct {
 	// cleared: an exception that disappears on the next ordinary event is an
 	// exception nobody can audit.
 	Forced bool
+}
+
+// Withdrawal is who took back a task's acceptance, and why.
+type Withdrawal struct {
+	Actor  string `yaml:"actor"`
+	Reason string `yaml:"reason"`
+}
+
+// String says both, for the end of a message about the acceptance.
+func (w *Withdrawal) String() string {
+	return fmt.Sprintf("withdrawn by %s: %s", claimantName(w.Actor), recordedReason(w.Reason))
 }
 
 // Removal is who took a task off the board, and why.
@@ -166,8 +182,11 @@ func Fold(events []Event) Board {
 			// added under. Until one is, it is the first spelling the log used
 			// for the task, so that an event naming `t-9` before anything
 			// defined `T-9` is still reported under a name somebody typed.
-			f = &folding{def: Def{ID: e.Task}}
+			f = &folding{def: Def{ID: e.Task}, place: i}
 			folded[key] = f
+		}
+		if e.Kind == Added && !f.declared {
+			f.place = i
 		}
 		f.apply(e)
 		between.apply(e)
@@ -194,6 +213,10 @@ type folding struct {
 	// events and no Added is kept and reported, and nothing invents the
 	// definition it is missing.
 	declared bool
+
+	// place is where in the log the board got the task: the event that added it,
+	// and until there is one the first that names it.
+	place int
 
 	// answers is the latest result recorded for each of the task's criteria,
 	// by criterion name. Recording the same criterion twice is not an error:
@@ -248,6 +271,9 @@ func (f *folding) apply(e *Event) {
 		if next == statusUnadded {
 			next = StatusDraft
 		}
+		f.state.Withdrawal = &Withdrawal{Actor: e.Actor, Reason: e.Reason}
+	case out.merged != statusUnadded && f.state.Merged:
+		next = out.merged
 	case next == statusUnadded:
 		next = f.state.Status
 	}
@@ -275,6 +301,7 @@ func (f *folding) record(e *Event) {
 		f.state.Claimant = e.Actor
 	case Closed:
 		f.state.CriteriaPin = e.CriteriaPin
+		f.state.Withdrawal = nil
 	case Forced:
 		f.state.Forced = true
 		// One override is one event, so a --force that waived three refusals
@@ -293,7 +320,7 @@ func (f *folding) record(e *Event) {
 		f.state.Removal = Removal{Actor: e.Actor, Reason: e.Reason}
 	case Restored:
 		f.state.Removal = Removal{}
-	case Added, Depended, Undepended, Conflicted, Unconflicted, CriteriaSet, Tagged, Untagged,
+	case Added, Depended, Undepended, Conflicted, Unconflicted, CriteriaSet, Tagged, Untagged, Prioritized,
 		Stopped, Recorded, Retracted:
 		// These carry nothing about where the task stands beyond the status
 		// the table decides and the definition the other table writes.
@@ -368,6 +395,8 @@ var definitions = map[EventKind]defEffect{
 			delete(f.def.Tags, t.Key)
 		}
 	},
+
+	Prioritized: func(f *folding, e *Event) { f.def.Priority = e.Priority },
 
 	// A result is an answer to one criterion, and the latest answer is the one
 	// a gate reads. Both kinds that carry results fold them the same way: the
@@ -562,8 +591,10 @@ type pair struct {
 
 // outcome is what one pair does to the status.
 type outcome struct {
-	// next is the status the pair folds to.
-	next Status
+	// next is the status the pair folds to, and merged the one it folds to
+	// instead for a task whose work has merged, where that is another.
+	next   Status
+	merged Status
 
 	// restore returns the task to the status it held before its current one.
 	// Withdrawing a judgment is the only thing that does it.
@@ -589,10 +620,16 @@ var (
 	// restoring the status the claim was taken from, because the fold carries
 	// one level of undo and the status before a claim is one the definition's
 	// half would have to be re-asked for anyway (Board.Status re-asks Ready).
-	unclaimed = outcome{next: StatusReady, unclaim: true}
+	//
+	// Work that has merged is taken up to be accepted, and giving that up leaves
+	// it what it was: Shipped, which somebody has yet to accept, and not Ready,
+	// which says that there is work to do. The shipment is what is asked and not
+	// the status before the claim, since an acceptance and its withdrawal may
+	// have come in between.
+	unclaimed = outcome{next: StatusReady, merged: StatusShipped, unclaim: true}
 
 	// letGo withdraws a claim without moving the status, which is what giving
-	// up a claim on work that has already merged means. The task is still
+	// up a claim on work that merged under it means. The task is still
 	// merged and still unaccepted; what it no longer has is somebody holding
 	// it. The earlier design folded this to Ready and said so as a known
 	// defect -- a merged task reading as startable -- which a kind of its own
@@ -628,6 +665,7 @@ var transitions = map[pair]outcome{
 	{statusUnadded, Undepended}:   keep,
 	{statusUnadded, Conflicted}:   keep,
 	{statusUnadded, Unconflicted}: keep,
+	{statusUnadded, Prioritized}:  keep,
 	{statusUnadded, CriteriaSet}:  keep,
 	{statusUnadded, Tagged}:       keep,
 	{statusUnadded, Untagged}:     keep,
@@ -648,6 +686,7 @@ var transitions = map[pair]outcome{
 	{StatusDraft, Undepended}:   keep,
 	{StatusDraft, Conflicted}:   keep,
 	{StatusDraft, Unconflicted}: keep,
+	{StatusDraft, Prioritized}:  keep,
 	{StatusDraft, CriteriaSet}:  keep,
 	{StatusDraft, Tagged}:       keep,
 	{StatusDraft, Untagged}:     keep,
@@ -668,6 +707,7 @@ var transitions = map[pair]outcome{
 	{StatusBlocked, Undepended}:   keep,
 	{StatusBlocked, Conflicted}:   keep,
 	{StatusBlocked, Unconflicted}: keep,
+	{StatusBlocked, Prioritized}:  keep,
 	{StatusBlocked, CriteriaSet}:  keep,
 	{StatusBlocked, Tagged}:       keep,
 	{StatusBlocked, Untagged}:     keep,
@@ -689,6 +729,7 @@ var transitions = map[pair]outcome{
 	{StatusReady, Undepended}:   keep,
 	{StatusReady, Conflicted}:   keep,
 	{StatusReady, Unconflicted}: keep,
+	{StatusReady, Prioritized}:  keep,
 	{StatusReady, CriteriaSet}:  keep,
 	{StatusReady, Tagged}:       keep,
 	{StatusReady, Untagged}:     keep,
@@ -708,6 +749,7 @@ var transitions = map[pair]outcome{
 	{StatusInProgress, Undepended}:   keep,
 	{StatusInProgress, Conflicted}:   keep,
 	{StatusInProgress, Unconflicted}: keep,
+	{StatusInProgress, Prioritized}:  keep,
 	{StatusInProgress, CriteriaSet}:  keep,
 	{StatusInProgress, Tagged}:       keep,
 	{StatusInProgress, Untagged}:     keep,
@@ -730,6 +772,7 @@ var transitions = map[pair]outcome{
 	{StatusShipped, Undepended}:   keep,
 	{StatusShipped, Conflicted}:   keep,
 	{StatusShipped, Unconflicted}: keep,
+	{StatusShipped, Prioritized}:  keep,
 	{StatusShipped, CriteriaSet}:  keep,
 	{StatusShipped, Tagged}:       keep,
 	{StatusShipped, Untagged}:     keep,
@@ -755,6 +798,7 @@ var transitions = map[pair]outcome{
 	{StatusDone, Undepended}:   keep,
 	{StatusDone, Conflicted}:   keep,
 	{StatusDone, Unconflicted}: keep,
+	{StatusDone, Prioritized}:  keep,
 	{StatusDone, CriteriaSet}:  keep,
 	{StatusDone, Tagged}:       keep,
 	{StatusDone, Untagged}:     keep,
@@ -782,6 +826,7 @@ var transitions = map[pair]outcome{
 	{StatusRemoved, Undepended}:   keep,
 	{StatusRemoved, Conflicted}:   keep,
 	{StatusRemoved, Unconflicted}: keep,
+	{StatusRemoved, Prioritized}:  keep,
 	{StatusRemoved, CriteriaSet}:  keep,
 	{StatusRemoved, Tagged}:       keep,
 	{StatusRemoved, Untagged}:     keep,
@@ -810,7 +855,7 @@ var statuses = []Status{
 var kinds = []EventKind{
 	Added, Depended, Undepended, CriteriaSet, Tagged, Untagged,
 	Started, Stopped, Recorded, Closed, Shipped, Retracted, Forced,
-	Removed, Restored, Conflicted, Unconflicted,
+	Removed, Restored, Conflicted, Unconflicted, Prioritized,
 }
 
 // Both tables are checked the moment the package loads, rather than whenever a

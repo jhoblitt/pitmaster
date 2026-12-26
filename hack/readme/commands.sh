@@ -128,6 +128,7 @@ ok 0 criteria db-backfill --name backfilled \
 	--text "every row has a version" \
 	--command "go test ./internal/store -run TestBackfill"
 ok 0 status --detail
+ok 0 next
 ok 1 start db-backfill
 ok 0 start db-schema
 
@@ -261,6 +262,11 @@ ok 1 start api-errors
 ok 0 status --detail --tag unit=api
 ok 0 unconflict db-schema --with api-errors --reason "the error type moved out first"
 
+# "What to start next"
+ok 0 prioritize api-docs --to 10 --reason "the release notes link to it"
+ok 0 next
+ok 0 next --tag unit=store
+
 # "Taking a task off the board". api-v0 is removed twice, with a restore between
 # them, so that what the guide's later sections show is a board with one task off
 # it and a history that says how it came to be.
@@ -284,6 +290,7 @@ ok 0 graph --language dot
 # "What a caller parses", in the Reference half, which the guide states before
 # "The log" and so runs here: the two documents a caller is told to read.
 ok 0 status --output yaml --tag unit=api
+ok 0 next --output yaml
 ok 0 history rotate-key --output yaml
 
 # "The log": broken on purpose, then repaired by the commands the guide gives,
@@ -495,6 +502,27 @@ ok 0 stop S7 --reason "S8 goes first"
 ok 1 start S7
 ok 0 remove S7 --reason "S8 took it over"
 ok 2 conflict S3 --with S7
+
+# Priorities, and what they put on top. S10 waits for S9 and S11 conflicts with it.
+ok 0 add S9 "what the urgent one waits for"
+ok 0 add S10 "the urgent one" --priority 90
+okpipe 0 'id: S11
+title: the same code as S9
+conflicts: [S9]
+priority: -1
+criteria: [{name: runs, text: it runs}]
+' add -f -
+ok 0 criteria S9 --name runs --text "it runs"
+ok 0 depend S10 --on S9
+ok 0 next --limit 1
+ok 0 next --limit 3 --tag unit=nosuch
+ok 0 prioritize S11 --to 100 --reason "it unblocks the release"
+ok 0 next
+ok 2 next --limit 0
+ok 2 prioritize S11
+ok 2 prioritize S11 --to 1.5
+ok 2 prioritize nosuch --to 1
+ok 2 add S12 "a task" --priority high
 
 # Taking a task off the board and putting it back. Neither waives anything, so
 # neither takes a --force.
