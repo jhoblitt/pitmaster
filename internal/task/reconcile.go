@@ -1036,7 +1036,7 @@ func historyOf(events []Event) map[string]judgment {
 			if e.Overrides != "" {
 				h.forced[e.Overrides] = e.Reason
 			}
-		case Added, Depended, Undepended, Conflicted, Unconflicted, CriteriaSet, Tagged, Untagged,
+		case Added, Depended, Undepended, Conflicted, Unconflicted, CriteriaSet, Tagged, Untagged, Prioritized,
 			Started, Stopped, Recorded, Removed, Restored:
 			// These say nothing about a judgment.
 		}

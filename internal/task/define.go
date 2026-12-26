@@ -25,8 +25,8 @@ import (
 // says who changed what. A whole-task event per change would re-record every
 // criterion to add a tag.
 //
-// What it leaves out is the definition's Conflicts, each of which is a fact
-// about two tasks: AddEvents writes those.
+// What it leaves out is the definition's Priority and its Conflicts, which are
+// events of their own: AddEvents writes those.
 func AddEvent(def Def, actor, reason string) Event {
 	return Event{
 		Task: def.ID, Kind: Added, Actor: actor, Reason: reason,
@@ -39,7 +39,8 @@ func AddEvent(def Def, actor, reason string) Event {
 
 // AddEvents is what `add` writes for the tasks one call states: an Added event
 // for each, in the order they were stated, which is the order the board got them
-// in, and ahead of it a Conflicted event where the task states conflicts.
+// in; ahead of it a Conflicted event where the task states conflicts, and behind it
+// a Prioritized event where it states a priority.
 //
 // A dependency and a conflict may both name a task that comes later. The batch is
 // judged whole and lands whole (Board.Validate, (*Log).AppendAt), so no reader
@@ -69,6 +70,9 @@ func AddEvents(defs []Def, actor, reason string) []Event {
 			events = append(events, ConflictEvent(defs[i].ID, with, actor, reason))
 		}
 		events = append(events, AddEvent(defs[i], actor, reason))
+		if defs[i].Priority != 0 {
+			events = append(events, PriorityEvent(defs[i].ID, defs[i].Priority, actor, reason))
+		}
 	}
 	return events
 }
@@ -112,6 +116,11 @@ func UnconflictEvent(id string, with []string, actor, reason string) Event {
 		Task: id, Kind: Unconflicted, Actor: actor, Reason: reason,
 		Conflicts: slices.Clone(with),
 	}
+}
+
+// PriorityEvent is the event `prioritize` writes.
+func PriorityEvent(id string, priority int64, actor, reason string) Event {
+	return Event{Task: id, Kind: Prioritized, Actor: actor, Reason: reason, Priority: priority}
 }
 
 // CriteriaEvent is the event `criteria` writes: the whole list, in order.

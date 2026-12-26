@@ -245,6 +245,8 @@ type Task struct {
 
 	Tags map[string]string `yaml:"tags,omitempty"`
 
+	Priority int64 `yaml:"priority,omitempty"`
+
 	Dependencies []Dependency `yaml:"dependencies,omitempty"`
 
 	// Conflicts are the tasks this one may not be in progress beside, in
@@ -348,6 +350,7 @@ func NewTask(b Board, id string) Task {
 		Title:      def.Title,
 		State:      b.Status(id),
 		Tags:       def.Tags,
+		Priority:   def.Priority,
 		Claimant:   state.Claimant,
 		Forced:     state.Forced,
 		ForcedOver: state.ForcedOver,

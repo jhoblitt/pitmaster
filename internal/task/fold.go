@@ -295,7 +295,7 @@ func (f *folding) record(e *Event) {
 		f.state.Removal = Removal{Actor: e.Actor, Reason: e.Reason}
 	case Restored:
 		f.state.Removal = Removal{}
-	case Added, Depended, Undepended, Conflicted, Unconflicted, CriteriaSet, Tagged, Untagged,
+	case Added, Depended, Undepended, Conflicted, Unconflicted, CriteriaSet, Tagged, Untagged, Prioritized,
 		Stopped, Recorded, Retracted:
 		// These carry nothing about where the task stands beyond the status
 		// the table decides and the definition the other table writes.
@@ -370,6 +370,8 @@ var definitions = map[EventKind]defEffect{
 			delete(f.def.Tags, t.Key)
 		}
 	},
+
+	Prioritized: func(f *folding, e *Event) { f.def.Priority = e.Priority },
 
 	// A result is an answer to one criterion, and the latest answer is the one
 	// a gate reads. Both kinds that carry results fold them the same way: the
@@ -638,6 +640,7 @@ var transitions = map[pair]outcome{
 	{statusUnadded, Undepended}:   keep,
 	{statusUnadded, Conflicted}:   keep,
 	{statusUnadded, Unconflicted}: keep,
+	{statusUnadded, Prioritized}:  keep,
 	{statusUnadded, CriteriaSet}:  keep,
 	{statusUnadded, Tagged}:       keep,
 	{statusUnadded, Untagged}:     keep,
@@ -658,6 +661,7 @@ var transitions = map[pair]outcome{
 	{StatusDraft, Undepended}:   keep,
 	{StatusDraft, Conflicted}:   keep,
 	{StatusDraft, Unconflicted}: keep,
+	{StatusDraft, Prioritized}:  keep,
 	{StatusDraft, CriteriaSet}:  keep,
 	{StatusDraft, Tagged}:       keep,
 	{StatusDraft, Untagged}:     keep,
@@ -678,6 +682,7 @@ var transitions = map[pair]outcome{
 	{StatusBlocked, Undepended}:   keep,
 	{StatusBlocked, Conflicted}:   keep,
 	{StatusBlocked, Unconflicted}: keep,
+	{StatusBlocked, Prioritized}:  keep,
 	{StatusBlocked, CriteriaSet}:  keep,
 	{StatusBlocked, Tagged}:       keep,
 	{StatusBlocked, Untagged}:     keep,
@@ -699,6 +704,7 @@ var transitions = map[pair]outcome{
 	{StatusReady, Undepended}:   keep,
 	{StatusReady, Conflicted}:   keep,
 	{StatusReady, Unconflicted}: keep,
+	{StatusReady, Prioritized}:  keep,
 	{StatusReady, CriteriaSet}:  keep,
 	{StatusReady, Tagged}:       keep,
 	{StatusReady, Untagged}:     keep,
@@ -718,6 +724,7 @@ var transitions = map[pair]outcome{
 	{StatusInProgress, Undepended}:   keep,
 	{StatusInProgress, Conflicted}:   keep,
 	{StatusInProgress, Unconflicted}: keep,
+	{StatusInProgress, Prioritized}:  keep,
 	{StatusInProgress, CriteriaSet}:  keep,
 	{StatusInProgress, Tagged}:       keep,
 	{StatusInProgress, Untagged}:     keep,
@@ -740,6 +747,7 @@ var transitions = map[pair]outcome{
 	{StatusShipped, Undepended}:   keep,
 	{StatusShipped, Conflicted}:   keep,
 	{StatusShipped, Unconflicted}: keep,
+	{StatusShipped, Prioritized}:  keep,
 	{StatusShipped, CriteriaSet}:  keep,
 	{StatusShipped, Tagged}:       keep,
 	{StatusShipped, Untagged}:     keep,
@@ -765,6 +773,7 @@ var transitions = map[pair]outcome{
 	{StatusDone, Undepended}:   keep,
 	{StatusDone, Conflicted}:   keep,
 	{StatusDone, Unconflicted}: keep,
+	{StatusDone, Prioritized}:  keep,
 	{StatusDone, CriteriaSet}:  keep,
 	{StatusDone, Tagged}:       keep,
 	{StatusDone, Untagged}:     keep,
@@ -792,6 +801,7 @@ var transitions = map[pair]outcome{
 	{StatusRemoved, Undepended}:   keep,
 	{StatusRemoved, Conflicted}:   keep,
 	{StatusRemoved, Unconflicted}: keep,
+	{StatusRemoved, Prioritized}:  keep,
 	{StatusRemoved, CriteriaSet}:  keep,
 	{StatusRemoved, Tagged}:       keep,
 	{StatusRemoved, Untagged}:     keep,
@@ -820,7 +830,7 @@ var statuses = []Status{
 var kinds = []EventKind{
 	Added, Depended, Undepended, CriteriaSet, Tagged, Untagged,
 	Started, Stopped, Recorded, Closed, Shipped, Retracted, Forced,
-	Removed, Restored, Conflicted, Unconflicted,
+	Removed, Restored, Conflicted, Unconflicted, Prioritized,
 }
 
 // Both tables are checked the moment the package loads, rather than whenever a

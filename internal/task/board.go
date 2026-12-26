@@ -569,6 +569,9 @@ func (w *working) admit(e *Event) error {
 		return w.tag(e)
 	case Untagged:
 		return w.untag(e)
+	case Prioritized:
+		_, err := w.defined(e)
+		return err
 	case Recorded, Closed:
 		return w.results(e)
 	case Removed, Restored:
