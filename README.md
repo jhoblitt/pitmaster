@@ -334,6 +334,10 @@ claimant: dana
 defined: true
 ```
 
+`answered: true` says that the acceptance gate has an answer it would take.
+A `retract` turns it back to `false` until somebody answers again; see
+"Reading a task, and acting on what it says".
+
 `defined: true` says an `add` brought this id into being. The log can hold
 events about an id nothing ever added — a dependency naming one, say — and such
 a task reads `defined: false`. `merged: true` is there once the task's work has
@@ -808,7 +812,7 @@ different question from whether a waiver of it carries:
 | `violated` | waives it | `depend` and `conflict` alone: what is being declared is broken the moment it exists. For a dependency, this task has already begun and the task it would wait on is not done; for a conflict, both are in progress. The other task is the subject. It is not `blocked` or `conflict`, and that is the point — see "Changing a task". |
 | `claimed` | waives it | somebody holds the claim, named as the subject. `start` alone, and an override of one claim is not an override of that actor's next one. |
 | `unclaimed` | waives it | nobody is working on the task, so there is nothing to record a result against or to accept. `record` and `close` both ask it, and an override does not carry: accepting work nobody did is its own judgment. |
-| `uncovered` | waives it | one acceptance criterion has no answer, named as the subject. `close` alone, and an override does not carry to a close made after a `retract`. |
+| `uncovered` | waives it | one acceptance criterion has no answer, or none since the task was last retracted, named as the subject. `close` alone, and an override does not carry to a close made after a `retract`. |
 | `unadded` | **never** | the board holds no such task, so there is no judgment to take an exception to. No override reaches it: a `--force` that would waive it is refused, and the way past is `add` — the one act that makes a task exist. |
 | `accepted` | **never** | the task is already done, so there is nothing to start, to record a result against or to accept. `start`, `record` and `close` all ask it. The way past is `retract`, which withdraws the acceptance; before that each of them writes nothing, whatever flag is on it. |
 | `removed` | **never** | somebody took the task off the board, so nobody is going to do it and there is nothing to start, to record a result against or to accept. `start`, `record` and `close` all ask it. The way past is `restore`, which puts it back. |
@@ -904,6 +908,25 @@ each dependent is its **claimant**, not whoever closed it: the fold keeps the
 claim of a task that has since been accepted, and the claimant is who to ask
 about work that may now have to be redone. Who accepted it, and why, is in that
 task's `history`.
+
+**Nothing recorded before a `retract` counts for the next acceptance.** The
+judgment made on those answers was withdrawn, so `close` asks for every
+criterion again, the ones the reason does not touch included:
+
+```console
+$ pitmaster close db-schema
+pitmaster: the gate refused: the acceptance gate refuses db-schema: no answer to the criterion "migration" of db-schema since the retraction: the migration adds the… (uncovered:migration); no answer to the criterion "rollback" of db-schema since the retraction: the migration is revers… (uncovered:rollback)
+```
+
+Look again at what each one asks and `record` what you find, or answer it on the
+`close`. Until then `show` says `answered: false` of it, and the brief says
+`unanswered: its last answer is from before the retraction`. The old answers
+stay in `history`, and a second `retract` asks for all of them once more. A
+`--force` waives this `uncovered` like any other and leaves the same mark.
+
+Until every copy of the board runs a pitmaster with this rule, an older one still
+takes a bare `close` after a `retract`, and every copy then reads that task as
+accepted and its old answers as `answered: true`.
 
 Until the task is accepted again, `show` and the brief say who withdrew the
 acceptance and why, so whoever takes it up next reads what was wrong with it.
@@ -1848,6 +1871,10 @@ means it: the trailer is one line anybody can copy.
   decision made against a stale copy.
 - `pitmaster <verb> --help` states what that verb refuses and why. Read it
   before deciding a refusal is a bug.
+- **After a `retract`, answer every criterion again.** `close` takes none of the
+  answers recorded before it, and `show` says `answered: false` of each. Read the
+  reason in `acceptance_withdrawn`, put right what it names, and record what you
+  see now rather than copying the old answer out of `history`.
 - A result is recorded against work somebody is doing: `record` and `close` both
   refuse a task nobody has started as `unclaimed`, and one already done as
   `accepted` or taken off the board as `removed`, which no `--force` waives.

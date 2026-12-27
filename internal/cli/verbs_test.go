@@ -1405,6 +1405,43 @@ results:
 			Expect(got.stdout).To(ContainSubstring("S2"), "the dependent that had started is reported")
 		})
 
+		// The withdrawal takes the answers with it: what is accepted next is
+		// accepted on somebody having looked again, and until then every reading
+		// says what the gate would.
+		It("asks for every answer again once an acceptance is withdrawn", func() {
+			did := func(verb ...string) string {
+				GinkgoHelper()
+				got := invoke(args(verb...)...)
+				Expect(got.err).NotTo(HaveOccurred(), "stderr: %s", got.stderr)
+				return got.stdout
+			}
+			const outdated = ", unanswered: its last answer is from before the retraction]"
+			did("start", "S1")
+			did("record", "S1", "-f", suiteResult())
+			did("close", "S1", "--attest", "diff=read")
+			did("retract", "S1", "--reason", "it was another branch")
+
+			got := invoke(args("close", "S1")...)
+			Expect(got.err).To(MatchError(task.ErrRefused))
+			Expect(got.code).To(Equal(1))
+			Expect(got.err).To(MatchError(And(ContainSubstring("(uncovered:suite)"), ContainSubstring("(uncovered:diff)"))))
+
+			Expect(did("show", "S1")).To(And(
+				ContainSubstring("answered: false"), Not(ContainSubstring("answered: true")), Not(ContainSubstring("tree:"))))
+			Expect(did("show", "S1", "--output", "text")).To(And(
+				ContainSubstring("[command"+outdated), ContainSubstring("[judgment"+outdated),
+				ContainSubstring("since the retraction: the suite is green (uncovered:suite)")))
+			Expect(did("history", "S1")).To(ContainSubstring("attest: read"), "the log keeps the answer")
+
+			did("record", "S1", "-f", suiteResult())
+			Expect(did("show", "S1", "--output", "text")).To(And(
+				ContainSubstring("[command, answered against "), ContainSubstring("[judgment"+outdated)))
+			Expect(invoke(args("close", "S1")...).err).To(MatchError(And(
+				ContainSubstring("(uncovered:diff)"), Not(ContainSubstring("uncovered:suite")))))
+			Expect(did("close", "S1", "--attest", "diff=read on the right branch")).To(Equal("accepted S1, recording 1 result: diff\n"))
+			Expect(did("show", "S1")).NotTo(ContainSubstring("answered: false"))
+		})
+
 		// The one thing a reading of the log cannot recover, said at the one
 		// moment it is available. `show` cannot report how a criterion was
 		// settled and does not try: the evidence is in `data`, which is

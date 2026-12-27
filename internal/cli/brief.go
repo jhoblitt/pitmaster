@@ -122,11 +122,14 @@ func writeCriteria(w io.Writer, b task.Board, id string, def task.Def, declared 
 		kind := c.Obligation()
 		answer, answered := b.Answer(id, c.Name)
 		mark := "unanswered"
-		if answered {
+		switch {
+		case answered:
 			mark = "answered"
 			if answer.Tree != "" {
 				mark += " against " + task.Safe(answer.Tree)
 			}
+		case b.Outdated(id, c.Name):
+			mark += ": its last answer is from before the retraction"
 		}
 		fmt.Fprintf(w, "  %-*s  %s  [%s, %s]\n", width, task.Safe(c.Name), task.Whole(c.Text), kind, mark)
 		if kind == task.CommandObligation {

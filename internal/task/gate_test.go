@@ -477,6 +477,154 @@ var _ = Describe("the gates", func() {
 		})
 	})
 
+	Describe("accepting a task again after its acceptance was withdrawn", func() {
+		// answers is one result per criterion named, each saying nothing but that
+		// the run passed.
+		answers := func(criteria ...string) []task.Result {
+			out := make([]task.Result, 0, len(criteria))
+			for _, c := range criteria {
+				out = append(out, task.Result{Criterion: c, Data: map[string]any{"exit": 0}})
+			}
+			return out
+		}
+		recorded := func(criteria ...string) task.Event {
+			return task.Event{Task: "T-9", Kind: task.Recorded, Actor: "specs", Results: answers(criteria...)}
+		}
+		// judged is a task with two criteria, both answered, and accepted on them.
+		judged := func() []task.Event {
+			return []task.Event{
+				withCriteria("T-9", "tests", "docs"), act("T-9", task.Started),
+				recorded("tests", "docs"), act("T-9", task.Closed),
+			}
+		}
+		// back is that task with its acceptance withdrawn, and what came after.
+		back := func(since ...task.Event) []task.Event {
+			return append(append(judged(), withdrawn("T-9", "the run was of another branch")), since...)
+		}
+		reread := func(l *task.Log) task.Folded {
+			GinkgoHelper()
+			d, err := task.FoldLog(l)
+			Expect(err).NotTo(HaveOccurred())
+			return d
+		}
+
+		It("refuses the answers the withdrawn acceptance was given on, naming every criterion", func() {
+			l, d := seeded(repo, judged()...)
+			Expect(task.Retract(l, d, "T-9", "dana", "the run was of another branch")).Error().NotTo(HaveOccurred())
+
+			tip := l.Tip()
+			err := gateClose(l, reread(l), "T-9", "specs", nil)
+			Expect(err).To(MatchError(task.ErrRefused))
+			Expect(err).To(MatchError(And(
+				ContainSubstring(`no answer to the criterion "tests" of T-9 since the retraction: what tests asks for (uncovered:tests)`),
+				ContainSubstring(`no answer to the criterion "docs" of T-9 since the retraction: what docs asks for (uncovered:docs)`))))
+			Expect(l.Tip()).To(Equal(tip), "a refusal writes nothing")
+		})
+
+		DescribeTable("asks for the criteria nothing has answered since, and for no other",
+			func(want []string, events []task.Event) {
+				Expect(refusalNames(task.CloseRefusals(task.Fold(events), "T-9", nil))).To(Equal(want))
+			},
+			Entry("one answered again", []string{"uncovered:docs"}, back(recorded("tests"))),
+			Entry("each answered again, one at a time", []string{}, back(recorded("docs"), recorded("tests"))),
+			Entry("given up and taken over by somebody else", []string{"uncovered:tests", "uncovered:docs"},
+				back(act("T-9", task.Stopped), act("T-9", task.Started))),
+			Entry("answered again, accepted, and withdrawn a second time", []string{"uncovered:tests", "uncovered:docs"},
+				back(recorded("tests", "docs"), act("T-9", task.Closed), withdrawn("T-9", "again"))),
+			Entry("one answered after the second withdrawal", []string{"uncovered:docs"},
+				back(recorded("tests", "docs"), act("T-9", task.Closed), withdrawn("T-9", "again"), recorded("tests"))),
+			Entry("the list of criteria replaced, with none answered since",
+				[]string{"uncovered:tests", "uncovered:docs", "uncovered:branch"},
+				back(task.Event{Task: "T-9", Kind: task.CriteriaSet, Actor: "dana", Criteria: []task.Criterion{
+					{Name: "tests", Text: "they pass"}, {Name: "docs", Text: "they are read"}, {Name: "branch", Text: "it is this branch"},
+				}})),
+			Entry("work that merged, taken up again", []string{"uncovered:tests", "uncovered:docs"},
+				[]task.Event{
+					withCriteria("T-9", "tests", "docs"), act("T-9", task.Shipped), act("T-9", task.Started),
+					recorded("tests", "docs"), act("T-9", task.Closed), withdrawn("T-9", "it leaks"),
+					act("T-9", task.Stopped), act("T-9", task.Started),
+				}),
+		)
+
+		It("asks nothing again of another task that was answered", func() {
+			other := []task.Event{
+				withCriteria("V33", "tests"), act("V33", task.Started),
+				{Task: "V33", Kind: task.Recorded, Actor: "specs", Results: answers("tests")},
+			}
+			b := task.Fold(append(other, back()...))
+			Expect(refusalNames(task.CloseRefusals(b, "T-9", nil))).To(Equal([]string{"uncovered:tests", "uncovered:docs"}))
+			Expect(task.CloseRefusals(b, "V33", nil)).To(BeEmpty())
+		})
+
+		It("takes an answer to each, recorded before the close or with it", func() {
+			l, d := seeded(repo, back()...)
+			Expect(gateRecord(l, d, "T-9", "specs", answers("tests"))).To(Succeed())
+			Expect(gateClose(l, reread(l), "T-9", "specs", nil)).
+				To(MatchError(And(ContainSubstring("(uncovered:docs)"), Not(ContainSubstring("uncovered:tests")))))
+
+			Expect(gateClose(l, reread(l), "T-9", "specs", answers("docs"))).To(Succeed())
+			b := reread(l).Board()
+			Expect(b.Status("T-9")).To(Equal(task.StatusDone))
+			Expect(b.State("T-9").Forced).To(BeFalse())
+			Expect(b.State("T-9").Withdrawal).To(BeNil())
+		})
+
+		It("asks for a criterion written since the withdrawal as one nothing ever answered", func() {
+			l, d := seeded(repo, back(recorded("tests", "docs"), task.Event{
+				Task: "T-9", Kind: task.CriteriaSet, Actor: "dana", Criteria: []task.Criterion{
+					{Name: "tests", Text: "they pass"}, {Name: "docs", Text: "they are read"}, {Name: "branch", Text: "it is this branch"},
+				},
+			})...)
+			Expect(gateClose(l, d, "T-9", "specs", nil)).To(MatchError(And(
+				ContainSubstring(`nothing answers the criterion "branch" of T-9`),
+				Not(ContainSubstring("since the retraction")), Not(ContainSubstring("uncovered:tests")))))
+			Expect(gateClose(l, d, "T-9", "specs", answers("branch"))).To(Succeed())
+		})
+
+		It("is forced past under the names it always had, with the marks they always left", func() {
+			l, d := seeded(repo, back()...)
+			waived, err := task.Close(l, d, "T-9", "the controller", nil, "the branch is the same tree")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(waived).To(Equal([]string{"uncovered:tests", "uncovered:docs"}))
+
+			b := reread(l).Board()
+			Expect(b.Status("T-9")).To(Equal(task.StatusDone))
+			Expect(b.State("T-9").Forced).To(BeTrue())
+			Expect(b.State("T-9").ForcedOver).To(Equal(waived))
+			Expect(task.Unlapsed(b, "T-9")).To(Equal(waived), "nothing has answered them since")
+		})
+
+		// The gate is asked when somebody closes and never over history. These are
+		// logs of a pitmaster that took the old answers for the last close.
+		DescribeTable("reads an older log's acceptance on the old answers as it was given",
+			func(older []task.Event) {
+				older = append(older, withCriteria("V33", "c"), task.DependEvent("V33", []string{"T-9"}, "specs", ""))
+				l, d := seeded(repo, older...)
+
+				b := d.Board()
+				Expect(b.Status("T-9")).To(Equal(task.StatusDone))
+				Expect(b.State("T-9").Withdrawal).To(BeNil())
+				Expect(b.Status("V33")).To(Equal(task.StatusReady), "what waits for it may start")
+				Expect(rendered(b, task.RenderOpts{Output: task.OutputText})).To(HavePrefix("1 of 2 accepted (50%)"))
+				for _, c := range task.NewTask(b, "T-9").Criteria {
+					Expect(c.Answered).To(BeTrue(), c.Name)
+				}
+				Expect(task.Unlapsed(b, "T-9")).To(BeEmpty())
+				Expect(recReconcile(task.Records{Events: older}, &recLookup{})).To(BeEmpty())
+
+				Expect(task.Retract(l, d, "T-9", "dana", "once more")).Error().NotTo(HaveOccurred())
+				Expect(refusalNames(task.CloseRefusals(reread(l).Board(), "T-9", nil))).
+					To(Equal([]string{"uncovered:tests", "uncovered:docs"}))
+			},
+			Entry("answered throughout", back(act("T-9", task.Closed))),
+			Entry("forced past one criterion before that one was answered", []task.Event{
+				withCriteria("T-9", "tests", "docs"), act("T-9", task.Started), recorded("tests"),
+				forcedOver("T-9", "uncovered:docs"), act("T-9", task.Closed), withdrawn("T-9", "it was not read"),
+				recorded("docs"), act("T-9", task.Closed), withdrawn("T-9", "nor by dana"), act("T-9", task.Closed),
+			}),
+		)
+	})
+
 	Describe("taking a task off the board", func() {
 		DescribeTable("removes a task nobody has begun, and restores it to where its definition says",
 			func(status task.Status, events ...task.Event) {
@@ -873,15 +1021,6 @@ var _ = Describe("the gates", func() {
 			gone, err := task.FoldLog(l)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(task.Unlapsed(gone.Board(), "T-9")).To(Equal([]string{"unclaimed"}))
-		})
-
-		It("lets a task be closed again once its acceptance is withdrawn", func() {
-			l, d := seeded(repo, acceptedWith("T-9", "c")...)
-			_, err := task.Retract(l, d, "T-9", "specs", "the evidence was wrong")
-			Expect(err).NotTo(HaveOccurred())
-			withdrawn, err := task.FoldLog(l)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(gateClose(l, withdrawn, "T-9", "specs", nil)).To(Succeed())
 		})
 
 		// The refusal of a second close is about the act and not about the

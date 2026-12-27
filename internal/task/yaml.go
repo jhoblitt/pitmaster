@@ -322,17 +322,21 @@ type Obligation struct {
 	// has to look at the evidence for, which is `history`'s.
 	Kind ObligationKind `yaml:"obligation"`
 
-	// Answered reports that something has been recorded against the criterion,
-	// which is the question the acceptance gate asks and nothing more. It does
-	// not report that the answer was good: `exit: 1` answers a criterion as
-	// surely as `exit: 0`, the gate is bookkeeping, and what judges an answer is
-	// a person (design, "It does not verify a result").
+	// Answered reports that something has been recorded against the criterion
+	// since the task was last retracted, which is the question the acceptance gate
+	// asks and nothing more: it is true exactly where the gate would take the
+	// answer, and of an accepted task where the acceptance rests on one
+	// (Board.Answer, folding.settle). It does not report that the answer was good:
+	// `exit: 1` answers a criterion as surely as `exit: 0`, the gate is
+	// bookkeeping, and what judges an answer is a person (design, "It does not
+	// verify a result").
 	Answered bool `yaml:"answered"`
 
 	// Tree is the tree the latest result was produced against, where it named
-	// one. It is the one part of a result pitmaster understands -- the gate
-	// verifies that it resolves -- and it is what makes "the tests passed"
-	// falsifiable: a reader can check it out and run the command again.
+	// one and Answered is true. It is the one part of a result pitmaster
+	// understands -- the gate verifies that it resolves -- and it is what makes
+	// "the tests passed" falsifiable: a reader can check it out and run the
+	// command again.
 	//
 	// The rest of the result is not here. `data` is never interpreted and is
 	// unbounded -- a build's output tail, by the design's own example -- so

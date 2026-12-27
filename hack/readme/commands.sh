@@ -234,6 +234,7 @@ ok 0 stop typo --reason "the banner is being rewritten instead"
 ok 0 start typo --actor sam
 ok 1 close db-schema --force "the rollback was checked again"
 ok 0 retract db-schema --reason "the migration was reversible only on an empty table"
+ok 1 close db-schema
 ok 0 history db-schema
 
 # "Changing a task"
@@ -429,8 +430,12 @@ ok 1 start V33
 ok 1 start V33 --force "one more look"
 ok 1 record V33 --attest "withdrawn=looked again"
 ok 1 record V33 --attest "withdrawn=looked again" --force "one more look"
+# The retraction takes the answers with it, so each criterion is answered again.
 ok 0 retract V33 --reason "the shard sum was wrong after all"
-ok 0 close V33
+ok 1 close V33
+ok 0 record V33 -f results.yaml
+ok 1 close V33
+ok 0 close V33 --attest "withdrawn=looked again"
 # --force: it waives every refusal standing at that moment, takes the reason as
 # its value, and is refused where the verb was refused nothing.
 ok 0 add S1 "the first script"

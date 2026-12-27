@@ -1,6 +1,8 @@
 package task_test
 
 import (
+	"strings"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
@@ -355,6 +357,62 @@ var _ = Describe("the fold", func() {
 				Expect(answer.Data).To(HaveKeyWithValue("exit", 0), name)
 			}
 		})
+	})
+
+	Describe("an answer", func() {
+		result := func(exit int) task.Event {
+			return task.Event{Task: "T-9", Kind: task.Recorded, Actor: "specs", Results: []task.Result{
+				{Criterion: "c", Tree: strings.Repeat("a", 40), Data: map[string]any{"exit": exit}},
+			}}
+		}
+
+		again := func(since ...task.Event) []task.Event {
+			return append([]task.Event{result(0), act("T-9", task.Closed), withdrawn("T-9", "no")}, since...)
+		}
+
+		DescribeTable("covers its criterion unless an acceptance of the task was withdrawn and none has rested on it since",
+			func(covered, outdated bool, since []task.Event) {
+				b := task.Fold(append([]task.Event{withCriteria("T-9", "c"), act("T-9", task.Started)}, since...))
+				answer, answered := b.Answer("T-9", "c")
+				Expect(answered).To(Equal(covered), "covered")
+				Expect(b.Outdated("T-9", "c")).To(Equal(outdated), "outdated")
+				if !covered {
+					Expect(answer).To(BeZero(), "what no longer covers it is history's to print")
+					return
+				}
+				Expect(answer.Tree).NotTo(BeEmpty(), "the tree it named")
+			},
+			Entry("none recorded", false, false, nil),
+			Entry("recorded", true, false, []task.Event{result(0)}),
+			Entry("accepted on", true, false, []task.Event{result(0), act("T-9", task.Closed)}),
+			Entry("withdrawn", false, true, again()),
+			Entry("withdrawn, with none recorded", false, false,
+				[]task.Event{act("T-9", task.Closed), withdrawn("T-9", "no")}),
+			Entry("recorded again", true, false, again(result(1))),
+			Entry("withdrawn twice", false, true,
+				again(result(1), act("T-9", task.Closed), withdrawn("T-9", "no"))),
+			Entry("withdrawn, and the task removed and restored", false, true,
+				again(act("T-9", task.Stopped), removed("T-9", "r"), restored("T-9"))),
+			Entry("withdrawn, and the list of criteria replaced", false, true,
+				again(task.Event{Task: "T-9", Kind: task.CriteriaSet, Actor: "dana", Criteria: []task.Criterion{
+					{Name: "c", Text: "reworded"},
+				}})),
+			// The verb refuses it, there being no acceptance to withdraw, and a log
+			// that holds one anyway withdrew nothing.
+			Entry("a retraction of a task nobody accepted", true, false, []task.Event{result(0), withdrawn("T-9", "no")}),
+
+			Entry("accepted on once more", true, false, again(act("T-9", task.Closed))),
+			Entry("accepted on once more, and withdrawn", false, true,
+				again(act("T-9", task.Closed), withdrawn("T-9", "no"))),
+			Entry("an acceptance forced past the criterion", false, true,
+				again(forcedOver("T-9", "uncovered:c"), act("T-9", task.Closed))),
+			Entry("an acceptance forced past another", true, false,
+				again(forcedOver("T-9", "uncovered:other"), act("T-9", task.Closed))),
+			Entry("an acceptance forced past the criterion before it was answered", true, false, []task.Event{
+				forcedOver("T-9", "uncovered:c"), act("T-9", task.Closed), withdrawn("T-9", "no"),
+				result(0), act("T-9", task.Closed), withdrawn("T-9", "no"), act("T-9", task.Closed),
+			}),
+		)
 	})
 
 	Describe("a combination no table answers", func() {
