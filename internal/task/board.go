@@ -320,7 +320,10 @@ func (b Board) resolve() {
 }
 
 // Answer is the latest result recorded for one of a task's criteria, and
-// whether anything has answered it.
+// whether it covers the criterion at the acceptance gate. A result recorded
+// before the task's latest retraction does not, unless an acceptance since rests
+// on it, and none is returned for one that does not: Outdated is what tells that
+// criterion from one nothing ever answered.
 //
 // The latest is the answer the gate reads. An earlier one is not replaced in
 // the log -- a criterion that failed on Monday and passed on Wednesday is a
@@ -331,8 +334,20 @@ func (b Board) Answer(id, criterion string) (Result, bool) {
 	if !held {
 		return Result{}, false
 	}
-	r, answered := f.answers[criterion]
-	return r, answered
+	latest, recorded := f.answers[criterion]
+	if !recorded || latest.outdated {
+		return Result{}, false
+	}
+	return latest.result, true
+}
+
+// Outdated reports that the latest result recorded for a criterion is from
+// before the task's latest retraction and that no acceptance has rested on it
+// since, so that the criterion is unanswered though the log holds an answer to
+// it.
+func (b Board) Outdated(id, criterion string) bool {
+	f, held := b.tasks[NormalizeID(id)]
+	return held && f.answers[criterion].outdated
 }
 
 // Contending lists the tasks this one conflicts with that are in progress, in

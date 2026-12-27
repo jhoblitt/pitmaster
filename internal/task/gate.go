@@ -206,9 +206,10 @@ const (
 	// waiver of it is its own act.
 	RefusalUnclaimed RefusalKind = "unclaimed"
 
-	// RefusalUncovered reports an acceptance criterion nothing has answered,
-	// naming it. The name is the criterion's own, which is what makes the
-	// refusal readable -- `uncovered:scripts` -- and what an override records.
+	// RefusalUncovered reports an acceptance criterion nothing has answered, or
+	// nothing since the task was last retracted, naming it. The name is the
+	// criterion's own, which is what makes the refusal readable --
+	// `uncovered:scripts` -- and what an override records.
 	RefusalUncovered RefusalKind = "uncovered"
 )
 
@@ -599,6 +600,10 @@ func startStanding(b Board, id string) []Refusal {
 // log and nothing in the act answers. Pass none to ask what the board alone
 // says, which is what Unlapsed and a report do.
 //
+// An answer from before the task's latest retraction is none (Board.Answer): the
+// acceptance given on it was found wrong, and the next has to be given on
+// somebody having looked again.
+//
 // A task already accepted is refused as that and not as unclaimed, as is a
 // removed one, and the rest of the list is still asked: Unlapsed reads it to say
 // which of the overrides an acceptance was made over still hold.
@@ -640,8 +645,11 @@ func CloseRefusals(b Board, id string, recording []Result) []Refusal {
 		if _, answered := b.Answer(id, c.Name); answered {
 			continue
 		}
-		out = append(out, Refusal{Kind: RefusalUncovered, Subject: c.Name, Msg: fmt.Sprintf(
-			"nothing answers the criterion %q of %s: %s", c.Name, id, normalized(c.Text))})
+		msg := fmt.Sprintf("nothing answers the criterion %q of %s: %s", c.Name, id, normalized(c.Text))
+		if b.Outdated(id, c.Name) {
+			msg = fmt.Sprintf("no answer to the criterion %q of %s since the retraction: %s", c.Name, id, normalized(c.Text))
+		}
+		out = append(out, Refusal{Kind: RefusalUncovered, Subject: c.Name, Msg: msg})
 	}
 	return out
 }
@@ -1161,7 +1169,7 @@ func begun(s Status) bool {
 //
 // The fold returns the task to the status it held before the judgment -- in
 // the ordinary case the claim it was accepted from, which stands, so the
-// claimant can put the work right and close again.
+// claimant can put the work right, answer each criterion again and close.
 //
 // Only an accepted task has an acceptance to withdraw. Giving up a claim is
 // Stop's act, with its own reason and its own message, and under every other

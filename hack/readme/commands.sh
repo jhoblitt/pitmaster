@@ -429,8 +429,12 @@ ok 1 start V33
 ok 1 start V33 --force "one more look"
 ok 1 record V33 --attest "withdrawn=looked again"
 ok 1 record V33 --attest "withdrawn=looked again" --force "one more look"
+# The retraction takes the answers with it, so each criterion is answered again.
 ok 0 retract V33 --reason "the shard sum was wrong after all"
-ok 0 close V33
+ok 1 close V33
+ok 0 record V33 -f results.yaml
+ok 1 close V33
+ok 0 close V33 --attest "withdrawn=looked again"
 # --force: it waives every refusal standing at that moment, takes the reason as
 # its value, and is refused where the verb was refused nothing.
 ok 0 add S1 "the first script"

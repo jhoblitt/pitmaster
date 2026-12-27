@@ -224,6 +224,32 @@ written down what finishing it would mean.
 **The acceptance gate** asks, when a task is to be closed: is anybody working
 on it, and is every acceptance criterion answered?
 
+**An answer covers its criterion until the acceptance given on it is
+withdrawn.** A `retract` says that a judgment was wrong, and that judgment was
+made on the answers the task had. If they went on counting, a bare `close` would
+restore the withdrawn acceptance with nobody having looked again, and the log
+would show an acceptance on evidence that somebody had just found wanting. So
+the gate takes the answers recorded since the latest retraction and no others.
+It takes them all back and not only the ones the reason is about, because a
+reason is prose and pitmaster does not read it. A criterion left without an
+answer is `uncovered:<criterion>`, the same fact as one that never had any, with
+the same way past; the sentence beside the name says that there was an answer
+once.
+
+**`answered` means that the gate would take the answer, in every reading.** It
+is false for such a criterion in `show`, which then names no tree for it either,
+and the brief says that the last answer is from before the retraction. The
+answers themselves stay in the log, for `history`.
+
+**The gate is asked at the act and never of the log, so an acceptance in the log
+settles what the retraction asked for.** A log may hold one made on the old
+answers, by a pitmaster that took them. It stands: the task is done, what waits
+for it may start, and those answers read as answered, as they did when the
+acceptance was made on them. The exception is a criterion the acceptance was
+forced past. That one was accepted without an answer, so it reads
+`answered: false`, and its override goes on being reported. The next retraction
+takes every answer back, as the first one did.
+
 **A task that is already done is refused by all three verbs**, `start`, `record`
 and `close`, as `accepted`. The acceptance stands until `retract` withdraws it,
 so a second close would record a judgment over one nobody withdrew, and a
@@ -418,7 +444,8 @@ are each asked again, and every act that meets one carries its own `--force`:
   other task in progress for a reason of its own. Whoever takes the work over makes
   that decision, and is not let into the same code in silence by an older one.
 - An acceptance withdrawn and made again is a second judgment, and the
-  expectation in between is that the criterion got an answer.
+  expectation in between is that the criterion got an answer. An answer from
+  before the withdrawal carries no further than the waiver does ("The gates").
 - An edge removed and declared again is its own decision.
 
 `unadded`, `accepted` and `removed` are not on that list, and not on the other one
@@ -1199,7 +1226,8 @@ act. Recording the same criterion twice is **not** an error: an event is
 appended, the later answer is the one the gate reads, and the earlier one stays
 in the log — a criterion that failed on Monday and passed on Wednesday is a
 true account of what happened, and erasing the Monday is what a log on a
-branch exists to prevent.
+branch exists to prevent. After a `retract` every criterion is answered anew
+("The gates").
 
 Why record at all rather than wait: a result assembled at close time is a
 claim about runs whose output nobody still has, against trees that have since

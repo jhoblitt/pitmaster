@@ -188,7 +188,7 @@ func Fold(events []Event) Board {
 		if e.Kind == Added && !f.declared {
 			f.place = i
 		}
-		f.apply(e)
+		f.apply(e, meant.pending)
 		between.apply(e)
 		meant.apply(e, f.state.Status)
 	}
@@ -224,9 +224,11 @@ type folding struct {
 	// the log, because a criterion that failed on Monday and passed on
 	// Wednesday is a true account of what happened.
 	//
-	// A withdrawal does not clear it. The results were recorded and the log
-	// keeps them; what a retraction withdraws is the judgment that read them.
-	answers map[string]Result
+	// A withdrawal marks every one of them and drops none (answer.outdated). A
+	// second judgment on what the withdrawn one read would restore it with nobody
+	// having looked again, so each criterion is to be answered since. The next
+	// acceptance ends that (settle).
+	answers map[string]answer
 
 	// status is what the board reports: the fold's status refined by the
 	// definition's half of the question, and unresolved the dependencies that
@@ -247,10 +249,20 @@ type folding struct {
 	prior Status
 }
 
-// apply folds one event into the task. The event is read through a pointer to
-// keep the fold from copying a whole Event per log line, and nothing here
-// writes through it.
-func (f *folding) apply(e *Event) {
+// answer is the latest result recorded for one criterion.
+type answer struct {
+	result Result
+
+	// outdated reports that an acceptance of the task was withdrawn after the
+	// result was recorded, and that no acceptance since has rested on it
+	// (settle).
+	outdated bool
+}
+
+// apply folds one event into the task, over being the refusals overridden for it
+// (waivers.pending). The event is read through a pointer to keep the fold from
+// copying a whole Event per log line, and nothing here writes through it.
+func (f *folding) apply(e *Event, over []string) {
 	out, ok := transitions[pair{f.state.Status, e.Kind}]
 	if !ok {
 		panic(fmt.Sprintf("task: the fold has no rule for status %q meeting event kind %q", f.state.Status, e.Kind))
@@ -260,7 +272,7 @@ func (f *folding) apply(e *Event) {
 		panic(fmt.Sprintf("task: the fold has no definition rule for event kind %q", e.Kind))
 	}
 	define(f, e)
-	f.record(e)
+	f.record(e, over)
 
 	next := out.next
 	switch {
@@ -272,6 +284,10 @@ func (f *folding) apply(e *Event) {
 			next = StatusDraft
 		}
 		f.state.Withdrawal = &Withdrawal{Actor: e.Actor, Reason: e.Reason}
+		for criterion, held := range f.answers {
+			held.outdated = true
+			f.answers[criterion] = held
+		}
 	case out.merged != statusUnadded && f.state.Merged:
 		next = out.merged
 	case next == statusUnadded:
@@ -295,13 +311,14 @@ func (f *folding) apply(e *Event) {
 // that, clearing a field included. The latest event of a kind supersedes the
 // earlier ones, which is what folding in log order means; an override is the
 // exception, because every one of them is kept.
-func (f *folding) record(e *Event) {
+func (f *folding) record(e *Event, over []string) {
 	switch e.Kind {
 	case Started:
 		f.state.Claimant = e.Actor
 	case Closed:
 		f.state.CriteriaPin = e.CriteriaPin
 		f.state.Withdrawal = nil
+		f.settle(over)
 	case Forced:
 		f.state.Forced = true
 		// One override is one event, so a --force that waived three refusals
@@ -324,6 +341,22 @@ func (f *folding) record(e *Event) {
 		Stopped, Recorded, Retracted:
 		// These carry nothing about where the task stands beyond the status
 		// the table decides and the definition the other table writes.
+	}
+}
+
+// settle makes every answer the task holds count again, now that an acceptance
+// rests on them, except to a criterion that acceptance was forced past: that one
+// was accepted without an answer, and goes on being reported so (gate.go,
+// Unlapsed).
+//
+// The gate lets no other outdated answer through, so this changes what is read
+// only in a log whose acceptance an older gate gave on the old answers. That
+// acceptance stands, and what it rested on reads as it did when it was given.
+func (f *folding) settle(over []string) {
+	for criterion, held := range f.answers {
+		forced := Refusal{Kind: RefusalUncovered, Subject: criterion}.Name()
+		held.outdated = held.outdated && slices.Contains(over, forced)
+		f.answers[criterion] = held
 	}
 }
 
@@ -541,10 +574,10 @@ func foldResults(f *folding, e *Event) {
 		return
 	}
 	if f.answers == nil {
-		f.answers = make(map[string]Result, len(e.Results))
+		f.answers = make(map[string]answer, len(e.Results))
 	}
 	for _, r := range e.Results {
-		f.answers[r.Criterion] = r
+		f.answers[r.Criterion] = answer{result: r}
 	}
 }
 
