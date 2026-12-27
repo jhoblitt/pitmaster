@@ -232,8 +232,9 @@ answer against unheld work and not accepting it, so the close asks again.
 
 It refuses a task already accepted, as accepted, and no --force waives that: a
 result recorded there would replace an answer the acceptance was judged on.
-retract withdraws the acceptance, and the task takes results again after it. A
-removed task is refused the same way, as removed, and restore is the way past.
+retract withdraws the acceptance, and the task takes results again after it, one
+for every criterion before it can be closed. A removed task is refused the same
+way, as removed, and restore is the way past.
 
 Nothing else is refused. A result names a criterion the task declares, says
 something, and names a tree the repository holds if it names one at all;
@@ -295,6 +296,10 @@ rest and accepting in one act: the two verbs differ only in what they do when
 the last criterion is answered. A criterion record already answered needs no
 answer here, and a close carrying nothing at all is the ordinary end of a task
 whose results were recorded as they happened.
+
+An answer recorded before the task's latest retract is none: the acceptance
+given on it was withdrawn, and each criterion is refused as uncovered until it
+is answered again, by record or here.
 
 The results are recorded and not produced: pitmaster runs no command. A close
 supplies the result of a run that already happened, against the tree it
@@ -559,6 +564,11 @@ func newRetractCmd(v *viper.Viper) *cobra.Command {
 		Use:   "retract <id>",
 		Short: "withdraw an acceptance, without cascading",
 		Long: `retract withdraws a judgment that no longer stands.
+
+It takes the answers with it. Every criterion has to be answered again before
+the task can be closed, the ones the reason does not touch included, and show
+says answered: false of each until then. What was recorded stays in the log,
+where history prints it.
 
 It does not cascade. A dependent whose own work had already started is
 reported and left exactly as it is: whether that work has to be redone is a

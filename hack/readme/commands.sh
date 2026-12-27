@@ -234,6 +234,7 @@ ok 0 stop typo --reason "the banner is being rewritten instead"
 ok 0 start typo --actor sam
 ok 1 close db-schema --force "the rollback was checked again"
 ok 0 retract db-schema --reason "the migration was reversible only on an empty table"
+ok 1 close db-schema
 ok 0 history db-schema
 
 # "Changing a task"
